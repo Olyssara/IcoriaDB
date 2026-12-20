@@ -43,10 +43,9 @@ type RealEnv struct {
 	fs    vfs.FS
 	net   RealNet
 
-	mu     sync.Mutex
-	pend   map[string]bool // nama -> masih hidup
-	wg     sync.WaitGroup
-	bugOff struct{} // buggify selalu mati
+	mu   sync.Mutex
+	pend map[string]bool // nama -> masih hidup
+	wg   sync.WaitGroup
 }
 
 // NewReal membuat Env produksi berakar di dataDir (dibuat bila belum ada).
@@ -108,10 +107,9 @@ type SimEnv struct {
 	fs    vfs.FS
 	net   *SimNet
 
-	mu     sync.Mutex
-	pend   map[string]bool
-	bugs   map[string]float64 // nama -> peluang aktif
-	seqNum int
+	mu   sync.Mutex
+	pend map[string]bool
+	bugs map[string]float64 // nama -> peluang aktif
 }
 
 // NewSim membuat lingkungan simulasi ber-seed.

@@ -12,10 +12,33 @@ linters:
     - gosec
     - errorlint
     - bodyclose
-    - misspell
     - unconvert
     - prealloc
     - nilerr
     - copyloopvar
+    # misspell tidak diaktifkan: kamus Inggris, komentar kode wajib
+    # Bahasa Indonesia (AGENTS.md) → selalu false positive.
+  exclusions:
+    rules:
+      # G115 (konversi int): semua situs terverifikasi aman — ukuran
+      # blok dibatasi konfigurasi (docs/LIMITS.md), offset file < 2^63;
+      # konversi eksplisit per situs hanya menambah noise.
+      - linters: [gosec]
+        text: "G115:"
+      # G404: math/rand di internal/env adalah sumber acak fault
+      # injection simulasi (deterministik, non-kripto); kripto nyata
+      # hanya lewat internal/crypto.
+      - linters: [gosec]
+        text: "G404:"
+      # G602: dua situs terverifikasi aman dan kini dijaga cek batas
+      # eksplisit (codec/key.go, wal/recover.go); analisis interval
+      # gosec tidak membuktikannya.
+      - linters: [gosec]
+        text: "G602:"
+      # G304: OSFS membuka path dari konfigurasi database — memang
+      # oleh-desain (abstraksi vfs), bukan injeksi web.
+      - linters: [gosec]
+        path: internal/vfs/osfs\.go
+        text: "G304:"
 formatters:
   enable: [gofmt, goimports]

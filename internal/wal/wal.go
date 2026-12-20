@@ -19,6 +19,7 @@ package wal
 
 import (
 	"encoding/binary"
+	"errors"
 	"sync"
 
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
@@ -302,7 +303,12 @@ func appendU64(dst []byte, v uint64) []byte {
 func nextSegmentNum(fs vfs.FS) (uint64, error) {
 	names, err := fs.List("wal")
 	if err != nil {
-		return 1, nil // dir kosong baru
+		// dir "wal" belum ada = database baru: mulai dari segmen 1.
+		// Error lain (I/O) tetap dilaporkan.
+		if errors.Is(err, vfs.ErrNotExist) {
+			return 1, nil
+		}
+		return 0, errs.Wrap(err, "IC1004", "list wal")
 	}
 	var max uint64
 	for _, n := range names {
@@ -346,7 +352,7 @@ func (l *Log) Append(b *Batch) error {
 			// reader memperlakukannya sebagai gap)
 			l.fileOff += int64(room)
 			l.blockOff = 0
-			room = BlockSize
+			// room dihitung ulang di iterasi berikutnya (blockOff=0)
 		}
 		if l.blockOff > 0 && l.blockOff+HeaderSize+1 > BlockSize {
 			// tak muat header+1 byte payload: isi dengan record PADDING

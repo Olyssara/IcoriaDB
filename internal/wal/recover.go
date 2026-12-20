@@ -101,7 +101,7 @@ func (r *Reader) recoverSegment(name string, rec *Recovery) error {
 	if err != nil {
 		return errs.Wrap(err, "IC1004", "buka "+path)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var frag []byte // akumulasi payload record terfragmentasi
 	inFrag := false
@@ -132,6 +132,9 @@ func parseBlock(block []byte, segName string, blockStart int64,
 	for off+HeaderSize <= valid {
 		crc := binaryLE32(block[off:])
 		length := int(binaryLE16(block[off+4:]))
+		if off+6 >= valid {
+			break // bendera header tidak lengkap: perlakukan sebagai ekor
+		}
 		typ := block[off+6]
 
 		if crc == 0 && length == 0 && typ == 0 {
