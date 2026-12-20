@@ -1,0 +1,17 @@
+# Changelog
+
+Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan [Semantic Versioning](https://semver.org/lang/id/).
+Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (perubahan on-disk), **Migration** (langkah operator).
+
+## [Unreleased]
+### Added
+- Referensi: `CONFIG_REFERENCE`, `CLI_REFERENCE`, `SYSTEM_CATALOG`, `ADMIN_API`, `CLIENT_COMPATIBILITY`, `SQL_DIALECT_DIFFERENCES`.
+- Rekayasa: `DEVELOPMENT`, `CONCURRENCY_MODEL`, `FORMAL_SPECS`, `SIMULATION_TESTING`.
+- Keamanan: `KEY_MANAGEMENT`, `AUDIT_LOG`, `PQC_MIGRATION`, `SECURITY_HARDENING`, `SUPPLY_CHAIN`, `PRIVACY`.
+- Operasional: `RELEASE_PROCESS`, `CAPACITY_PLANNING`, `DISASTER_RECOVERY`, `DATA_LIFECYCLE`, `APPLICATION_GUIDE`.
+- Proyek: `FAQ`, `VISION`, `SUPPORT`, template RFC dan postmortem, indeks `docs/README.md`, ringkasan Inggris `docs/en/`.
+- `docs/ENCRYPTION.md`: enkripsi data wajib default, cakupan, batas, hirarki kunci, dan rencana pengujian kebocoran plaintext.
+- Dokumen perencanaan lengkap: arsitektur, storage engine, MVCC, SQL, protokol, keamanan, PQC, format on-disk, encoding data, batasan, kode error, planner, operasional, kepatuhan, SLO, threat model, aturan git.
+- Kerangka repo: CI GitHub Actions, template PR/issue, CODEOWNERS, git hooks, Makefile, stub `cmd/icoriadb`.
+
+[Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/main...HEAD

@@ -1,0 +1,27 @@
+# Kerangka rilis. Dilengkapi pada Fase 8 (penandatanganan hybrid, SBOM, image).
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: build reproducible
+        run: make release-build   # CGO_ENABLED=0, -trimpath, -buildvcs
+      - name: checksum SHA-384
+        run: cd dist && sha384sum * > SHA384SUMS
+      # TODO(Fase 8): SBOM (SPDX), provenance SLSA, tanda tangan Ed25519 + ML-DSA-65, image ke ghcr.io
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: false
+          body_path: CHANGELOG.md

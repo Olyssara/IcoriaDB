@@ -1,0 +1,28 @@
+name: Laporan bug
+description: Laporkan perilaku yang salah (bukan kerentanan keamanan)
+labels: ["kind/bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Kerentanan keamanan: JANGAN laporkan di sini. Gunakan tab Security → Report a vulnerability.
+        Korupsi/kehilangan data diberi prioritas tertinggi, sertakan bundel `icoriadb diag`.
+  - type: input
+    id: version
+    attributes: { label: Versi (icoriadb version --verbose), placeholder: "0.1.0 (commit abc123)" }
+    validations: { required: true }
+  - type: input
+    id: env
+    attributes: { label: OS, arsitektur, RAM/CPU, jenis disk }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: Langkah reproduksi, description: Sertakan SQL/kode minimal }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: Hasil yang diharapkan vs aktual }
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes: { label: Log / keluaran diag (tanpa rahasia dan data pengguna), render: text }

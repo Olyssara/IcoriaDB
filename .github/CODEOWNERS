@@ -1,0 +1,25 @@
+# Pemilik kode: review wajib dari pemilik path (aktifkan "Require review from Code Owners").
+*                               @Olyssara
+
+# Area sensitif: butuh review ketat
+/internal/crypto/               @Olyssara
+/internal/auth/                 @Olyssara
+/internal/wal/                  @Olyssara
+/internal/sstable/              @Olyssara
+/internal/vfs/                  @Olyssara
+/internal/mvcc/                 @Olyssara
+/docs/PQC.md                    @Olyssara
+/docs/SECURITY.md               @Olyssara
+/docs/THREAT_MODEL.md           @Olyssara
+/docs/ON_DISK_FORMAT.md         @Olyssara
+/docs/DATA_ENCODING.md          @Olyssara
+/SECURITY.md                    @Olyssara
+/.github/                       @Olyssara
+/.githooks/                     @Olyssara
+/specs/                         @Olyssara
+/docs/KEY_MANAGEMENT.md         @Olyssara
+/docs/AUDIT_LOG.md              @Olyssara
+/docs/ENCRYPTION.md             @Olyssara
+/docs/SUPPLY_CHAIN.md           @Olyssara
+/docs/CONCURRENCY_MODEL.md      @Olyssara
+/docs/FORMAL_SPECS.md           @Olyssara

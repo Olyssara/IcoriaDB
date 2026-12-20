@@ -1,0 +1,21 @@
+version: "2"
+run:
+  timeout: 5m
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+    - gosec
+    - errorlint
+    - bodyclose
+    - misspell
+    - unconvert
+    - prealloc
+    - nilerr
+    - copyloopvar
+formatters:
+  enable: [gofmt, goimports]

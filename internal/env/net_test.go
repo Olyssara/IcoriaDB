@@ -1,0 +1,49 @@
+package env
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestSimNet_dialListen_kirimTerima(t *testing.T) {
+	s := NewSimNet(nil)
+	l, err := s.Listen("node1:7000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		c.Write([]byte("halo"))
+		c.Close()
+	}()
+	c, err := s.Dial("node1:7000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := c.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf, []byte("halo")) {
+		t.Fatalf("terima %q", buf)
+	}
+}
+
+func TestSimNet_dialAddrTidakAda_error(t *testing.T) {
+	if _, err := NewSimNet(nil).Dial("tanpa:1"); err == nil {
+		t.Fatal("dial harus gagal")
+	}
+}
+
+func TestSimNet_partisi_dialGagal(t *testing.T) {
+	s := NewSimNet(nil)
+	l, _ := s.Listen("a:1")
+	defer l.Close()
+	s.SetPartitioned(true)
+	if _, err := s.Dial("a:1"); err == nil {
+		t.Fatal("dial harus gagal saat partisi")
+	}
+}

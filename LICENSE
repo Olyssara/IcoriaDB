@@ -1,0 +1,17 @@
+LISENSI BELUM DIPILIH
+=====================
+
+Proyek IcoriaDB belum menetapkan lisensi (lihat docs/DECISIONS.md, ADR-0010).
+
+Selama berkas ini belum diganti dengan teks lisensi resmi, SEMUA HAK DILINDUNGI
+oleh pemilik hak cipta (c) 2026 Olyssara dan kontributor. Tidak ada izin untuk
+menyalin, memodifikasi, atau mendistribusikan kode ini.
+
+Pilihan yang dipertimbangkan:
+  - Apache-2.0   : terbuka penuh, ada hibah paten (disarankan untuk adopsi luas)
+  - BSL 1.1      : kode terbuka-terlihat dengan batasan komersial sementara
+  - AGPL-3.0     : copyleft jaringan
+
+Ganti isi berkas ini dengan teks lisensi lengkap resmi sebelum rilis publik
+pertama, lalu perbarui README.md, CONTRIBUTING.md, dan header SPDX pada kode
+(// SPDX-License-Identifier: <id>).

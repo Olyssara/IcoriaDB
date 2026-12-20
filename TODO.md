@@ -1,0 +1,189 @@
+# TODO IcoriaDB
+
+Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** di [AGENTS.md](AGENTS.md) terpenuhi. Urutan fase di [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Fase 0: Fondasi
+
+- [x] Dokumen perencanaan lengkap (README, AGENTS, docs/*)
+- [x] `go.mod` (`github.com/Olyssara/IcoriaDB`, Go 1.24+) dan stub `cmd/icoriadb`
+- [ ] Push awal ke <https://github.com/Olyssara/IcoriaDB> dan aktifkan branch protection ([GIT_WORKFLOW](docs/GIT_WORKFLOW.md))
+- [ ] Struktur direktori sesuai AGENTS.md
+- [x] Makefile (build, test, fuzz, crash-test, bench, compat)
+- [x] Kerangka CI (lint, vet, `-race`, govulncheck, fuzz singkat, CodeQL, gitleaks, cek commit)
+- [ ] Verifikasi CI hijau pada push pertama (perbaiki langkah yang gagal)
+- [x] Template PR/issue, CODEOWNERS, Dependabot, git hooks
+- [ ] Aktifkan: private vulnerability reporting, secret scanning + push protection, CodeQL, signed commits, auto-delete branch
+- [ ] Workflow rilis lengkap (SBOM, provenance, tanda tangan hybrid, image ghcr.io)
+- [x] `internal/vfs`: abstraksi filesystem + fault injection (torn write, fsync gagal, bit-flip, disk penuh)
+- [x] Logging terstruktur dan paket error standar
+- [x] `internal/env`: abstraksi clock/rand/net + `env.Go`, SimEnv/RealEnv, Buggify
+
+## Dokumentasi tambahan
+
+- [x] ON_DISK_FORMAT, DATA_ENCODING, LIMITS, ERRORS, QUERY_PLANNER
+- [x] QUICKSTART, SQL_REFERENCE, MIGRATION, TROUBLESHOOTING, RUNBOOK, TUNING, EMBEDDED_API
+- [x] CONTRIBUTING, CODE_OF_CONDUCT, GOVERNANCE, LICENSE (placeholder), CHANGELOG, VERSIONING, GLOSSARY
+- [x] EXTENSIONS, MULTI_TENANCY, COMPLIANCE, SLO, THREAT_MODEL, GIT_WORKFLOW
+- [x] CONFIG_REFERENCE, CLI_REFERENCE, SYSTEM_CATALOG, ADMIN_API, CLIENT_COMPATIBILITY, SQL_DIALECT_DIFFERENCES
+- [x] DEVELOPMENT, CONCURRENCY_MODEL, FORMAL_SPECS, SIMULATION_TESTING
+- [x] KEY_MANAGEMENT, AUDIT_LOG, PQC_MIGRATION, SECURITY_HARDENING, SUPPLY_CHAIN, PRIVACY, ENCRYPTION
+- [x] RELEASE_PROCESS, CAPACITY_PLANNING, DISASTER_RECOVERY, DATA_LIFECYCLE, APPLICATION_GUIDE
+- [x] FAQ, VISION, SUPPORT, template RFC dan postmortem, `docs/README.md`, ringkasan Inggris `docs/en/`
+- [ ] Tinjau konsistensi antar-dokumen setelah prototipe Fase 1 (format, batas, error)
+- [ ] Terjemahan Inggris penuh (saat ini ringkasan: README, QUICKSTART, SECURITY_OVERVIEW)
+- [ ] Spesifikasi `specs/` (TLA+): WalDurability dahulu, lalu versi set/compaction, rotasi kunci
+- [ ] OpenAPI `api/openapi.yaml` untuk Admin API
+- [ ] `internal/env` + `internal/vfs` (abstraksi untuk simulasi) sebelum kode engine — **dasarnya sudah ada** (env.go, vfs.go); scheduler kooperatif DST dan sisa fault jaringan menyusul
+- [ ] Profil AppArmor/SELinux contoh di `deploy/`
+- [ ] Aktifkan GitHub Discussions untuk dukungan komunitas
+- [ ] `docs/rfcs/` + template RFC
+- [ ] Tinjauan threat model oleh pihak ketiga
+
+## Fase 1: Engine inti
+
+- [ ] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md))
+- [x] Encoding key order-preserving (`internal/codec`: int, uint, float, bool, bytes; varint LEB128 + zigzag) — NUMERIC/DATE/TIMESTAMP/dst. menyusul saat SQL butuh
+- [x] WAL: format record (blok 32 KB, FULL/FIRST/MIDDLE/LAST/PADDING, CRC32C), rotasi segmen, group commit leader–follower, `Options.StartSeq` lanjut pasca-recovery (`internal/wal`, `internal/crc32c`)
+- [x] WAL recovery: potong ekor rusak (TornBytes dilaporkan), korupsi tengah = error IC1001; fuzz decoder record logis
+- [ ] Memtable skiplist berbasis arena
+- [ ] Format SSTable: data block, index, filter, properties, footer
+- [ ] Bloom filter (blocked), opsi Ribbon
+- [ ] Manifest + version set + edit atomik
+- [ ] Flush memtable → SSTable L0
+- [ ] Iterator gabungan (merge) dengan snapshot
+- [ ] Model-based test (bandingkan dengan map referensi)
+- [ ] Fuzz: decoder blok SSTable, manifest — WAL decode selesai (`FuzzWal_decodeRecord`)
+
+## Fase 2: Ketahanan dan efisiensi
+
+- [ ] Compaction leveled + L0 tiered + subcompaction
+- [ ] Rate limiter I/O dan pembatasan memori compaction
+- [ ] Block cache W-TinyLFU
+- [ ] Value separation (blob log) + GC blob
+- [ ] Kompresi LZ4/zstd per level
+- [ ] Backpressure dan write stall terkontrol
+- [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
+- [ ] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi
+- [ ] Enkripsi at-rest **wajib default**: header, AES-256-GCM, hirarki KEK/DEK, Master Key di luar data dir
+- [ ] Enkripsi manifest, blob log, dan file spill (kunci efemeral)
+- [ ] Mode `--insecure-no-encryption` + penolakan pada profil `high`/non-loopback
+- [ ] Uji kebocoran plaintext (canary scan semua file mentah) di CI
+- [ ] `icoriadb encrypt`, `encryption status`, `check --verify-encryption`
+- [ ] Benchmark mikro + baseline YCSB
+- [ ] **Rilis 0.1** (engine KV embedded)
+
+## Fase 3: SQL dasar
+
+- [ ] Lexer dan parser (dialek pg dan mysql)
+- [ ] AST, katalog skema berversi, DDL transaksional
+- [ ] Pemetaan tabel/indeks → KV
+- [ ] Tipe data dasar (INT, TEXT, BOOL, TIMESTAMP, NUMERIC, BYTEA, UUID)
+- [ ] Executor: scan, filter, project, sort, limit, agregasi, join (nested loop, hash)
+- [ ] INSERT/UPDATE/DELETE/SELECT + constraint (PK, UNIQUE, NOT NULL, CHECK, FK)
+- [ ] Indeks sekunder + planner awal (aturan)
+- [ ] Prepared statement
+- [ ] sqllogictest dasar
+- [ ] Fuzz parser
+
+## Fase 4: Transaksi dan MVCC
+
+- [ ] HLC timestamp
+- [ ] Versi MVCC + snapshot
+- [ ] Snapshot isolation + deteksi write-write
+- [ ] Read committed dan repeatable read (pemetaan protokol)
+- [ ] Lock manager + `SELECT FOR UPDATE/SKIP LOCKED/NOWAIT` + deadlock detection
+- [ ] SSI untuk SERIALIZABLE
+- [ ] Savepoint
+- [ ] GC via compaction filter + watermark
+- [ ] Checker isolasi (anomali, history acak)
+- [ ] Batas umur dan ukuran transaksi
+
+## Fase 5: Protokol PostgreSQL
+
+- [ ] Startup, SSLRequest, SCRAM-SHA-256 (+PLUS)
+- [ ] Simple dan Extended Query, pipelining
+- [ ] COPY IN/OUT
+- [ ] Pemetaan SQLSTATE
+- [ ] TLS 1.3 hybrid X25519MLKEM768, `tls.require_pq`
+- [ ] Sertifikat self-signed otomatis saat first-run
+- [ ] `pg_catalog`/`information_schema` subset untuk psql dan ORM
+- [ ] Uji: psql, pgx, psycopg3, node-postgres, JDBC, pgbench, DBeaver
+- [ ] **Rilis 0.5**
+
+## Fase 6: Protokol MySQL
+
+- [ ] Handshake v10, caching_sha2_password
+- [ ] COM_QUERY, COM_STMT_*, kompresi
+- [ ] Pemetaan errno, `SHOW ...`, `information_schema` MySQL
+- [ ] Alias tipe MySQL, `ON DUPLICATE KEY UPDATE`, `AUTO_INCREMENT`
+- [ ] Uji: mysql CLI, go-sql-driver, mysql-connector, Connector/J, sysbench
+
+## Fase 7: Keamanan penuh
+
+- [ ] `internal/crypto`: suites, KEM, signature, AEAD, KDF, zeroize, mlock
+- [ ] ML-KEM-768/1024 untuk pembungkusan kunci dan escrow
+- [ ] ML-DSA-65/87 (stdlib atau circl), SLH-DSA untuk root of trust
+- [ ] Keyring: passphrase (Argon2id), file, PKCS#11/HSM, KMS
+- [ ] Rotasi KEK/DEK, `keys rewrap`
+- [ ] RBAC, GRANT/REVOKE, peran bawaan, quota per role
+- [ ] Row-Level Security
+- [ ] Audit log berantai-hash + tanda tangan ML-DSA, `audit verify`
+- [ ] Rate limit login dan koneksi
+- [ ] Profil `standard/high/compat`, `icoria_pqc_status()`
+- [ ] KAT/ACVP lulus, interop OpenSSL 3.5+
+- [ ] Mode FIPS 140-3 (GOFIPS140)
+- [ ] Threat model review internal
+
+## Fase 8: Operasional
+
+- [ ] Checkpoint, backup full/inkremental, restore, dump logis
+- [ ] Arsip WAL + PITR + restore point
+- [ ] Manifest backup bertanda tangan, enkripsi ke penerima ML-KEM
+- [ ] `backup verify`, `restore --dry-run`
+- [ ] Metrics Prometheus, `icoria_stat_*`, slow query log
+- [ ] Health endpoint, OpenTelemetry
+- [ ] `icoriadb shell` (riwayat, autocomplete, meta-command)
+- [ ] Dashboard web embedded (read-only, opsional)
+- [ ] `icoriadb check` dan `repair`
+- [ ] Paket: deb/rpm, Docker (distroless), Homebrew, Helm
+- [ ] **Rilis 0.8**
+
+## Fase 9: Replikasi dan HA
+
+- [ ] Log shipping asinkron + replica read-only
+- [ ] Semi-sinkron dan kuorum
+- [ ] Raft: election, replication, snapshot, membership change, pre-vote
+- [ ] Identitas node ML-DSA + mTLS cluster
+- [ ] Failover otomatis, `cluster` CLI
+- [ ] Simulasi deterministik + uji Jepsen-style
+- [ ] Rolling upgrade
+
+## Fase 10: SQL lanjut dan performa
+
+- [ ] CTE (termasuk rekursif), window function, UPSERT, RETURNING
+- [ ] Planner berbasis biaya + statistik otomatis
+- [ ] Hash/merge join, executor vectorized
+- [ ] JSON/JSONB, ARRAY, VECTOR + indeks
+- [ ] View, materialized view, trigger, fungsi
+- [ ] Full-text search, partial/expression/covering index, partisi
+- [ ] Engine B+Tree untuk tabel read-heavy
+- [ ] Uji ORM: GORM, SQLAlchemy, Prisma, Hibernate, Laravel
+
+## Fase 11: Hardening 1.0
+
+- [ ] Soak test 72 jam
+- [ ] Benchmark publik vs PostgreSQL dan MariaDB (profil S/M/L)
+- [ ] Audit keamanan eksternal (kripto, auth, parser protokol)
+- [ ] Dokumentasi pengguna final dan panduan migrasi dari PG/MySQL
+- [ ] Rilis ditandatangani (Ed25519 + ML-DSA-65), SBOM, provenance
+- [ ] **Rilis 1.0**
+
+## Backlog
+
+- [ ] Protokol native "icoria"
+- [ ] Skala horizontal (range + Raft per range)
+- [ ] Autentikasi OIDC/JWT, MFA admin
+- [ ] Replikasi logis, LISTEN/NOTIFY
+- [ ] Stored procedure Lua/WASM
+- [ ] Temporal query (`AS OF`)
+- [ ] Hak hapus subjek data (GDPR)

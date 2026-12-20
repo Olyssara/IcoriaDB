@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.go text eol=lf
+*.sh text eol=lf
+*.sst binary
+*.wal binary
+*.blob binary
+*.icr binary

@@ -1,0 +1,19 @@
+# build artifacts
+bin/
+*.test
+*.out
+coverage.*
+# fuzz crash corpus yang baru (regresi tetap di-commit)
+testdata/fuzz/**/progress
+# workspace
+.golangci-cache/
+node_modules/
+# data dir runtime
+data/
+*.wal
+*.sst
+*.icr
+# local
+.DS_Store
+# dokumen desain (tidak dipublikasikan saat ini)
+docs/
