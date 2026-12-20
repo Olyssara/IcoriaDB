@@ -46,7 +46,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] WAL: format record (blok 32 KB, FULL/FIRST/MIDDLE/LAST/PADDING, CRC32C), rotasi segmen, group commit leader–follower, `Options.StartSeq` lanjut pasca-recovery (`internal/wal`, `internal/crc32c`)
 - [x] WAL recovery: potong ekor rusak (TornBytes dilaporkan), korupsi tengah = error IC1001; fuzz decoder record logis
 - [x] Memtable skiplist berbasis arena (`internal/memtable`: slab node tanpa pointer, arena chunk key/value, trailer ^ts → versi terbaru dulu; model-based test, race test konkurensi, benchmark 1.4 µs/insert sequential)
-- [ ] Format SSTable: data block, index, filter, properties, footer
+- [x] Format SSTable: data block (prefix-compressed + restart point, CRC32C per blok), index block, properties (`icoria.entries`, `icoria.raw_size`), metaindex, footer 64 B (`internal/sstable`; header/footer tervalidasi, iterasi + Seek + Get, fuzz decoder blok & footer) — filter & kompresi menyusul
 - [ ] Bloom filter (blocked), opsi Ribbon
 - [ ] Manifest + version set + edit atomik
 - [ ] Flush memtable → SSTable L0
