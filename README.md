@@ -9,7 +9,7 @@
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha (fase desain).** Dokumen menjelaskan visi versi penuh. Yang sudah ada saat ini adalah dokumentasi dan kerangka repo. Server belum berjalan. Status per fitur: [ROADMAP](docs/ROADMAP.md) dan [TODO](TODO.md).
+**Status: pre-alpha (fase desain).** Dokumen menjelaskan visi versi penuh. Yang sudah ada saat ini adalah dokumentasi dan kerangka repo. Server belum berjalan. Status per fitur: ROADMAP dan [TODO](TODO.md).
 
 ## Mengapa IcoriaDB
 
@@ -39,7 +39,7 @@ INSERT INTO users (id, email) VALUES (1, 'a@b.com');
 SELECT * FROM users WHERE id = 1;
 ```
 
-SQL standar, driver yang sama, tanpa adaptasi. Fitur khas IcoriaDB bersifat **opsional** dan berawalan `icoria_`. Panduan 5 menit: [QUICKSTART](docs/QUICKSTART.md).
+SQL standar, driver yang sama, tanpa adaptasi. Fitur khas IcoriaDB bersifat **opsional** dan berawalan `icoria_`. Panduan 5 menit: QUICKSTART.
 
 ## Memulai pengembangan
 
@@ -56,99 +56,99 @@ make build     # bin/icoriadb
 - Commit mengikuti **Conventional Commits**, memakai `Signed-off-by` (`git commit -s`), dan ditandatangani.
 - Jalankan `make check` sebelum push. Perbarui dokumen, `TODO.md`, dan `CHANGELOG.md` pada PR yang sama.
 - Perubahan di area sensitif (crypto, auth, WAL, SSTable, format) wajib 2 review.
-- Aturan lengkap: **[docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md)** · panduan: [CONTRIBUTING.md](CONTRIBUTING.md) · agent AI: [AGENTS.md](AGENTS.md)
+- Aturan lengkap: **docs/GIT_WORKFLOW.md** · panduan: [CONTRIBUTING.md](CONTRIBUTING.md) · agent AI: [AGENTS.md](AGENTS.md)
 
 ## Peta dokumen
 
-Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs/en/README.md)
+Indeks lengkap: **docs/README.md** · English: docs/en/
 
 ### Mulai
 
 | Dokumen | Isi |
 |---|---|
-| [QUICKSTART](docs/QUICKSTART.md) | Tutorial 5 menit |
-| [FAQ](docs/FAQ.md) | Pertanyaan umum |
-| [SQL_REFERENCE](docs/SQL_REFERENCE.md) | Referensi sintaks dan fungsi |
-| [APPLICATION_GUIDE](docs/APPLICATION_GUIDE.md) | Praktik terbaik untuk pengembang aplikasi |
-| [MIGRATION](docs/MIGRATION.md) | Pindah dari PostgreSQL/MySQL/MariaDB |
-| [COMPARISON](docs/COMPARISON.md) | Perbandingan dengan MariaDB dan PostgreSQL |
-| [VISION](docs/VISION.md) | Visi dan non-tujuan |
-| [GLOSSARY](docs/GLOSSARY.md) | Istilah |
+| QUICKSTART | Tutorial 5 menit |
+| FAQ | Pertanyaan umum |
+| SQL_REFERENCE | Referensi sintaks dan fungsi |
+| APPLICATION_GUIDE | Praktik terbaik untuk pengembang aplikasi |
+| MIGRATION | Pindah dari PostgreSQL/MySQL/MariaDB |
+| COMPARISON | Perbandingan dengan MariaDB dan PostgreSQL |
+| VISION | Visi dan non-tujuan |
+| GLOSSARY | Istilah |
 
 ### Referensi
 
 | Dokumen | Isi |
 |---|---|
-| [CONFIG_REFERENCE](docs/CONFIG_REFERENCE.md) | Semua parameter konfigurasi |
-| [CLI_REFERENCE](docs/CLI_REFERENCE.md) | Semua perintah CLI |
-| [SYSTEM_CATALOG](docs/SYSTEM_CATALOG.md) | View `icoria_*` dan katalog kompatibilitas |
-| [ADMIN_API](docs/ADMIN_API.md) | Admin HTTP API |
-| [ERRORS](docs/ERRORS.md) | Kode error dan pemetaan SQLSTATE/MySQL |
-| [LIMITS](docs/LIMITS.md) | Batasan sistem |
-| [EMBEDDED_API](docs/EMBEDDED_API.md) | Memakai engine sebagai library Go |
-| [CLIENT_COMPATIBILITY](docs/CLIENT_COMPATIBILITY.md) | Matriks driver/ORM/GUI |
-| [SQL_COMPATIBILITY](docs/SQL_COMPATIBILITY.md) · [SQL_DIALECT_DIFFERENCES](docs/SQL_DIALECT_DIFFERENCES.md) | Dialek dan perbedaan |
-| [PROTOCOLS](docs/PROTOCOLS.md) | Wire protocol PostgreSQL dan MySQL |
+| CONFIG_REFERENCE | Semua parameter konfigurasi |
+| CLI_REFERENCE | Semua perintah CLI |
+| SYSTEM_CATALOG | View `icoria_*` dan katalog kompatibilitas |
+| ADMIN_API | Admin HTTP API |
+| ERRORS | Kode error dan pemetaan SQLSTATE/MySQL |
+| LIMITS | Batasan sistem |
+| EMBEDDED_API | Memakai engine sebagai library Go |
+| CLIENT_COMPATIBILITY | Matriks driver/ORM/GUI |
+| SQL_COMPATIBILITY · SQL_DIALECT_DIFFERENCES | Dialek dan perbedaan |
+| PROTOCOLS | Wire protocol PostgreSQL dan MySQL |
 
 ### Desain inti
 
 | Dokumen | Isi |
 |---|---|
-| [ARCHITECTURE](docs/ARCHITECTURE.md) | Arsitektur keseluruhan |
-| [STORAGE_ENGINE](docs/STORAGE_ENGINE.md) | LSM: WAL, memtable, SSTable, compaction |
-| [ON_DISK_FORMAT](docs/ON_DISK_FORMAT.md) | Format byte-level semua file |
-| [DATA_ENCODING](docs/DATA_ENCODING.md) | Encoding key/baris/tipe, skema, collation |
-| [TRANSACTIONS_MVCC](docs/TRANSACTIONS_MVCC.md) | Transaksi, isolasi, GC |
-| [QUERY_PLANNER](docs/QUERY_PLANNER.md) | Planner, statistik, executor |
-| [CONCURRENCY_MODEL](docs/CONCURRENCY_MODEL.md) | Model konkurensi dan hirarki kunci |
-| [PERFORMANCE_MEMORY](docs/PERFORMANCE_MEMORY.md) | Anggaran memori |
-| [REPLICATION_HA](docs/REPLICATION_HA.md) | Replikasi dan HA |
-| [EXTENSIONS](docs/EXTENSIONS.md) · [MULTI_TENANCY](docs/MULTI_TENANCY.md) · [DATA_LIFECYCLE](docs/DATA_LIFECYCLE.md) | Ekstensi, multi-tenant, siklus data |
+| ARCHITECTURE | Arsitektur keseluruhan |
+| STORAGE_ENGINE | LSM: WAL, memtable, SSTable, compaction |
+| ON_DISK_FORMAT | Format byte-level semua file |
+| DATA_ENCODING | Encoding key/baris/tipe, skema, collation |
+| TRANSACTIONS_MVCC | Transaksi, isolasi, GC |
+| QUERY_PLANNER | Planner, statistik, executor |
+| CONCURRENCY_MODEL | Model konkurensi dan hirarki kunci |
+| PERFORMANCE_MEMORY | Anggaran memori |
+| REPLICATION_HA | Replikasi dan HA |
+| EXTENSIONS · MULTI_TENANCY · DATA_LIFECYCLE | Ekstensi, multi-tenant, siklus data |
 
 ### Keamanan dan kepatuhan
 
 | Dokumen | Isi |
 |---|---|
-| [SECURITY (sistem)](docs/SECURITY.md) | Model ancaman, auth, RBAC, audit |
-| [ENCRYPTION](docs/ENCRYPTION.md) | Enkripsi data: cakupan, kunci, batas, pengujian |
-| [PQC](docs/PQC.md) | Kriptografi post-quantum |
-| [KEY_MANAGEMENT](docs/KEY_MANAGEMENT.md) | Siklus hidup kunci, escrow, upacara kunci |
-| [AUDIT_LOG](docs/AUDIT_LOG.md) | Spesifikasi audit log bertanda tangan |
-| [THREAT_MODEL](docs/THREAT_MODEL.md) | STRIDE per komponen |
-| [SECURITY_HARDENING](docs/SECURITY_HARDENING.md) | Hardening server/kontainer |
-| [PQC_MIGRATION](docs/PQC_MIGRATION.md) | Playbook penggantian algoritma |
-| [SUPPLY_CHAIN](docs/SUPPLY_CHAIN.md) | SBOM, SLSA, build reproducible |
-| [COMPLIANCE](docs/COMPLIANCE.md) · [PRIVACY](docs/PRIVACY.md) | Kepatuhan dan privasi/telemetri |
+| SECURITY (sistem) | Model ancaman, auth, RBAC, audit |
+| ENCRYPTION | Enkripsi data: cakupan, kunci, batas, pengujian |
+| PQC | Kriptografi post-quantum |
+| KEY_MANAGEMENT | Siklus hidup kunci, escrow, upacara kunci |
+| AUDIT_LOG | Spesifikasi audit log bertanda tangan |
+| THREAT_MODEL | STRIDE per komponen |
+| SECURITY_HARDENING | Hardening server/kontainer |
+| PQC_MIGRATION | Playbook penggantian algoritma |
+| SUPPLY_CHAIN | SBOM, SLSA, build reproducible |
+| COMPLIANCE · PRIVACY | Kepatuhan dan privasi/telemetri |
 | [SECURITY.md (kebijakan)](SECURITY.md) | Pelaporan kerentanan |
 
 ### Operasional
 
 | Dokumen | Isi |
 |---|---|
-| [CONFIGURATION_CLI](docs/CONFIGURATION_CLI.md) · [DEPLOYMENT](docs/DEPLOYMENT.md) | Konfigurasi, instalasi, upgrade |
-| [TUNING](docs/TUNING.md) · [CAPACITY_PLANNING](docs/CAPACITY_PLANNING.md) | Tuning dan kapasitas |
-| [OBSERVABILITY](docs/OBSERVABILITY.md) · [SLO](docs/SLO.md) | Metrics, log, target layanan |
-| [BACKUP_RECOVERY](docs/BACKUP_RECOVERY.md) · [DISASTER_RECOVERY](docs/DISASTER_RECOVERY.md) | Backup, PITR, DR |
-| [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) · [RUNBOOK](docs/RUNBOOK.md) | Diagnosis dan insiden |
+| CONFIGURATION_CLI · DEPLOYMENT | Konfigurasi, instalasi, upgrade |
+| TUNING · CAPACITY_PLANNING | Tuning dan kapasitas |
+| OBSERVABILITY · SLO | Metrics, log, target layanan |
+| BACKUP_RECOVERY · DISASTER_RECOVERY | Backup, PITR, DR |
+| TROUBLESHOOTING · RUNBOOK | Diagnosis dan insiden |
 
 ### Kualitas dan rekayasa
 
 | Dokumen | Isi |
 |---|---|
-| [TESTING_QUALITY](docs/TESTING_QUALITY.md) | Strategi pengujian |
-| [SIMULATION_TESTING](docs/SIMULATION_TESTING.md) | Simulasi deterministik |
-| [FORMAL_SPECS](docs/FORMAL_SPECS.md) | Spesifikasi TLA+ |
-| [BENCHMARKS](docs/BENCHMARKS.md) | Metodologi benchmark |
-| [DEVELOPMENT](docs/DEVELOPMENT.md) | Panduan pengembangan |
+| TESTING_QUALITY | Strategi pengujian |
+| SIMULATION_TESTING | Simulasi deterministik |
+| FORMAL_SPECS | Spesifikasi TLA+ |
+| BENCHMARKS | Metodologi benchmark |
+| DEVELOPMENT | Panduan pengembangan |
 
 ### Proyek dan proses
 
 | Dokumen | Isi |
 |---|---|
-| [ROADMAP](docs/ROADMAP.md) · [TODO](TODO.md) | Fase dan tugas |
-| [DECISIONS](docs/DECISIONS.md) · [RFC](docs/rfcs/README.md) · [Postmortem](docs/postmortems/README.md) | Keputusan, RFC, postmortem |
-| [VERSIONING](docs/VERSIONING.md) · [RELEASE_PROCESS](docs/RELEASE_PROCESS.md) | Versi dan rilis |
-| [GIT_WORKFLOW](docs/GIT_WORKFLOW.md) | Aturan git dan push |
+| ROADMAP · [TODO](TODO.md) | Fase dan tugas |
+| DECISIONS · RFC · Postmortem | Keputusan, RFC, postmortem |
+| VERSIONING · RELEASE_PROCESS | Versi dan rilis |
+| GIT_WORKFLOW | Aturan git dan push |
 | [CONTRIBUTING](CONTRIBUTING.md) · [GOVERNANCE](GOVERNANCE.md) · [CODE_OF_CONDUCT](CODE_OF_CONDUCT.md) · [SUPPORT](SUPPORT.md) · [CHANGELOG](CHANGELOG.md) · [AGENTS](AGENTS.md) | Komunitas |
 
 ## Prinsip

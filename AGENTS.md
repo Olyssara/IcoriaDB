@@ -76,7 +76,7 @@ Job: `lint`, `test` (linux-amd64/arm64, macOS), `race`, `fuzz-short`, `vuln` (go
 
 ## Aturan wajib
 
-1. **Go minimal 1.24.** `CGO_ENABLED=0`. Binary harus statis.
+1. **Go minimal 1.26** (`go.mod` menetapkan 1.26; runtime CI mengikuti `go-version-file`). `CGO_ENABLED=0`. Binary harus statis.
 2. **Dependency minim.** Allowlist: `cloudflare/circl` (jika stdlib belum cukup), `klauspost/compress`, `prometheus/client_golang` (atau implementasi tipis sendiri). Menambah dependency butuh ADR di `docs/DECISIONS.md`.
 3. **Inti engine ditulis sendiri.** Dilarang memakai Pebble, RocksDB, Badger, BoltDB, atau SQLite sebagai storage.
 4. **Semua I/O file lewat `internal/vfs`** agar bisa diuji dengan fault injection.
