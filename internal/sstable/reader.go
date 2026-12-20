@@ -2,6 +2,7 @@ package sstable
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
@@ -12,11 +13,12 @@ import (
 // Reader membaca satu file SST. Thread-safe setelah konstruksi (satu
 // handle file, ReadAt aman konkuren). Iterator tidak thread-safe.
 type Reader struct {
-	f     vfs.File
-	size  int64
-	meta  BlockHandle // metaindex
-	index BlockHandle // index
-	props BlockHandle // properties
+	f      vfs.File
+	size   int64
+	meta   BlockHandle // metaindex
+	index  BlockHandle // index
+	props  BlockHandle // properties
+	filter *Filter     // nil bila file tanpa filter
 }
 
 // OpenReader membuka file SST: validasi header, footer, file CRC, lalu
@@ -101,7 +103,7 @@ func (r *Reader) load() error {
 	// file CRC atas seluruh byte sebelum footer
 	crc := uint32(0)
 	buf := make([]byte, 64<<10)
-	total := int64(r.size) - footerSize
+	total := r.size - footerSize
 	for off := int64(0); off < total; {
 		chunk := buf
 		if rem := total - off; rem < int64(len(chunk)) {
@@ -110,7 +112,7 @@ func (r *Reader) load() error {
 		n, rerr := r.f.ReadAt(chunk, off)
 		crc = crc32c.Sum(crc, chunk[:n])
 		off += int64(n)
-		if rerr != nil && rerr != io.EOF {
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
 			return errs.Wrap(rerr, "IC1001", "baca sst utk crc")
 		}
 	}
@@ -149,7 +151,8 @@ func (r *Reader) load() error {
 		return errs.New("IC1001", "metaindex kosong", nil)
 	}
 	for ; it.Valid(); it.Next() {
-		if string(it.Key()) == "icoria.props" {
+		switch string(it.Key()) {
+		case "icoria.props":
 			off, n1 := binary.Uvarint(it.Value())
 			if n1 <= 0 {
 				return errs.New("IC1001", "handle props rusak", nil)
@@ -159,6 +162,24 @@ func (r *Reader) load() error {
 				return errs.New("IC1001", "handle props rusak", nil)
 			}
 			r.props = BlockHandle{Offset: off, Size: sz}
+		case "icoria.filter":
+			off, n1 := binary.Uvarint(it.Value())
+			if n1 <= 0 {
+				return errs.New("IC1001", "handle filter rusak", nil)
+			}
+			sz, n2 := binary.Uvarint(it.Value()[n1:])
+			if n2 <= 0 {
+				return errs.New("IC1001", "handle filter rusak", nil)
+			}
+			fraw, err := r.readBlock(BlockHandle{Offset: off, Size: sz})
+			if err != nil {
+				return err
+			}
+			flt, err := newFilter(fraw)
+			if err != nil {
+				return err
+			}
+			r.filter = flt
 		}
 	}
 	if r.props.Size == 0 {

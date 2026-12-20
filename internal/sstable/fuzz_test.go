@@ -64,3 +64,27 @@ func TestSSTable_makeIKey_layout(t *testing.T) {
 		t.Fatal("kind bukan di posisi akhir")
 	}
 }
+
+func FuzzSSTable_newFilter(f *testing.F) {
+	// seed: payload valid 1 baris
+	valid := make([]byte, filterHeaderSize+64)
+	valid[0] = 0x49
+	valid[1] = 0x43
+	valid[2] = 0x46
+	valid[3] = 0x42
+	valid[4] = 10
+	valid[5] = 1
+	f.Add(valid)
+	f.Add([]byte{})
+	f.Add([]byte("ICFB\x0a\x01garbage"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		flt, err := newFilter(data)
+		if err != nil {
+			return
+		}
+		// decoder menerima → MayContain tidak boleh panic, apapun key
+		flt.MayContain(data)
+		flt.MayContain(nil)
+		flt.MayContain([]byte("user"))
+	})
+}

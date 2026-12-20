@@ -2,6 +2,7 @@ package sstable
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
@@ -22,6 +23,8 @@ type Options struct {
 	HLC uint64
 	// Rnd untuk nonce_prefix (deterministik pada simulasi); nil = default.
 	Rnd env.Rand
+	// BitsPerKey bloom filter; 0 = default 10, negatif = tanpa filter.
+	BitsPerKey int
 }
 
 // Builder menulis satu file SST dari entri terurut (internal key naik
@@ -40,6 +43,7 @@ type Builder struct {
 	blockOff uint64 // offset file blok data saat ini
 	fileOff  uint64 // offset tulis berikutnya
 	entries  int
+	filter   *FilterBuilder
 
 	finished bool
 }
@@ -50,6 +54,9 @@ func OpenBuilder(fs vfs.FS, name string, opts Options) (*Builder, error) {
 	if opts.BlockSize <= 0 {
 		opts.BlockSize = 4096
 	}
+	if opts.BitsPerKey == 0 {
+		opts.BitsPerKey = defaultBitsPerKey
+	}
 	if err := fs.MkdirAll(parentDir(name)); err != nil {
 		return nil, errs.Wrap(err, "IC1001", "mkdir sst")
 	}
@@ -58,6 +65,9 @@ func OpenBuilder(fs vfs.FS, name string, opts Options) (*Builder, error) {
 		return nil, errs.Wrap(err, "IC1001", "buat file sst")
 	}
 	b := &Builder{f: f, opts: opts}
+	if opts.BitsPerKey > 0 {
+		b.filter = NewFilterBuilder(opts.BitsPerKey)
+	}
 	hdr := b.buildHeader()
 	if _, err := f.WriteAt(hdr[:], 0); err != nil {
 		_ = f.Close()
@@ -119,6 +129,9 @@ func (b *Builder) Add(key, value []byte) error {
 	}
 	b.lastKey = append(b.lastKey[:0], key...)
 	b.entries++
+	if b.filter != nil {
+		b.filter.Add(key[:len(key)-9]) // user_key tanpa suffix 9 B
+	}
 	// flush bila blok mencapai target (perkiraan termasuk tail)
 	if b.data.currentEstimate() >= b.opts.BlockSize {
 		if err := b.flushDataBlock(); err != nil {
@@ -166,8 +179,8 @@ func (b *Builder) writeProperties() (BlockHandle, error) {
 		return BlockHandle{}, err
 	}
 	var v2 [8]byte
-	binary.PutUvarint(v2[:], uint64(b.fileOff))
-	if err := p.add([]byte("icoria.raw_size"), v2[:nVarint(uint64(b.fileOff))]); err != nil {
+	binary.PutUvarint(v2[:], b.fileOff)
+	if err := p.add([]byte("icoria.raw_size"), v2[:nVarint(b.fileOff)]); err != nil {
 		return BlockHandle{}, err
 	}
 	payload := p.finish()
@@ -213,15 +226,32 @@ func (b *Builder) Finish() (uint64, error) {
 	b.fileOff += uint64(len(indexFull))
 	indexH := BlockHandle{Offset: indexOff, Size: uint64(len(indexFull))}
 
-	// properties (urutan file: index → properties → metaindex → footer)
+	// properties (urutan file: index → properties → filter → metaindex → footer)
 	propsH, err := b.writeProperties()
 	if err != nil {
 		return 0, err
 	}
 
-	// metaindex: memetakan nama properti → handle
+	// metaindex: memetakan nama properti → handle (urut naik, wajib)
 	var meta blockBuilder
 	var hbuf [20]byte
+	// filter block: payload bloom atas user key seluruh file
+	if b.filter != nil {
+		fpayload := b.filter.Finish()
+		if fpayload != nil {
+			ffull := appendBlock(fpayload)
+			fOff := b.fileOff
+			if _, err := b.f.WriteAt(ffull, int64(fOff)); err != nil {
+				return 0, errs.Wrap(err, "IC1001", "tulis filter")
+			}
+			b.fileOff += uint64(len(ffull))
+			n := binary.PutUvarint(hbuf[:], fOff)
+			n += binary.PutUvarint(hbuf[n:], uint64(len(ffull)))
+			if err := meta.add([]byte("icoria.filter"), hbuf[:n]); err != nil {
+				return 0, err
+			}
+		}
+	}
 	n := binary.PutUvarint(hbuf[:], propsH.Offset)
 	n += binary.PutUvarint(hbuf[n:], propsH.Size)
 	if err := meta.add([]byte("icoria.props"), hbuf[:n]); err != nil {
@@ -268,7 +298,7 @@ func (b *Builder) crcSoFar() (uint32, error) {
 		n, err := b.f.ReadAt(buf, off)
 		crc = crc32c.Sum(crc, buf[:n])
 		off += int64(n)
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return 0, errs.Wrap(err, "IC1001", "baca balik sst utk crc")
 		}
 	}

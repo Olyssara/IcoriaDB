@@ -200,6 +200,10 @@ func (r *Reader) LastKey() ([]byte, error) {
 // Untuk Get versi terbaru satu user key: target = user ‖ nol(8) ‖ 0
 // (ts_inv terkecil) lalu ambil entri pertama dengan user key sama.
 func (r *Reader) Get(key []byte) (value []byte, found bool, err error) {
+	// bloom: false = key pasti tidak ada; hemat baca index+blok
+	if r.filter != nil && !r.filter.MayContain(key[:len(key)-9]) {
+		return nil, false, nil
+	}
 	idxRaw, err := r.readBlock(r.index)
 	if err != nil {
 		return nil, false, err

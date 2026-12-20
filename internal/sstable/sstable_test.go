@@ -65,7 +65,7 @@ func TestSSTable_roundtrip_iterasiDanGet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	if got := r.Entries(); got != n {
 		t.Fatalf("entries = %d, mau %d", got, n)
@@ -129,7 +129,7 @@ func TestSSTable_seek_pindahBlok(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	it, err := r.Iter()
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestSSTable_multiBlok_restart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	it, err := r.Iter()
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +263,7 @@ func TestSSTable_blokKecilSatuEntriPerBlok(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	it, err := r.Iter()
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestSSTable_tombstone_roundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	if got := r.Entries(); got != 2 {
 		t.Fatalf("entries = %d", got)
 	}
