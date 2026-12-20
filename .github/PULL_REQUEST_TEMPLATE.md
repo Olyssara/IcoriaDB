@@ -2,6 +2,7 @@
 <!-- Apa yang diubah dan MENGAPA. Tautkan issue: Closes #123 -->
 
 ## Jenis perubahan
+
 - [ ] feat  - [ ] fix  - [ ] perf  - [ ] refactor  - [ ] docs  - [ ] test  - [ ] ci/build  - [ ] sec
 
 ## Desain / catatan untuk reviewer
@@ -11,12 +12,14 @@
 <!-- Perintah dan hasil ringkas: go test -race, fuzz, crash test, benchmark -->
 
 ## Dampak
-- Performa/memori: 
-- Keamanan/kripto: 
-- Format on-disk / protokol / kompatibilitas: 
-- Konfigurasi/CLI/SQL yang terlihat pengguna: 
+
+- Performa/memori:
+- Keamanan/kripto:
+- Format on-disk / protokol / kompatibilitas:
+- Konfigurasi/CLI/SQL yang terlihat pengguna:
 
 ## Checklist
+
 - [ ] Commit mengikuti Conventional Commits, `Signed-off-by` ada, commit bertanda tangan
 - [ ] `make check` lulus (fmt, vet, lint, test -race)
 - [ ] Test baru untuk perilaku baru (termasuk kasus gagal); fuzz untuk parser/decoder baru

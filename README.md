@@ -7,7 +7,7 @@
 
 > Database relasional **buatan sendiri dari nol dengan Go**: satu binary, ringan, tahan banting, bisa diakses driver **PostgreSQL maupun MySQL**, dengan keamanan **post-quantum (PQC)** sejak awal.
 
-**Repositori:** https://github.com/Olyssara/IcoriaDB
+**Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
 **Status: pre-alpha (fase desain).** Dokumen menjelaskan visi versi penuh. Yang sudah ada saat ini adalah dokumentasi dan kerangka repo. Server belum berjalan. Status per fitur: [ROADMAP](docs/ROADMAP.md) dan [TODO](TODO.md).
 
@@ -63,6 +63,7 @@ make build     # bin/icoriadb
 Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs/en/README.md)
 
 ### Mulai
+
 | Dokumen | Isi |
 |---|---|
 | [QUICKSTART](docs/QUICKSTART.md) | Tutorial 5 menit |
@@ -75,6 +76,7 @@ Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs
 | [GLOSSARY](docs/GLOSSARY.md) | Istilah |
 
 ### Referensi
+
 | Dokumen | Isi |
 |---|---|
 | [CONFIG_REFERENCE](docs/CONFIG_REFERENCE.md) | Semua parameter konfigurasi |
@@ -89,6 +91,7 @@ Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs
 | [PROTOCOLS](docs/PROTOCOLS.md) | Wire protocol PostgreSQL dan MySQL |
 
 ### Desain inti
+
 | Dokumen | Isi |
 |---|---|
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Arsitektur keseluruhan |
@@ -103,6 +106,7 @@ Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs
 | [EXTENSIONS](docs/EXTENSIONS.md) · [MULTI_TENANCY](docs/MULTI_TENANCY.md) · [DATA_LIFECYCLE](docs/DATA_LIFECYCLE.md) | Ekstensi, multi-tenant, siklus data |
 
 ### Keamanan dan kepatuhan
+
 | Dokumen | Isi |
 |---|---|
 | [SECURITY (sistem)](docs/SECURITY.md) | Model ancaman, auth, RBAC, audit |
@@ -118,6 +122,7 @@ Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs
 | [SECURITY.md (kebijakan)](SECURITY.md) | Pelaporan kerentanan |
 
 ### Operasional
+
 | Dokumen | Isi |
 |---|---|
 | [CONFIGURATION_CLI](docs/CONFIGURATION_CLI.md) · [DEPLOYMENT](docs/DEPLOYMENT.md) | Konfigurasi, instalasi, upgrade |
@@ -127,6 +132,7 @@ Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs
 | [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) · [RUNBOOK](docs/RUNBOOK.md) | Diagnosis dan insiden |
 
 ### Kualitas dan rekayasa
+
 | Dokumen | Isi |
 |---|---|
 | [TESTING_QUALITY](docs/TESTING_QUALITY.md) | Strategi pengujian |
@@ -136,6 +142,7 @@ Indeks lengkap: **[docs/README.md](docs/README.md)** · English: [docs/en/](docs
 | [DEVELOPMENT](docs/DEVELOPMENT.md) | Panduan pengembangan |
 
 ### Proyek dan proses
+
 | Dokumen | Isi |
 |---|---|
 | [ROADMAP](docs/ROADMAP.md) · [TODO](TODO.md) | Fase dan tugas |

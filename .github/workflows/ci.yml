@@ -20,7 +20,7 @@ jobs:
         run: test -z "$(gofmt -s -l .)" || (gofmt -s -d . && exit 1)
       - run: go vet ./...
       - uses: golangci/golangci-lint-action@v6
-        with: { version: latest }
+        with: { version: v2.1 }
 
   test:
     name: test (${{ matrix.name }})

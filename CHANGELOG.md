@@ -4,7 +4,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan
 Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (perubahan on-disk), **Migration** (langkah operator).
 
 ## [Unreleased]
+
 ### Added
+
 - Referensi: `CONFIG_REFERENCE`, `CLI_REFERENCE`, `SYSTEM_CATALOG`, `ADMIN_API`, `CLIENT_COMPATIBILITY`, `SQL_DIALECT_DIFFERENCES`.
 - Rekayasa: `DEVELOPMENT`, `CONCURRENCY_MODEL`, `FORMAL_SPECS`, `SIMULATION_TESTING`.
 - Keamanan: `KEY_MANAGEMENT`, `AUDIT_LOG`, `PQC_MIGRATION`, `SECURITY_HARDENING`, `SUPPLY_CHAIN`, `PRIVACY`.
