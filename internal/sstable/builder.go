@@ -161,7 +161,7 @@ func (b *Builder) buildHeader() [headerSize]byte {
 	binary.LittleEndian.PutUint16(h[6:8], FormatVersion)
 	if b.enc {
 		h[5] = 1 // flags bit0 = terenkripsi
-		binary.LittleEndian.PutUint16(h[8:10], uint16(crypto.SuiteAESGCM))
+		binary.LittleEndian.PutUint16(h[8:10], crypto.SuiteAESGCM)
 		binary.LittleEndian.PutUint32(h[12:16], b.opts.Keyring.KekVer())
 		binary.LittleEndian.PutUint64(h[32:40], b.pfx)
 		binary.LittleEndian.PutUint32(h[40:44], uint32(len(b.wrapped)))
