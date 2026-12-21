@@ -43,7 +43,7 @@ func TestCrypto_encrypt_identikStdlibGCM(t *testing.T) {
 	var nonce [12]byte
 	binary.BigEndian.PutUint64(nonce[:8], 0x1122334455667788)
 	binary.BigEndian.PutUint32(nonce[8:], 3)
-	want := g.Seal(nil, nonce[:], plain, aad)
+	want := g.Seal(nil, nonce[:], plain, aad) // #nosec G407 -- deterministik untuk membandingkan hasil KAT.
 	if !bytes.Equal(ct, want) {
 		t.Fatal("Encrypt tidak identik referensi stdlib")
 	}
