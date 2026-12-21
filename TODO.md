@@ -31,7 +31,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] FAQ, VISION, SUPPORT, template RFC dan postmortem, `docs/README.md`, ringkasan Inggris `docs/en/`
 - [ ] Tinjau konsistensi antar-dokumen setelah prototipe Fase 1 (format, batas, error)
 - [ ] Terjemahan Inggris penuh (saat ini ringkasan: README, QUICKSTART, SECURITY_OVERVIEW)
-- [ ] Spesifikasi `specs/` (TLA+): WalDurability dahulu, lalu versi set/compaction, rotasi kunci
+- [ ] Spesifikasi `specs/` (TLA+): `WalDurability.tla` ditulis; validasi TLC/config pending, lalu versi set/compaction dan rotasi kunci
 - [ ] OpenAPI `api/openapi.yaml` untuk Admin API
 - [ ] `internal/env` + `internal/vfs` (abstraksi untuk simulasi) sebelum kode engine — **dasarnya sudah ada** (env.go, vfs.go); scheduler kooperatif DST dan sisa fault jaringan menyusul
 - [ ] Profil AppArmor/SELinux contoh di `deploy/`
@@ -42,6 +42,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 ## Fase 1: Engine inti
 
 - [x] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md)) — `internal/engine/engine.go` (commit WAL-fsync-dahulu, Get memtable+SST L0 dengan tombstone menutup, snapshot rotasi+pin versi, Close flush sisa, recovery replay WAL) + `kv/` (sentinel ErrNotFound/ErrClosed/ErrLocked/ErrCorruption/ErrIO, LOCK satu-proses, Batch, Snapshot.Get/Iterator bounds; checkpoint & SeekGE menyusul Fase 2)
+- [x] WAL sync ambigu: setelah fsync gagal, Engine menolak commit sampai reopen; regresi menguji recovery dan sequence lanjutan (`internal/engine/wal_sync_error_test.go`, `specs/WalDurability.tla`)
 - [x] Encoding key order-preserving (`internal/codec`: int, uint, float, bool, bytes; varint LEB128 + zigzag) — NUMERIC/DATE/TIMESTAMP/dst. menyusul saat SQL butuh
 - [x] WAL: format record (blok 32 KB, FULL/FIRST/MIDDLE/LAST/PADDING, CRC32C), rotasi segmen, group commit leader–follower, `Options.StartSeq` lanjut pasca-recovery (`internal/wal`, `internal/crc32c`)
 - [x] WAL recovery: potong ekor rusak (TornBytes dilaporkan), korupsi tengah = error IC1001; fuzz decoder record logis
