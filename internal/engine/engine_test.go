@@ -11,7 +11,21 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/memtable"
 	"github.com/Olyssara/IcoriaDB/internal/sstable"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
+	"github.com/Olyssara/IcoriaDB/internal/wal"
 )
+
+func TestEngine_estimatedBatchBytes_matchesMemtableDelta(t *testing.T) {
+	b := &wal.Batch{Ops: []wal.Op{
+		wal.OpPut(1, []byte("same"), []byte("large value")),
+		wal.OpDelete(1, []byte("same")),
+		wal.OpPut(1, []byte("other"), []byte("v")),
+	}}
+	mt := memtable.New(nil)
+	applyBatch(mt, b)
+	if got, want := estimatedBatchBytes(b), mt.Size(); got != want {
+		t.Fatalf("estimatedBatchBytes=%d, memtable delta=%d", got, want)
+	}
+}
 
 func setup(t *testing.T) (*vfs.MemFS, *VersionSet) {
 	t.Helper()

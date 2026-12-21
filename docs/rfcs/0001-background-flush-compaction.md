@@ -38,8 +38,11 @@ selamat dari error, crash, antrean penuh, snapshot lama, dan shutdown.
 1. **Flush latar dahulu:** satu worker, antrean berurutan dan berbatas byte.
    Rotasi memtable hanya mempublikasikan immutable; worker menulis SST, lalu
    memasangnya lewat edit manifest. I/O dilakukan tanpa memegang kunci panas.
-   Prototipe parsial: satu immutable dibatasi berdasarkan jumlah, bukan byte;
-   opsi publik belum default. Worker I/O tidak memegang `Engine.mu`.
+   Eksperimen: batas byte mencakup active + immutable; default
+   `2*MemTableSize`, konfigurasi negatif ditolak. Batch tunggal boleh melampaui
+   `MemTableSize` bila tetap di bawah `MaxFlushBytes`; batch lebih besar ditolak
+   sebelum append WAL. Worker I/O tidak memegang `Engine.mu`; limit tetap logis,
+   bukan RSS/overhead allocator.
 2. **Backpressure:** saat antrean/debt mencapai batas, penulis menunggu kapasitas
    atau menerima error terdokumentasi. Tidak menerima commit baru sebelum
    kapasitas tersedia. Batas mencakup active + immutable + pekerjaan berjalan.
@@ -98,10 +101,10 @@ keputusan manifest diketahui.
 ## 7. Rencana implementasi
 
 1. Review/terima RFC dan putuskan pertanyaan terbuka.
-2. Perbarui `specs/Compaction.tla` dan konfigurasi TLC sebelum worker.
-3. Implementasikan antrean flush berbatas + fault/race test dalam PR kecil.
-4. Implementasikan worker compaction, limiter, dan observabilitas terpisah.
-5. Promosikan default hanya setelah crash soak, batas memori, dan benchmark lulus.
+2. Model antrean byte + fault/race test; prototipe parsial, tes fault lintas
+   transisi masih diperlukan.
+3. Implementasikan worker compaction, limiter, dan observabilitas terpisah.
+4. Promosikan default hanya setelah crash soak, batas memori, dan benchmark lulus.
 
 ## 8. Risiko dan pertanyaan terbuka
 

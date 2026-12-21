@@ -41,6 +41,8 @@ func mapErr(err error) error {
 	switch {
 	case errs.Is(err, "IC1001"), errs.Is(err, "IC1002"), errs.Is(err, "IC1003"):
 		return fmt.Errorf("%w: %w", ErrCorruption, err) // Go 1.20+: dua %w
+	case errs.Is(err, "IC1005"):
+		return err
 	case errs.Is(err, "IC1004"):
 		return fmt.Errorf("%w: %w", ErrIO, err)
 	case errs.Is(err, "IC4002"):
@@ -62,8 +64,11 @@ type Options struct {
 	// MemTableSize batas memtable sebelum flush (default 16 MB).
 	MemTableSize int64
 	// BackgroundFlush mengaktifkan satu worker flush latar. Saat satu
-	// memtable immutable tertahan, commit berikutnya menunggu flush selesai.
+	// memtable immutable tertahan, commit menunggu batas byte tersedia.
 	BackgroundFlush bool
+	// MaxFlushBytes batas logis active + immutable; 0 = 2*MemTableSize.
+	// Hanya berlaku saat BackgroundFlush aktif.
+	MaxFlushBytes int64
 	// SyncAlways fsync WAL tiap commit (default true). false hanya
 	// untuk pengujian — commit bisa hilang saat crash.
 	SyncAlways bool
@@ -135,12 +140,13 @@ func Open(dir string, opts *Options) (*DB, error) {
 		}
 	}
 	e, err := engine.Open(fs, engine.Options{
-		MemTableSize: opts.MemTableSize,
-		SyncAlways:   opts.SyncAlways,
-		BitsPerKey:   opts.BitsPerKey,
-		Keyring:      keyring,
-		Rnd:          rnd,
-		Env:          workerEnv,
+		MemTableSize:  opts.MemTableSize,
+		MaxFlushBytes: opts.MaxFlushBytes,
+		SyncAlways:    opts.SyncAlways,
+		BitsPerKey:    opts.BitsPerKey,
+		Keyring:       keyring,
+		Rnd:           rnd,
+		Env:           workerEnv,
 	})
 	if err != nil {
 		if keyring != nil {

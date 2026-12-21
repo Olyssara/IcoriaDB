@@ -44,6 +44,13 @@ func TestErrs_new_dan_is(t *testing.T) {
 	}
 }
 
+func TestErrs_flushBudget_kodePublik(t *testing.T) {
+	d, ok := Get("IC2007")
+	if !ok || d.SQLState != "54000" || d.Msg != "batas debt flush terlampaui" {
+		t.Fatalf("definisi IC2007 = %+v, %t", d, ok)
+	}
+}
+
 func TestErrs_kodeTakDikenal_fallbackGenerik(t *testing.T) {
 	err := New("IC9999", "", nil)
 	if err.SQLState != "XX000" || err.Message != "kesalahan internal" {

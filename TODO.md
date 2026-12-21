@@ -42,7 +42,6 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 ## Fase 1: Engine inti
 
 - [x] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md)) — `internal/engine/engine.go` (commit WAL-fsync-dahulu, Get memtable+SST L0 dengan tombstone menutup, snapshot rotasi+pin versi, Close flush sisa, recovery replay WAL) + `kv/` (sentinel ErrNotFound/ErrClosed/ErrLocked/ErrCorruption/ErrIO, LOCK satu-proses, Batch, Snapshot.Get/Iterator bounds; checkpoint & SeekGE menyusul Fase 2)
-- [x] WAL sync ambigu: setelah fsync gagal, Engine menolak commit sampai reopen; regresi menguji recovery dan sequence lanjutan (`internal/engine/wal_sync_error_test.go`, `specs/WalDurability.tla`)
 - [x] Encoding key order-preserving (`internal/codec`: int, uint, float, bool, bytes; varint LEB128 + zigzag) — NUMERIC/DATE/TIMESTAMP/dst. menyusul saat SQL butuh
 - [x] WAL: format record (blok 32 KB, FULL/FIRST/MIDDLE/LAST/PADDING, CRC32C), rotasi segmen, group commit leader–follower, `Options.StartSeq` lanjut pasca-recovery (`internal/wal`, `internal/crc32c`)
 - [x] WAL recovery: potong ekor rusak (TornBytes dilaporkan), korupsi tengah = error IC1001; fuzz decoder record logis
@@ -57,12 +56,12 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 ## Fase 2: Ketahanan dan efisiensi
 
 - [x] Compaction leveled + L0 tiered + subcompaction — `internal/engine/compaction.go` + `specs/Compaction.tla` (L0 tiered: ambang file → seluruh L0 + rentang L1 tumpang tindih; leveled: skor ukuran 10/100/1000 MB + round-robin compact pointer; output terbagi per TargetFileSize; SATU edit manifest atomik hapus-input+pasang-output, gagal = versi lama tetap + output dibuang; tombstone dibuang hanya di level terbawah; snapshot pinjam versi menunda compaction; uji: tiered, leveled, bottom/non-bottom tombstone, target kecil memecah file, gagal-append, model end-to-end 400 commit + reopen) — **sisa: subcompaction paralel + worker latar**
-- [ ] Worker flush latar berbatas (prototipe opsional: satu immutable, backpressure commit, drain Close; tes race/reopen ada; fault matrix, limiter I/O, compaction latar, dan promosi default belum selesai)
+- [ ] Worker flush latar berbatas (prototipe opsional: satu worker; debt logis active + immutable dibatasi `MaxFlushBytes` default `2*MemTableSize`; backpressure sebelum WAL; drain Close; tes byte budget/reopen/failure ada. Belum batas RSS/overhead allocator; fault matrix, limiter I/O, compaction latar, observabilitas, dan promosi default belum selesai)
 - [ ] Rate limiter I/O dan pembatasan memori compaction
 - [ ] Block cache W-TinyLFU
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level
-- [ ] Backpressure dan write stall terkontrol (cakupan antrean flush prototipe; limit byte dan observabilitas belum ada)
+- [ ] Backpressure dan write stall terkontrol (cakupan antrean flush prototipe berbasis byte; observabilitas dan kebijakan timeout belum ada)
 - [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
 - [x] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi — smoke harness WAL replay/flush/manifest/compaction; `go test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$' -count=10000 -timeout=30m` lulus (367 detik).
 - [ ] Enkripsi at-rest **wajib default**: prototipe lokal AES-256-GCM SST v2 + Keyring/DEK tersedia; belum wajib/default dan master key belum dikelola di luar data dir. WAL, manifest, blob, spill, kebijakan start, serta migrasi operasional masih belum ada.
