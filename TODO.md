@@ -57,7 +57,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 - [x] Compaction leveled + L0 tiered + subcompaction — `internal/engine/compaction.go` + `specs/Compaction.tla` (L0 tiered: ambang file → seluruh L0 + rentang L1 tumpang tindih; leveled: skor ukuran 10/100/1000 MB + round-robin compact pointer; output terbagi per TargetFileSize; SATU edit manifest atomik hapus-input+pasang-output, gagal = versi lama tetap + output dibuang; tombstone dibuang hanya di level terbawah; snapshot pinjam versi menunda compaction; uji: tiered, leveled, bottom/non-bottom tombstone, target kecil memecah file, gagal-append, model end-to-end 400 commit + reopen) — **sisa: subcompaction paralel + worker latar**
 - [ ] Worker flush latar berbatas (prototipe opsional: satu worker; debt logis active + immutable dibatasi `MaxFlushBytes` default `2*MemTableSize`; backpressure sebelum WAL; drain Close; fault matrix create/write/sync SST dan append/sync manifest serta recovery WAL diuji. Belum batas RSS/overhead allocator; fault I/O lain, limiter, compaction latar, observabilitas, dan promosi default belum selesai)
-- [ ] Rate limiter I/O dan pembatasan memori compaction
+- [ ] Rate limiter I/O dan pembatasan memori compaction (desain limiter flush: #16)
 - [ ] Block cache W-TinyLFU
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level

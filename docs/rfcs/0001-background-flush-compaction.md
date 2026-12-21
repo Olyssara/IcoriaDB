@@ -50,8 +50,13 @@ selamat dari error, crash, antrean penuh, snapshot lama, dan shutdown.
    dipilih dari version set yang dipin; sebelum install, worker memvalidasi
    bahwa input masih aktif. Output yatim dibersihkan hanya setelah dipastikan
    tidak dirujuk manifest.
-4. **I/O limiter:** token/kuota byte membatasi throughput baca/tulis worker;
-   limiter tidak boleh melewati checksum, sync, atau urutan persistensi.
+4. **I/O limiter (usulan untuk ditinjau):** limiter token membatasi byte tulis
+   fisik SST dari worker flush; tahap awal tidak membatasi WAL, manifest,
+   compaction, atau baca ulang untuk checksum/hash. Charge bersifat konservatif
+   atas byte yang dicoba ditulis—kegagalan tidak mengembalikan token. Limiter
+   hanya menunda sebelum write; tidak boleh melewati checksum, sync, atau urutan
+   persistensi. Opsi nonaktif mempertahankan perilaku saat ini. Algoritme burst,
+   nama/kontrak konfigurasi, dan batas tunggu belum diputuskan.
 5. **Shutdown:** hentikan admission, drain pekerjaan sampai selesai, lalu tutup
    WAL/manifest. Bila drain gagal/timeout, kembalikan error dan pertahankan
    sumber durabel agar reopen dapat recovery; jangan klaim shutdown bersih.
@@ -95,6 +100,9 @@ keputusan manifest diketahui.
 - Race/stress untuk commit, flush, compaction, snapshot, iterator, dan Close.
 - Tes kapasitas membuktikan debt/memori tidak melewati batas saat disk lambat,
   penuh, atau gagal.
+- Untuk limiter: jam virtual menguji burst/refill dan batas byte; fault write
+  memastikan kegagalan tetap mengembalikan error dan tidak merusak drain `Close`.
+  Benchmark limiter aktif/nonaktif mengukur throughput flush dan stall commit.
 - Crash soak dan benchmark commit latency/throughput dibanding implementasi
   sinkron; tidak ada klaim peningkatan sebelum hasil terukur.
 
@@ -108,6 +116,10 @@ keputusan manifest diketahui.
 3. Implementasikan worker compaction, limiter, dan observabilitas terpisah.
 4. Promosikan default hanya setelah crash soak, batas memori, dan benchmark lulus.
 
+Usulan limiter dipisah ke issue [#16](https://github.com/Olyssara/IcoriaDB/issues/16).
+Jangan implementasikan sebelum disepakati cakupan, burst, konfigurasi, dan
+perilaku shutdown saat worker tertahan.
+
 ## 8. Risiko dan pertanyaan terbuka
 
 1. Apakah API `Commit` boleh menunggu tanpa batas saat disk lambat, atau perlu
@@ -120,6 +132,9 @@ keputusan manifest diketahui.
    sampai debt mencapai hard limit? Syarat WAL retention harus dibuktikan.
 5. Bagaimana snapshot panjang membatasi pembersihan file dan memori compaction?
 6. Bagaimana limiter berbasis byte diuji deterministik tanpa memakai jam nyata?
+7. Untuk limiter flush tahap awal, apakah write SST saja cukup; byte dihitung
+   dari ukuran write fisik atau byte yang berhasil; bagaimana memilih burst dan
+   batas tunggu `Close` tanpa API pembatalan?
 
 ## 9. Dokumen yang perlu diperbarui
 
