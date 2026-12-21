@@ -134,6 +134,14 @@ func (vs *VersionSet) CleanObsolete() error {
 	return removeUnreferenced(vs.fs, ids)
 }
 
+// HasReaders true bila ada versi yang sedang dipinjam pembaca
+// (snapshot). Compaction menunda pembuangan versi selama ini.
+func (vs *VersionSet) HasReaders() bool {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	return len(vs.live) > 0
+}
+
 // liveFileIDs kumpulan file_id yang masih dirujuk. Harus dipanggil
 // dengan mu dipegang.
 func (vs *VersionSet) liveFileIDs() map[uint64]struct{} {

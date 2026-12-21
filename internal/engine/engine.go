@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"sync"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -22,6 +23,11 @@ type Options struct {
 	DBUUID [16]byte
 	// BitsPerKey bloom filter SST (0 = default 10; negatif = tanpa).
 	BitsPerKey int
+	// L0Trigger jumlah file L0 sebelum compaction tiered (0 = default 4).
+	L0Trigger int
+	// TargetFileSize batas ukuran file output compaction (0 = default
+	// 2 MB).
+	TargetFileSize int64
 }
 
 // immEntry memtable beku + rentang seq-nya (untuk edit manifest).
@@ -146,6 +152,11 @@ func (e *Engine) Commit(b *wal.Batch) error {
 		if err := e.rotateAndFlush(); err != nil {
 			return err
 		}
+		// compaction menyusul flush; kegagalan tidak membatalkan
+		// commit (data tetap aman di L0) — dicoba lagi commit berikut
+		if cerr := e.maybeCompact(); cerr != nil {
+			return cerr
+		}
 	}
 	return nil
 }
@@ -225,27 +236,54 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 	for i := len(e.imm) - 1; i >= 0; i-- {
 		mts = append(mts, e.imm[i].mt)
 	}
-	files := e.vs.Current().Files[0]
+	v := e.vs.Current()
 	e.mu.Unlock()
 
 	for _, mt := range mts {
-		if v, ok := mt.Get(key); ok {
-			if v == nil {
+		if v2, ok := mt.Get(key); ok {
+			if v2 == nil {
 				return nil, false, nil // tombstone menutup yang lama
 			}
-			return v, true, nil
+			return v2, true, nil
 		}
 	}
-	for i := len(files) - 1; i >= 0; i-- {
-		v, tomb, found, err := getSST(e.fs, files[i], key)
-		if err != nil {
-			return nil, false, err
+	// L0: file tumpang tindih, urutan = usia (terbaru indeks besar).
+	// L1+: rentang tak tumpang tindih hasil compaction — satu file
+	// memuat kunci; kunjung naik level demi level.
+	for lvl := 0; lvl <= maxLevel; lvl++ {
+		files := v.Files[lvl]
+		if lvl == 0 {
+			for i := len(files) - 1; i >= 0; i-- {
+				v2, tomb, found, err := getSST(e.fs, files[i], key)
+				if err != nil {
+					return nil, false, err
+				}
+				if tomb {
+					return nil, false, nil
+				}
+				if found {
+					return v2, true, nil
+				}
+			}
+			continue
 		}
-		if tomb {
-			return nil, false, nil // tombstone menutup versi lebih tua
-		}
-		if found {
-			return v, true, nil
+		// L1+: rentang tak tumpang tindih — cari file yang memuat
+		// kunci, sekali hit cukup (tidak ada versi kembar lintas file)
+		for i := range files {
+			f := &files[i]
+			if bytes.Compare(key, f.Smallest) < 0 || bytes.Compare(key, f.Largest) > 0 {
+				continue
+			}
+			v2, tomb, found, err := getSST(e.fs, *f, key)
+			if err != nil {
+				return nil, false, err
+			}
+			if tomb {
+				return nil, false, nil
+			}
+			if found {
+				return v2, true, nil
+			}
 		}
 	}
 	return nil, false, nil

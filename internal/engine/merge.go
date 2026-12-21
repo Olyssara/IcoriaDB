@@ -171,41 +171,45 @@ type MergeIter struct {
 // kosong) dan seluruh file SST versi. snapTs = HLC snapshot (SnapAll =
 // semua). Reader SST ditahan sampai Close.
 func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
-	m := &MergeIter{
-		snapTr:  ^snapTs,
-		hideDel: hideTombstones,
-	}
+	var srcs []mergeSource
 	for _, mt := range mts {
 		if mt != nil && !mt.Empty() {
-			m.h = append(m.h, &mergeCursor{src: &memSource{it: mt.Iter()}})
+			srcs = append(srcs, &memSource{it: mt.Iter()})
 		}
 	}
 	for lvl := range v.Files {
 		for i := range v.Files[lvl] {
 			s, err := openSSTSource(fs, v.Files[lvl][i])
 			if err != nil {
-				m.Close()
+				for _, x := range srcs {
+					x.Close()
+				}
 				return nil, errs.Wrap(err, "IC1001", "buka sst untuk merge")
 			}
-			m.h = append(m.h, &mergeCursor{src: s})
+			srcs = append(srcs, s)
 		}
 	}
-	// posisikan semua kursor ke entri pertama
-	for _, c := range m.h {
-		if !c.src.Valid() {
-			c.src.Close()
+	return mergeFromSources(srcs, snapTs, hideTombstones)
+}
+
+// mergeFromSources menggabungkan sumber-sumber terbuka; kepemilikan
+// berpindah — Close iterator menutup seluruh sumber (termasuk saat
+// gagal pembangunan heap).
+func mergeFromSources(srcs []mergeSource, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
+	m := &MergeIter{
+		snapTr:  ^snapTs,
+		hideDel: hideTombstones,
+	}
+	m.h = make(cursorHeap, 0, len(srcs))
+	for _, s := range srcs {
+		if !s.Valid() {
+			s.Close()
 			continue
 		}
-		c.ikey, c.val = c.src.Entry()
+		c := &mergeCursor{src: s}
+		c.ikey, c.val = s.Entry()
+		m.h = append(m.h, c)
 	}
-	// buang sumber yang habis, lalu bangun heap
-	live := m.h[:0]
-	for _, c := range m.h {
-		if c.src.Valid() {
-			live = append(live, c)
-		}
-	}
-	m.h = live
 	heap.Init(&m.h)
 	return m, nil
 }

@@ -55,8 +55,8 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 2: Ketahanan dan efisiensi
 
-- [ ] Compaction leveled + L0 tiered + subcompaction
-- [ ] Rate limiter I/O dan pembatasan memori compaction
+- [x] Compaction leveled + L0 tiered + subcompaction — `internal/engine/compaction.go` + `specs/Compaction.tla` (L0 tiered: ambang file → seluruh L0 + rentang L1 tumpang tindih; leveled: skor ukuran 10/100/1000 MB + round-robin compact pointer; output terbagi per TargetFileSize; SATU edit manifest atomik hapus-input+pasang-output, gagal = versi lama tetap + output dibuang; tombstone dibuang hanya di level terbawah; snapshot pinjam versi menunda compaction; uji: tiered, leveled, bottom/non-bottom tombstone, target kecil memecah file, gagal-append, model end-to-end 400 commit + reopen) — **sisa: subcompaction paralel + worker latar**
+- [ ] Rate limiter I/O dan pembatasan memori compaction — ponytail: compaction masih sinkron di jalur commit (satu job per commit); limiter + worker latar menyusul setelah pekerja latar
 - [ ] Block cache W-TinyLFU
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level

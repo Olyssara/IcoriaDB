@@ -62,6 +62,18 @@ func (v *Version) Apply(e *Edit) (*Version, error) {
 		nv.CompactPointers = clonePointers(v.CompactPointers)
 	}
 
+	// hapus dulu: edit atomik boleh mengganti id yang sama (compaction
+	// memindahkan file antar level), validasi duplikat menyusul
+	for i := range e.DeletedFiles {
+		d := e.DeletedFiles[i]
+		lvl := nv.Files[d.Level]
+		for j := range lvl {
+			if lvl[j].FileID == d.FileID {
+				nv.Files[d.Level] = append(lvl[:j], lvl[j+1:]...)
+				break
+			}
+		}
+	}
 	for i := range e.NewFiles {
 		f := e.NewFiles[i]
 		if f.FileID == 0 {
@@ -83,16 +95,6 @@ func (v *Version) Apply(e *Edit) (*Version, error) {
 			return nil, errs.New("IC1003", "file_id duplikat", nil)
 		}
 		nv.Files[f.Level] = append(nv.Files[f.Level], f)
-	}
-	for i := range e.DeletedFiles {
-		d := e.DeletedFiles[i]
-		lvl := nv.Files[d.Level]
-		for j := range lvl {
-			if lvl[j].FileID == d.FileID {
-				nv.Files[d.Level] = append(lvl[:j], lvl[j+1:]...)
-				break
-			}
-		}
 	}
 	for i := range e.NewBlobs {
 		b := e.NewBlobs[i]
