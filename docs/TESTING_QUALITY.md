@@ -3,6 +3,7 @@
 Database dinilai dari data yang tidak hilang. Pengujian adalah fitur utama, bukan tambahan.
 
 ## Piramida pengujian
+
 | Lapisan | Alat | Cakupan |
 |---|---|---|
 | Unit | `go test -race` | Semua paket |
@@ -21,6 +22,7 @@ Database dinilai dari data yang tidak hilang. Pengujian adalah fitur utama, buka
 | Keamanan | `govulncheck`, SAST, fuzz protokol, pen-test | Rilis |
 
 ## Gerbang CI (wajib lulus)
+
 1. `go vet`, `staticcheck`, `golangci-lint`
 2. Unit + `-race` (Linux amd64/arm64)
 3. Fuzz singkat (30 dtk per target)
@@ -30,13 +32,16 @@ Database dinilai dari data yang tidak hilang. Pengujian adalah fitur utama, buka
 7. Build reproducible + SBOM
 
 ## Nightly
+
 Fuzz panjang, `make crash-test CRASH_ITERATIONS=10000`, simulasi deterministik dengan seed acak (seed gagal disimpan sebagai regresi), soak test.
 
 ## Kriteria rilis
+
 - Nol bug korupsi/kehilangan data yang diketahui.
 - Seluruh crash dan chaos suite lulus pada 3 kali berturut-turut.
 - Matriks kompatibilitas driver hijau.
 - Audit keamanan eksternal untuk kripto, auth, dan parser protokol (sebelum 1.0).
 
 ## Penanganan bug
+
 Setiap bug korupsi/durabilitas wajib disertai test regresi deterministik sebelum diperbaiki, dan dianalisis akar masalahnya di `docs/postmortems/`.
