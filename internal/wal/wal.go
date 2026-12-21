@@ -19,9 +19,9 @@ package wal
 
 import (
 	"encoding/binary"
+	"errors"
 	"sync"
 
-	"github.com/Olyssara/IcoriaDB/internal/crc32c"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
@@ -219,14 +219,14 @@ type Options struct {
 // Log WAL writer. Concurrency-safe: beberapa goroutine boleh commit
 // bersamaan (group commit).
 type Log struct {
-	dir      string
-	fs       vfs.FS
-	opts     Options
-	segName  string   // "000012.wal"
-	segFile  vfs.File // nil saat segmen belum dibuka
-	blockOff int      // offset dalam blok saat ini
-	fileOff  int64    // offset file absolut
-	seq      uint64   // seq batch terakhir yang ditulis
+	dir     string
+	fs      vfs.FS
+	opts    Options
+	segName string        // "000012.wal"
+	segNum  uint64        // nomor segmen aktif
+	segFile vfs.File      // nil saat segmen belum dibuka
+	rw      *RecordWriter // framing record fisik segmen aktif
+	seq     uint64        // seq batch terakhir yang ditulis
 
 	writeMu   sync.Mutex // serialisasi penulisan record fisik
 	syncMu    sync.Mutex // serialisasi fsync (leader group commit)
@@ -270,8 +270,8 @@ func (l *Log) rotate() error {
 	}
 	l.segName = name
 	l.segFile = f
-	l.blockOff = 0
-	l.fileOff = 0
+	l.rw = NewRecordWriter(f)
+	l.segNum = num
 	return nil
 }
 
@@ -302,7 +302,12 @@ func appendU64(dst []byte, v uint64) []byte {
 func nextSegmentNum(fs vfs.FS) (uint64, error) {
 	names, err := fs.List("wal")
 	if err != nil {
-		return 1, nil // dir kosong baru
+		// dir "wal" belum ada = database baru: mulai dari segmen 1.
+		// Error lain (I/O) tetap dilaporkan.
+		if errors.Is(err, vfs.ErrNotExist) {
+			return 1, nil
+		}
+		return 0, errs.Wrap(err, "IC1004", "list wal")
 	}
 	var max uint64
 	for _, n := range names {
@@ -326,8 +331,9 @@ func nextSegmentNum(fs vfs.FS) (uint64, error) {
 
 // Append menulis batch ke buffer WAL (tanpa sync). seq diisi di sini.
 // Record logis dipecah jadi record fisik FULL/FIRST/MIDDLE/LAST; record
-// fisik tidak pernah melintasi batas blok 32 KB. Rotasi segmen hanya di
-// batas record logis agar fragmentasi tidak menyeberang segmen.
+// fisik tidak pernah melintasi batas blok 32 KB (framing di record.go).
+// Rotasi segmen hanya di batas record logis agar fragmentasi tidak
+// menyeberang segmen.
 func (l *Log) Append(b *Batch) error {
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
@@ -336,105 +342,12 @@ func (l *Log) Append(b *Batch) error {
 	}
 	l.seq++
 	b.Seq = l.seq
-	payload := encodeRecord(b)
-
-	continuing := false // record logis ini mulai di blok sebelumnya?
-	for len(payload) > 0 {
-		room := BlockSize - l.blockOff // sisa byte di blok saat ini
-		if room < HeaderSize {
-			// celah < header: lewati ke blok berikutnya (byte dibiarkan nol,
-			// reader memperlakukannya sebagai gap)
-			l.fileOff += int64(room)
-			l.blockOff = 0
-			room = BlockSize
-		}
-		if l.blockOff > 0 && l.blockOff+HeaderSize+1 > BlockSize {
-			// tak muat header+1 byte payload: isi dengan record PADDING
-			if err := l.writePadding(); err != nil {
-				return err
-			}
-			continue
-		}
-		chunk := BlockSize - l.blockOff - HeaderSize // ruang payload
-		if chunk > len(payload) {
-			chunk = len(payload)
-		}
-		last := chunk == len(payload)
-
-		var typ byte
-		switch {
-		case continuing && last:
-			typ = recLast
-		case continuing:
-			typ = recMiddle
-		case last:
-			typ = recFull
-		default:
-			typ = recFirst
-		}
-		if err := l.writePhysical(typ, payload[:chunk]); err != nil {
-			return err
-		}
-		payload = payload[chunk:]
-		continuing = !last
-		if last {
-			// batas record logis: waktunya evaluasi rotasi segmen
-			if l.opts.MaxSegmentSize > 0 && l.fileOff >= l.opts.MaxSegmentSize {
-				if err := l.rotate(); err != nil {
-					return err
-				}
-			}
-		}
+	if err := l.rw.Append(encodeRecord(b)); err != nil {
+		return err
 	}
-	return nil
-}
-
-// writePhysical menulis satu record fisik pada posisi blok saat ini.
-func (l *Log) writePhysical(typ byte, payload []byte) error {
-	hdr := make([]byte, HeaderSize)
-	binary.LittleEndian.PutUint16(hdr[4:], uint16(len(payload)))
-	hdr[6] = typ
-	// CRC atas length‖type‖payload (tanpa kolom crc itu sendiri)
-	crc := crc32c.Checksum(hdr[4:])
-	crc = crc32c.Sum(crc, payload)
-	binary.LittleEndian.PutUint32(hdr, crc)
-
-	buf := make([]byte, 0, HeaderSize+len(payload))
-	buf = append(buf, hdr...)
-	buf = append(buf, payload...)
-	if _, err := l.segFile.WriteAt(buf, l.fileOff); err != nil {
-		return errs.Wrap(err, "IC1004", "menulis wal")
+	if l.opts.MaxSegmentSize > 0 && l.rw.Offset() >= l.opts.MaxSegmentSize {
+		return l.rotate()
 	}
-	l.fileOff += int64(len(buf))
-	l.blockOff += len(buf)
-	if l.blockOff == BlockSize {
-		l.blockOff = 0 // blok berikutnya dimulai di offset kelipatan 32 KB
-	}
-	return nil
-}
-
-// writePadding mengisi sisa blok dengan record PADDING agar blok tidak
-// diakhiri celah yang tidak bisa diuraikan.
-func (l *Log) writePadding() error {
-	room := BlockSize - l.blockOff
-	if room < HeaderSize {
-		l.fileOff += int64(room)
-		l.blockOff = 0
-		return nil
-	}
-	payload := make([]byte, room-HeaderSize)
-	hdr := make([]byte, HeaderSize)
-	binary.LittleEndian.PutUint16(hdr[4:], uint16(len(payload)))
-	hdr[6] = recPadding
-	crc := crc32c.Checksum(hdr[4:])
-	crc = crc32c.Sum(crc, payload)
-	binary.LittleEndian.PutUint32(hdr, crc)
-	buf := append(append(make([]byte, 0, room), hdr...), payload...)
-	if _, err := l.segFile.WriteAt(buf, l.fileOff); err != nil {
-		return errs.Wrap(err, "IC1004", "menulis padding")
-	}
-	l.fileOff += int64(len(buf))
-	l.blockOff = 0
 	return nil
 }
 
@@ -445,7 +358,7 @@ func (l *Log) Sync() error {
 	l.syncMu.Lock()
 	defer l.syncMu.Unlock()
 	l.writeMu.Lock()
-	target := l.fileOff
+	target := l.rw.Offset()
 	l.writeMu.Unlock()
 	if target <= l.syncedOff {
 		return nil // sudah tercakup fsync sebelumnya
@@ -473,6 +386,14 @@ func (l *Log) LastSeq() uint64 {
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
 	return l.seq
+}
+
+// SegmentNum nomor segmen aktif; dipakai engine mencatat LogNumber
+// manifest (segmen yang masih dibutuhkan pasca-flush).
+func (l *Log) SegmentNum() uint64 {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	return l.segNum
 }
 
 // Close men-sync lalu menutup segmen.

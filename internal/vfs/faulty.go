@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"errors"
 	"io"
 	"sync"
 
@@ -175,7 +176,7 @@ func (f *Faulty) writeUnderlying(name string, off int64, data []byte) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	defer uf.Close()
+	defer func() { _ = uf.Close() }()
 	return uf.WriteAt(data, off)
 }
 
@@ -215,7 +216,7 @@ func (t *faultyFile) readLocked(p []byte, off int64) (int, error) {
 	n, rerr := t.uf.ReadAt(buf, off)
 	if n > 0 {
 		maxEnd = off + int64(n)
-	} else if rerr != nil && rerr != io.EOF {
+	} else if rerr != nil && !errors.Is(rerr, io.EOF) {
 		return 0, rerr
 	}
 	for _, w := range ws {

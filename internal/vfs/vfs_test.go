@@ -77,13 +77,13 @@ func TestMemFS_bacaTulis_renameHapus(t *testing.T) {
 func TestMemFS_readEOF_semantik(t *testing.T) {
 	fs := newMem(t)
 	f, _ := fs.Create("x")
-	f.WriteAt([]byte("abc"), 0)
+	_, _ = f.WriteAt([]byte("abc"), 0)
 	buf := make([]byte, 5)
 	n, err := f.ReadAt(buf, 0)
-	if n != 3 || err != io.EOF {
+	if n != 3 || !errors.Is(err, io.EOF) {
 		t.Fatalf("n=%d err=%v, mau 3/io.EOF", n, err)
 	}
-	if _, err := f.ReadAt(buf, 10); err != io.EOF {
+	if _, err := f.ReadAt(buf, 10); !errors.Is(err, io.EOF) {
 		t.Fatalf("baca melewati akhir: %v", err)
 	}
 }
@@ -97,12 +97,12 @@ func TestOSFS_roundtrip_dan_listTerurut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteAt([]byte("isi"), 0)
-	f.Sync()
-	f.Close()
+	_, _ = f.WriteAt([]byte("isi"), 0)
+	_ = f.Sync()
+	_ = f.Close()
 	for _, name := range []string{"a", "b"} {
 		ff, _ := fs.Create(name)
-		ff.Close()
+		_ = ff.Close()
 	}
 	got, err := fs.List(".")
 	if err != nil {
@@ -120,7 +120,7 @@ func TestFaulty_bacaSebelumSync_melihatPending(t *testing.T) {
 	// Semantik OS cache: tulisan terlihat oleh handle lain sebelum fsync.
 	fs := NewFaulty(newMem(t), Config{}, nil)
 	w, _ := fs.Create("wal")
-	w.WriteAt([]byte("hello"), 0)
+	_, _ = w.WriteAt([]byte("hello"), 0)
 	r, _ := fs.Open("wal")
 	buf := make([]byte, 5)
 	if _, err := r.ReadAt(buf, 0); err != nil {
@@ -138,14 +138,14 @@ func TestFaulty_fsyncGagal_pendingTetap_laluLulus(t *testing.T) {
 	mem := newMem(t)
 	fs := NewFaulty(mem, Config{FsyncFail: 0.5}, &scriptedRand{floats: []float64{0.4, 0.6}})
 	w, _ := fs.Create("wal")
-	w.WriteAt([]byte("data"), 0)
+	_, _ = w.WriteAt([]byte("data"), 0)
 	if err := w.Sync(); err == nil {
 		t.Fatal("sync pertama harus gagal (injeksi)")
 	}
 	// crash-recovery: buka baru → data belum tahan crash (tidak ada di disk).
 	fresh, _ := mem.Open("wal")
 	buf := make([]byte, 4)
-	if n, err := fresh.ReadAt(buf, 0); n != 0 || err != io.EOF {
+	if n, err := fresh.ReadAt(buf, 0); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("data harus belum durable: n=%d err=%v", n, err)
 	}
 	if err := w.Sync(); err != nil {
@@ -165,21 +165,21 @@ func TestFaulty_tornWrite_ekorHilangPermanen(t *testing.T) {
 	// TornWrite=1.0 → selalu torn; k = Intn(6) → antrean 3 (prefix 3 byte).
 	fs := NewFaulty(mem, Config{TornWrite: 1.0}, &scriptedRand{ints: []int{3}})
 	w, _ := fs.Create("sst")
-	w.WriteAt([]byte("abcdef"), 0)
+	_, _ = w.WriteAt([]byte("abcdef"), 0)
 	if err := w.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	fresh, _ := mem.Open("sst")
 	buf := make([]byte, 6)
 	n, err := fresh.ReadAt(buf, 0)
-	if n != 3 || err != io.EOF {
+	if n != 3 || !errors.Is(err, io.EOF) {
 		t.Fatalf("durable harus prefix 3 byte: n=%d err=%v", n, err)
 	}
 	if string(buf[:3]) != "abc" {
 		t.Fatalf("isi = %q", buf[:n])
 	}
 	// sync lagi tidak menghidupkan ekor (torn = hilang permanen).
-	w.Sync()
+	_ = w.Sync()
 	buf2 := make([]byte, 6)
 	n2, _ := fresh.ReadAt(buf2, 0)
 	if n2 != 3 {
@@ -195,13 +195,13 @@ func TestFaulty_bitFlip_terdeteksiSebagaiPerubahanByte(t *testing.T) {
 	// Script: TornWrite 0; BitFlip=1.0; Intn untuk idx dan bit.
 	fs := NewFaulty(mem, Config{BitFlip: 1.0}, &scriptedRand{ints: []int{0, 0}})
 	w, _ := fs.Create("blk")
-	w.WriteAt([]byte{0x00}, 0)
+	_, _ = w.WriteAt([]byte{0x00}, 0)
 	if err := w.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	fresh, _ := mem.Open("blk")
 	buf := make([]byte, 1)
-	fresh.ReadAt(buf, 0)
+	_, _ = fresh.ReadAt(buf, 0)
 	if buf[0] == 0x00 {
 		t.Fatal("bit harus terbalik")
 	}
@@ -229,7 +229,7 @@ func TestFaulty_rename_pendingIkutPindah(t *testing.T) {
 	mem := newMem(t)
 	fs := NewFaulty(mem, Config{}, nil)
 	w, _ := fs.Create("old")
-	w.WriteAt([]byte("xyz"), 0)
+	_, _ = w.WriteAt([]byte("xyz"), 0)
 	if err := fs.Rename("old", "new"); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestFaulty_replayDeterministik_seedSamaHasilSama(t *testing.T) {
 		w, _ := fs.Create("f")
 		var out string
 		for i := 0; i < 10; i++ {
-			w.WriteAt([]byte("0123456789"), int64(i)*10)
+			_, _ = w.WriteAt([]byte("0123456789"), int64(i)*10)
 			err := w.Sync()
 			if err != nil {
 				out += "F"

@@ -16,8 +16,8 @@ func TestSimNet_dialListen_kirimTerima(t *testing.T) {
 		if err != nil {
 			return
 		}
-		c.Write([]byte("halo"))
-		c.Close()
+		_, _ = c.Write([]byte("halo"))
+		_ = c.Close()
 	}()
 	c, err := s.Dial("node1:7000")
 	if err != nil {
@@ -41,7 +41,7 @@ func TestSimNet_dialAddrTidakAda_error(t *testing.T) {
 func TestSimNet_partisi_dialGagal(t *testing.T) {
 	s := NewSimNet(nil)
 	l, _ := s.Listen("a:1")
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	s.SetPartitioned(true)
 	if _, err := s.Dial("a:1"); err == nil {
 		t.Fatal("dial harus gagal saat partisi")

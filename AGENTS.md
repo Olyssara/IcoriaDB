@@ -22,7 +22,8 @@ cmd/icoriadb/        entrypoint CLI dan server
 kv/                  API publik key-value (library embedded, lihat docs/EMBEDDED_API.md)
 driver/              driver database/sql untuk mode embedded
 internal/engine/     antarmuka Engine + implementasi LSM
-internal/wal/        write-ahead log
+internal/wal/        write-ahead log (framing record fisik dipakai bersama manifest)
+internal/manifest/   log version set: VersionEdit, checkpoint, CURRENT
 internal/memtable/   skiplist berbasis arena
 internal/sstable/    format file, blok, index, filter
 internal/bloom/      bloom/ribbon filter

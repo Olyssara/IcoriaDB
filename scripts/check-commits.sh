@@ -7,6 +7,10 @@ pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0
 fail=0
 while IFS= read -r line; do
   sha=${line%% *}
+  # merge commit dari GitHub (PR merge) bukan karya penulis; lewati.
+  if [ -n "$(git rev-parse "$sha^2" 2>/dev/null)" ]; then
+    continue
+  fi
   subject=$(git log -1 --format=%s "$sha")
   if ! echo "$subject" | grep -qE "$pattern"; then
     echo "commit $sha: subjek tidak konvensional: $subject" >&2

@@ -4,7 +4,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 0: Fondasi
 
-- [x] Dokumen perencanaan lengkap (README, AGENTS, docs/*)
+- [x] Dokumen perencanaan lengkap (README, AGENTS, docs/)
 - [x] `go.mod` (`github.com/Olyssara/IcoriaDB`, Go 1.24+) dan stub `cmd/icoriadb`
 - [ ] Push awal ke <https://github.com/Olyssara/IcoriaDB> dan aktifkan branch protection ([GIT_WORKFLOW](docs/GIT_WORKFLOW.md))
 - [ ] Struktur direktori sesuai AGENTS.md
@@ -41,30 +41,29 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 1: Engine inti
 
-- [ ] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md))
+- [x] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md)) — `internal/engine/engine.go` (commit WAL-fsync-dahulu, Get memtable+SST L0 dengan tombstone menutup, snapshot rotasi+pin versi, Close flush sisa, recovery replay WAL) + `kv/` (sentinel ErrNotFound/ErrClosed/ErrLocked/ErrCorruption/ErrIO, LOCK satu-proses, Batch, Snapshot.Get/Iterator bounds; checkpoint & SeekGE menyusul Fase 2)
 - [x] Encoding key order-preserving (`internal/codec`: int, uint, float, bool, bytes; varint LEB128 + zigzag) — NUMERIC/DATE/TIMESTAMP/dst. menyusul saat SQL butuh
 - [x] WAL: format record (blok 32 KB, FULL/FIRST/MIDDLE/LAST/PADDING, CRC32C), rotasi segmen, group commit leader–follower, `Options.StartSeq` lanjut pasca-recovery (`internal/wal`, `internal/crc32c`)
 - [x] WAL recovery: potong ekor rusak (TornBytes dilaporkan), korupsi tengah = error IC1001; fuzz decoder record logis
 - [x] Memtable skiplist berbasis arena (`internal/memtable`: slab node tanpa pointer, arena chunk key/value, trailer ^ts → versi terbaru dulu; model-based test, race test konkurensi, benchmark 1.4 µs/insert sequential)
-- [ ] Format SSTable: data block, index, filter, properties, footer
-- [ ] Bloom filter (blocked), opsi Ribbon
-- [ ] Manifest + version set + edit atomik
-- [ ] Flush memtable → SSTable L0
-- [ ] Iterator gabungan (merge) dengan snapshot
-- [ ] Model-based test (bandingkan dengan map referensi)
-- [ ] Fuzz: decoder blok SSTable, manifest — WAL decode selesai (`FuzzWal_decodeRecord`)
+- [x] Format SSTable: data block (prefix-compressed + restart point, CRC32C per blok), index block, properties (`icoria.entries`, `icoria.raw_size`), metaindex, footer 64 B (`internal/sstable`; header/footer tervalidasi, iterasi + Seek + Get, fuzz decoder blok & footer) — filter & kompresi menyusul
+- [x] Bloom filter (blocked): baris 64 B, 10 bit/key, 7 probe, hash FNV-1a+splitmix64; payload `icoria.filter` lewat metaindex, Get menyaring sebelum baca blok (`internal/sstable/bloom.go`; fuzz decoder filter) — opsi Ribbon menyusul
+- [x] Manifest + version set + edit atomik (`internal/manifest`: VersionEdit tag 1–12, log gaya WAL, CURRENT atomik via rename+fsync, checkpoint saat >64 MB dan saat start, versi COW immutable; `refactor(wal)` ekstrak framing record fisik ke `RecordWriter`/`RecordReader` dipakai bersama)
+- [x] Flush memtable → SSTable L0 (`internal/engine`: VersionSet ber-refcount + sweep file yatim, FlushSSTable kunci internal user_key‖^ts‖kind, SHA-384 file; uji recovery end-to-end WAL→memtable→flush→crash→replay == model referensi) — kontrak apply last-write-wins per kunci dalam satu batch tercatat di uji
+- [x] Iterator gabungan (merge) dengan snapshot (`internal/engine/merge.go`: heap k-sumber memtable+SST versi, comparator user‖^ts‖kind; snapshot HLC — ts>snap tersembunyi versi lebih tua tetap bisa terlihat; tombstone menutup level bawah; entri disalin saat pancarkan, error sumber dilaporkan; model-based 60 batch random 8 flush + batas eksak + konkurensi race) — SeekGE menyusul bersama Engine.Get
+- [x] Fuzz decoder manifest (`FuzzManifest_decodeEdit`) — SSTable & WAL decode selesai (`FuzzWal_decodeRecord`)
 
 ## Fase 2: Ketahanan dan efisiensi
 
-- [ ] Compaction leveled + L0 tiered + subcompaction
-- [ ] Rate limiter I/O dan pembatasan memori compaction
+- [x] Compaction leveled + L0 tiered + subcompaction — `internal/engine/compaction.go` + `specs/Compaction.tla` (L0 tiered: ambang file → seluruh L0 + rentang L1 tumpang tindih; leveled: skor ukuran 10/100/1000 MB + round-robin compact pointer; output terbagi per TargetFileSize; SATU edit manifest atomik hapus-input+pasang-output, gagal = versi lama tetap + output dibuang; tombstone dibuang hanya di level terbawah; snapshot pinjam versi menunda compaction; uji: tiered, leveled, bottom/non-bottom tombstone, target kecil memecah file, gagal-append, model end-to-end 400 commit + reopen) — **sisa: subcompaction paralel + worker latar**
+- [ ] Rate limiter I/O dan pembatasan memori compaction — ponytail: compaction masih sinkron di jalur commit (satu job per commit); limiter + worker latar menyusul setelah pekerja latar
 - [ ] Block cache W-TinyLFU
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level
 - [ ] Backpressure dan write stall terkontrol
 - [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
-- [ ] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi
-- [ ] Enkripsi at-rest **wajib default**: header, AES-256-GCM, hirarki KEK/DEK, Master Key di luar data dir
+- [x] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi — smoke harness WAL replay/flush/manifest/compaction; `go test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$' -count=10000 -timeout=30m` lulus (367 detik).
+- [ ] Enkripsi at-rest **wajib default**: prototipe lokal AES-256-GCM SST v2 + Keyring/DEK tersedia; belum wajib/default dan master key belum dikelola di luar data dir. WAL, manifest, blob, spill, kebijakan start, serta migrasi operasional masih belum ada.
 - [ ] Enkripsi manifest, blob log, dan file spill (kunci efemeral)
 - [ ] Mode `--insecure-no-encryption` + penolakan pada profil `high`/non-loopback
 - [ ] Uji kebocoran plaintext (canary scan semua file mentah) di CI

@@ -1,5 +1,6 @@
 .PHONY: all build test race lint fmt vet check fuzz-short crash-test bench compat hooks release-build clean
 GO ?= go
+CRASH_ITERATIONS ?= 1
 PKG := github.com/Olyssara/IcoriaDB
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -33,7 +34,7 @@ fuzz-short:
 	@./scripts/fuzz-short.sh 30s
 
 crash-test:
-	@echo "TODO(Fase 2): crash test kill -9 + fault injection (tests/crash)"
+	$(GO) test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$$' -count=$(CRASH_ITERATIONS) -timeout=30m
 
 bench:
 	$(GO) test ./... -run '^$$' -bench . -benchmem

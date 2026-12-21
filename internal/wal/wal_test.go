@@ -30,7 +30,7 @@ func TestWal_appendSync_readRecover(t *testing.T) {
 	if err := l.AppendSync(b2); err != nil {
 		t.Fatal(err)
 	}
-	l.Close()
+	_ = l.Close()
 
 	rec, err := OpenReader("data", fs).Recover()
 	if err != nil {
@@ -61,7 +61,7 @@ func TestWal_durabilitas_ackHanyaSetelahSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	b := &Batch{Ops: []Op{OpPut(1, []byte("k"), []byte("v"))}}
 	err = l.AppendSync(b)
 	if err == nil {
@@ -85,7 +85,7 @@ func TestWal_durabilitas_setelahSyncSukses_dataDiDisk(t *testing.T) {
 	if err := l.AppendSync(b); err != nil {
 		t.Fatal(err)
 	}
-	l.Close()
+	_ = l.Close()
 
 	rec, err := OpenReader("data", fs).Recover() // baca disk mentah
 	if err != nil {
@@ -98,7 +98,7 @@ func TestWal_durabilitas_setelahSyncSukses_dataDiDisk(t *testing.T) {
 
 func TestWal_rekorBesar_terfragmentasi_benar(t *testing.T) {
 	l, fs := newLog(t)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	big := make([]byte, 200_000) // jauh melewati 1 blok 32 KB
 	for i := range big {
 		big[i] = byte(i)
@@ -121,7 +121,7 @@ func TestWal_rekorBesar_terfragmentasi_benar(t *testing.T) {
 
 func TestWal_banyakBatchSatuFsync_groupCommit(t *testing.T) {
 	l, fs := newLog(t)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	for i := 0; i < 100; i++ {
 		b := &Batch{Ops: []Op{OpPut(1, []byte(fmt.Sprintf("k%d", i)), []byte("v"))}}
 		if err := l.Append(b); err != nil { // tanpa sync per batch
@@ -148,7 +148,7 @@ func TestWal_ekorRusak_dipotong_crashBiasa(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l.Close()
+	_ = l.Close()
 
 	// simulasi crash saat menulis batch ke-6: korupsi ekor (byte acak di akhir)
 	path := "wal/000001.wal"
@@ -158,7 +158,7 @@ func TestWal_ekorRusak_dipotong_crashBiasa(t *testing.T) {
 	if _, err := f.WriteAt(garbage, st.Size); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	_ = f.Close()
 
 	rec, err := OpenReader("data", fs).Recover()
 	if err != nil {
@@ -181,14 +181,14 @@ func TestWal_korupsiTengah_error_tidakDipotong(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l.Close()
+	_ = l.Close()
 
 	// korupsi byte di TENGAH record pertama (bukan ekor): flip byte payload
 	f, _ := fs.Open("wal/000001.wal")
 	if _, err := f.WriteAt([]byte{0xFF}, 40); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	_ = f.Close()
 
 	_, err := OpenReader("data", fs).Recover()
 	if err == nil {
@@ -209,7 +209,7 @@ func TestWal_korupsiTengah_dataValidSesudahnya_error(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l.Close()
+	_ = l.Close()
 
 	st, _ := fs.Stat("wal/000001.wal")
 	f, _ := fs.Open("wal/000001.wal")
@@ -218,7 +218,7 @@ func TestWal_korupsiTengah_dataValidSesudahnya_error(t *testing.T) {
 	if _, err := f.WriteAt([]byte{0xFF}, mid); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	_ = f.Close()
 
 	_, err := OpenReader("data", fs).Recover()
 	if err == nil {
@@ -238,7 +238,7 @@ func TestWal_rotasiSegmen_recoverLintasSegmen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l.Close()
+	_ = l.Close()
 
 	names, _ := fs.List("wal")
 	if len(names) < 2 {
@@ -261,7 +261,7 @@ func TestWal_rotasiSegmen_recoverLintasSegmen(t *testing.T) {
 
 func TestWal_appendSetelahClose_error(t *testing.T) {
 	l, _ := newLog(t)
-	l.Close()
+	_ = l.Close()
 	b := &Batch{Ops: []Op{OpPut(1, []byte("k"), []byte("v"))}}
 	if err := l.Append(b); err == nil {
 		t.Fatal("append setelah close harus error")
@@ -273,7 +273,7 @@ func TestWal_appendSetelahClose_error(t *testing.T) {
 
 func TestWal_seqNaikAntarBatch(t *testing.T) {
 	l, _ := newLog(t)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	for i := 1; i <= 10; i++ {
 		b := &Batch{Ops: []Op{OpPut(1, []byte("k"), []byte("v"))}}
 		if err := l.Append(b); err != nil {
@@ -299,7 +299,7 @@ func TestWal_replayDeterministik(t *testing.T) {
 			b := &Batch{Ops: []Op{OpPut(1, []byte(fmt.Sprintf("k%d", i)), bytes.Repeat([]byte("z"), 500))}}
 			_ = l.AppendSync(b) // sync gagal: tidak ack, coba tulis lagi di iterasi berikut
 		}
-		l.Close()
+		_ = l.Close()
 		return OpenReader("data", fs).Recover()
 	}
 	r1, err1 := run()
@@ -317,7 +317,7 @@ func TestWal_replayDeterministik(t *testing.T) {
 
 func TestWal_rangeDeleteMergeCommitMark_roundtrip(t *testing.T) {
 	l, fs := newLog(t)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	b := &Batch{Ops: []Op{
 		OpRangeDelete(2, []byte("a"), []byte("z")),
 		OpMerge(3, []byte("counter"), []byte("+1")),
@@ -365,7 +365,7 @@ func TestWal_tornWriteSaatFlush_batchHilangBukanKorupsi(t *testing.T) {
 	if err := l.AppendSync(b2); err != nil {
 		t.Fatal(err) // torn → sync gagal → tidak ack
 	}
-	l.Close()
+	_ = l.Close()
 
 	rec, err := OpenReader("data", fs).Recover()
 	if err != nil {
