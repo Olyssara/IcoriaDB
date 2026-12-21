@@ -93,7 +93,3 @@ func (w *flushWorker) takeResult() (bool, error) {
 		return false, nil
 	}
 }
-
-func (w *flushWorker) stop() error {
-	return w.wait()
-}
