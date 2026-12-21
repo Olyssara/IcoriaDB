@@ -1,0 +1,99 @@
+package engine
+
+import (
+	"sync"
+
+	"github.com/Olyssara/IcoriaDB/internal/env"
+)
+
+// flushWorker memiliki satu pekerjaan agar antrean memtable immutable
+// dibatasi: satu pekerjaan berjalan + satu entri menunggu publikasi.
+type flushWorker struct {
+	mu     sync.Mutex
+	active bool
+	done   chan struct{}
+	err    error
+	env    env.Env
+}
+
+func newFlushWorker(e env.Env) *flushWorker { return &flushWorker{env: e} }
+
+func (w *flushWorker) start(fn func() error) error {
+	w.mu.Lock()
+	if w.active {
+		w.mu.Unlock()
+		return nil
+	}
+	w.active = true
+	w.done = make(chan struct{})
+	w.err = nil
+	done := w.done
+	w.mu.Unlock()
+	w.env.Go(func() {
+		err := fn()
+		w.mu.Lock()
+		w.err = err
+		w.active = false
+		close(done)
+		w.mu.Unlock()
+	})
+	return nil
+}
+
+func (w *flushWorker) isRunning() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.active
+}
+
+func (w *flushWorker) resultError() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active || w.done == nil {
+		return nil
+	}
+	return w.err
+}
+
+func (w *flushWorker) pending() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.done != nil
+}
+
+func (w *flushWorker) wait() error {
+	w.mu.Lock()
+	done := w.done
+	running := w.active
+	w.mu.Unlock()
+	if running && done != nil {
+		<-done
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+func (w *flushWorker) takeResult() (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active {
+		return false, nil
+	}
+	if w.done == nil {
+		return false, nil
+	}
+	select {
+	case <-w.done:
+		err := w.err
+		w.done = nil
+		w.err = nil
+		return true, err
+	default:
+		return false, nil
+	}
+}
+
+func (w *flushWorker) stop() error {
+	return w.wait()
+}

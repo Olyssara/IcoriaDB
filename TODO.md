@@ -57,11 +57,12 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 ## Fase 2: Ketahanan dan efisiensi
 
 - [x] Compaction leveled + L0 tiered + subcompaction — `internal/engine/compaction.go` + `specs/Compaction.tla` (L0 tiered: ambang file → seluruh L0 + rentang L1 tumpang tindih; leveled: skor ukuran 10/100/1000 MB + round-robin compact pointer; output terbagi per TargetFileSize; SATU edit manifest atomik hapus-input+pasang-output, gagal = versi lama tetap + output dibuang; tombstone dibuang hanya di level terbawah; snapshot pinjam versi menunda compaction; uji: tiered, leveled, bottom/non-bottom tombstone, target kecil memecah file, gagal-append, model end-to-end 400 commit + reopen) — **sisa: subcompaction paralel + worker latar**
-- [ ] Rate limiter I/O dan pembatasan memori compaction — ponytail: compaction masih sinkron di jalur commit (satu job per commit); limiter + worker latar menyusul setelah pekerja latar
+- [ ] Worker flush latar berbatas (prototipe opsional: satu immutable, backpressure commit, drain Close; tes race/reopen ada; fault matrix, limiter I/O, compaction latar, dan promosi default belum selesai)
+- [ ] Rate limiter I/O dan pembatasan memori compaction
 - [ ] Block cache W-TinyLFU
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level
-- [ ] Backpressure dan write stall terkontrol
+- [ ] Backpressure dan write stall terkontrol (cakupan antrean flush prototipe; limit byte dan observabilitas belum ada)
 - [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
 - [x] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi — smoke harness WAL replay/flush/manifest/compaction; `go test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$' -count=10000 -timeout=30m` lulus (367 detik).
 - [ ] Enkripsi at-rest **wajib default**: prototipe lokal AES-256-GCM SST v2 + Keyring/DEK tersedia; belum wajib/default dan master key belum dikelola di luar data dir. WAL, manifest, blob, spill, kebijakan start, serta migrasi operasional masih belum ada.
