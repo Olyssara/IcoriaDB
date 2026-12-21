@@ -119,7 +119,7 @@ func TestRecovery_walKeMemtableKeFlush_tidakKehilanganAck(t *testing.T) {
 
 	// verifikasi akhir: iterator gabungan resmi di atas SST+memtable
 	// harus identik model referensi
-	m, err := Merge(fs, vs2.Current(), mt2, SnapAll, true)
+	m, err := Merge(fs, vs2.Current(), []*memtable.Memtable{mt2}, SnapAll, true)
 	if err != nil {
 		t.Fatal(err)
 	}

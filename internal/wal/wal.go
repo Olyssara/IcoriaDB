@@ -223,6 +223,7 @@ type Log struct {
 	fs      vfs.FS
 	opts    Options
 	segName string        // "000012.wal"
+	segNum  uint64        // nomor segmen aktif
 	segFile vfs.File      // nil saat segmen belum dibuka
 	rw      *RecordWriter // framing record fisik segmen aktif
 	seq     uint64        // seq batch terakhir yang ditulis
@@ -270,6 +271,7 @@ func (l *Log) rotate() error {
 	l.segName = name
 	l.segFile = f
 	l.rw = NewRecordWriter(f)
+	l.segNum = num
 	return nil
 }
 
@@ -384,6 +386,14 @@ func (l *Log) LastSeq() uint64 {
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
 	return l.seq
+}
+
+// SegmentNum nomor segmen aktif; dipakai engine mencatat LogNumber
+// manifest (segmen yang masih dibutuhkan pasca-flush).
+func (l *Log) SegmentNum() uint64 {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	return l.segNum
 }
 
 // Close men-sync lalu menutup segmen.

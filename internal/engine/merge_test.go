@@ -107,7 +107,7 @@ func TestMerge_model_snapshotLintasSumber(t *testing.T) {
 
 	// snapshot di berbagai titik (termasuk pasca-op terakhir)
 	for _, snap := range []uint64{1, 5, 33, 34, 47, seq - 3, seq} {
-		m, err := Merge(fs, cur, mt, snap, true)
+		m, err := Merge(fs, cur, []*memtable.Memtable{mt}, snap, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func TestMerge_model_snapshotLintasSumber(t *testing.T) {
 
 	// mode tampil tombstone: kunci yang terhapus terlihat bernilai ""
 	// dan jumlahnya >= mode sembunyi
-	m, err := Merge(fs, cur, mt, seq, false)
+	m, err := Merge(fs, cur, []*memtable.Memtable{mt}, seq, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestMerge_snapshotBatasEksak(t *testing.T) {
 	_ = mt.Add([]byte("a"), ^uint64(9), []byte("baru"))
 
 	// snap 5: versi SST terlihat
-	m, err := Merge(fs, vs.Current(), mt, 5, true)
+	m, err := Merge(fs, vs.Current(), []*memtable.Memtable{mt}, 5, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestMerge_snapshotBatasEksak(t *testing.T) {
 		t.Fatalf("snap5: %q mau lama", state["a"])
 	}
 	// snap 9: versi memtable menang
-	m, err = Merge(fs, vs.Current(), mt, 9, true)
+	m, err = Merge(fs, vs.Current(), []*memtable.Memtable{mt}, 9, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestMerge_snapshotBatasEksak(t *testing.T) {
 		t.Fatalf("snap9: %q mau baru", state["a"])
 	}
 	// SnapAll sama dengan snap tertinggi
-	m, err = Merge(fs, vs.Current(), mt, SnapAll, true)
+	m, err = Merge(fs, vs.Current(), []*memtable.Memtable{mt}, SnapAll, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestMerge_tombstoneMenutupLevelBawah(t *testing.T) {
 	mt = memtable.New(nil)
 	_ = mt.Add([]byte("x"), ^uint64(2), nil) // hapus
 
-	m, err := Merge(fs, vs.Current(), mt, SnapAll, true)
+	m, err := Merge(fs, vs.Current(), []*memtable.Memtable{mt}, SnapAll, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestMerge_tombstoneMenutupLevelBawah(t *testing.T) {
 		t.Fatalf("kunci terhapus harus tidak ada: %+v", state)
 	}
 	// mode tampil: terlihat sebagai kosong
-	m, err = Merge(fs, vs.Current(), mt, SnapAll, false)
+	m, err = Merge(fs, vs.Current(), []*memtable.Memtable{mt}, SnapAll, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestMerge_tanpaSumber_danSatuSumber(t *testing.T) {
 
 	mt := memtable.New(nil)
 	_ = mt.Add([]byte("satu"), ^uint64(1), []byte("saja"))
-	m, err = Merge(fs, v, mt, SnapAll, true)
+	m, err = Merge(fs, v, []*memtable.Memtable{mt}, SnapAll, true)
 	if err != nil {
 		t.Fatal(err)
 	}

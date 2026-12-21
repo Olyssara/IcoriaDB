@@ -41,7 +41,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 1: Engine inti
 
-- [ ] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md))
+- [x] Antarmuka `Engine` (Get, Batch, Apply, Iterator, Snapshot, Checkpoint) dan paket publik `kv/` ([EMBEDDED_API](docs/EMBEDDED_API.md)) — `internal/engine/engine.go` (commit WAL-fsync-dahulu, Get memtable+SST L0 dengan tombstone menutup, snapshot rotasi+pin versi, Close flush sisa, recovery replay WAL) + `kv/` (sentinel ErrNotFound/ErrClosed/ErrLocked/ErrCorruption/ErrIO, LOCK satu-proses, Batch, Snapshot.Get/Iterator bounds; checkpoint & SeekGE menyusul Fase 2)
 - [x] Encoding key order-preserving (`internal/codec`: int, uint, float, bool, bytes; varint LEB128 + zigzag) — NUMERIC/DATE/TIMESTAMP/dst. menyusul saat SQL butuh
 - [x] WAL: format record (blok 32 KB, FULL/FIRST/MIDDLE/LAST/PADDING, CRC32C), rotasi segmen, group commit leader–follower, `Options.StartSeq` lanjut pasca-recovery (`internal/wal`, `internal/crc32c`)
 - [x] WAL recovery: potong ekor rusak (TornBytes dilaporkan), korupsi tengah = error IC1001; fuzz decoder record logis

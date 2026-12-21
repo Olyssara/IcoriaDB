@@ -235,6 +235,64 @@ func (r *Reader) Get(key []byte) (value []byte, found bool, err error) {
 	return nil, false, nil
 }
 
+// GetVisible versi terbaru kunci user dengan ts <= snapTs ( SnapAll =
+// semua). Kunci internal target = user ‖ ^snapTs (BE) ‖ 0x00: entri
+// pertama ≥ target = versi terbaru yang terlihat. found=true dengan
+// nilai kosong & kind tombstone ditandai lewat tombstone=true.
+func (r *Reader) GetVisible(user []byte, snapTs uint64) (value []byte, tombstone, found bool, err error) {
+	// bloom hanya tahu user key
+	if r.filter != nil && !r.filter.MayContain(user) {
+		return nil, false, false, nil
+	}
+	target := make([]byte, 0, len(user)+9)
+	target = append(target, user...)
+	var tr [8]byte
+	tr[0] = byte(^snapTs >> 56)
+	tr[1] = byte(^snapTs >> 48)
+	tr[2] = byte(^snapTs >> 40)
+	tr[3] = byte(^snapTs >> 32)
+	tr[4] = byte(^snapTs >> 24)
+	tr[5] = byte(^snapTs >> 16)
+	tr[6] = byte(^snapTs >> 8)
+	tr[7] = byte(^snapTs)
+	target = append(target, tr[:]...)
+	target = append(target, 0)
+
+	idxRaw, err := r.readBlock(r.index)
+	if err != nil {
+		return nil, false, false, err
+	}
+	idx, err := newBlockIter(idxRaw)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer idx.release()
+	if !idx.seekTarget(target) {
+		return nil, false, false, nil
+	}
+	h := decodeHandle(idx.Value())
+	raw, err := r.readBlock(h)
+	if err != nil {
+		return nil, false, false, err
+	}
+	blk, err := newBlockIter(raw)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer blk.release()
+	if !blk.seekTarget(target) {
+		return nil, false, false, nil
+	}
+	ik := blk.Key()
+	if !bytes.Equal(ik[:len(ik)-9], user) {
+		return nil, false, false, nil
+	}
+	if ik[len(ik)-1] == 2 {
+		return nil, true, true, nil
+	}
+	return blk.Value(), false, true, nil
+}
+
 // blokPertama membuka blok data pertama.
 func (r *Reader) blokPertama() (*blockIter, func(), error) {
 	idxRaw, err := r.readBlock(r.index)

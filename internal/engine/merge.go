@@ -157,22 +157,28 @@ type MergeIter struct {
 	h       cursorHeap
 	snapTr  uint64 // ^snapTs; entri trailer < snapTr = tersembunyi
 	hideDel bool
+	bounds  struct {
+		lower []byte // nil = tanpa batas bawah
+		upper []byte // nil = tanpa batas atas
+	}
 	cur     *mergeCursor // entri saat ini (dipancarkan)
 	last    []byte       // user key terakhir yang dipancarkan/ditolak
 	haveCur bool
 	err     error
 }
 
-// Merge membuka iterator gabungan di atas memtable (boleh nil) dan
-// seluruh file SST versi. snapTs = HLC snapshot (SnapAll = semua).
-// Reader SST ditahan sampai Close.
-func Merge(fs vfs.FS, v *manifest.Version, mt *memtable.Memtable, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
+// Merge membuka iterator gabungan di atas memtable-memtable (boleh
+// kosong) dan seluruh file SST versi. snapTs = HLC snapshot (SnapAll =
+// semua). Reader SST ditahan sampai Close.
+func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
 	m := &MergeIter{
 		snapTr:  ^snapTs,
 		hideDel: hideTombstones,
 	}
-	if mt != nil && !mt.Empty() {
-		m.h = append(m.h, &mergeCursor{src: &memSource{it: mt.Iter()}})
+	for _, mt := range mts {
+		if mt != nil && !mt.Empty() {
+			m.h = append(m.h, &mergeCursor{src: &memSource{it: mt.Iter()}})
+		}
 	}
 	for lvl := range v.Files {
 		for i := range v.Files[lvl] {
@@ -207,7 +213,16 @@ func Merge(fs vfs.FS, v *manifest.Version, mt *memtable.Memtable, snapTs uint64,
 // Valid true bila ada entri terlihat.
 func (m *MergeIter) Valid() bool { return m != nil && m.haveCur }
 
-// Key kunci internal entri saat ini; Value nil = tombstone.
+// dalam rentang bounds; dipanggil pada kandidat sebelum dipancarkan.
+func (m *MergeIter) inBounds(user []byte) bool {
+	if m.bounds.lower != nil && bytes.Compare(user, m.bounds.lower) < 0 {
+		return false
+	}
+	if m.bounds.upper != nil && bytes.Compare(user, m.bounds.upper) >= 0 {
+		return false
+	}
+	return true
+}                                     // Key kunci internal entri saat ini; Value nil = tombstone.
 func (m *MergeIter) Key() InternalKey { return m.cur.ikey }
 func (m *MergeIter) Value() []byte    { return m.cur.val }
 
@@ -237,6 +252,14 @@ func (m *MergeIter) Next() {
 		}
 		// versi lebih tua dari kunci yang sudah dipancarkan: lewati
 		if m.haveLast(ik.User) {
+			m.advance(c)
+			continue
+		}
+		// di luar bounds: perlakukan sebagai terkonsumsi agar sisa
+		// versinya juga terlewati (lower < semua versi kunci itu di
+		// bawahnya — cukup cek sekali per kunci)
+		if !m.inBounds(ik.User) {
+			m.setLast(ik.User)
 			m.advance(c)
 			continue
 		}
