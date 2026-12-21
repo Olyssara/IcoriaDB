@@ -72,7 +72,7 @@ func TestCrashSIGKILL_acknowledgedCommitsSurvive(t *testing.T) {
 			root := t.TempDir()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			// #nosec G204 -- runs this test binary with a fixed test selector.
+			// #nosec G204,G702 -- runs this test binary with a fixed test selector.
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashSIGKILL_helper$")
 			cmd.Env = append(os.Environ(),
 				crashHelperEnv+"=1",
