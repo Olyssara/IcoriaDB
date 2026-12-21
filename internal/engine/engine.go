@@ -61,6 +61,7 @@ type Engine struct {
 	active *memtable.Memtable
 	imm    []immEntry // tertua di depan
 	closed bool
+	walErr error // durability WAL ambigu; perlu reopen sebelum menulis lagi
 }
 
 // Open membuka database: manifest → sweep yatim → recovery WAL →
@@ -156,7 +157,13 @@ func (e *Engine) Commit(b *wal.Batch) error {
 	if e.closed {
 		return errs.New("IC4002", "engine sudah ditutup", nil)
 	}
+	if e.walErr != nil {
+		return errs.Wrap(e.walErr, "IC1001", "WAL gagal; buka ulang sebelum menulis")
+	}
 	if err := e.wal.AppendSync(b); err != nil {
+		// Sync error membuat persistensi batch tidak diketahui. Menolak penulis
+		// berikutnya mencegah sequence WAL maju sementara memtable tertinggal.
+		e.walErr = err
 		return err
 	}
 	applyBatch(e.active, b)
