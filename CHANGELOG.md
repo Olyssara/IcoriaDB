@@ -7,6 +7,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Opsi `BackgroundFlush` eksperimental: satu worker flush, maksimum satu memtable immutable, commit menunggu kapasitas, `Close` drain; default tetap sinkron.
 - Prototipe enkripsi blok SST v2 AES-256-GCM dengan DEK per file terbungkus Keyring; reader mempertahankan kompatibilitas SST plaintext v1.
 - Pengujian SST/KV terenkripsi, tamper AEAD, reopen, dan compaction terenkripsi.
 - Harness crash `SIGKILL` memvalidasi commit ter-ack setelah WAL replay, flush/manifest, dan compaction.
