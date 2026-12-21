@@ -48,10 +48,9 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] Memtable skiplist berbasis arena (`internal/memtable`: slab node tanpa pointer, arena chunk key/value, trailer ^ts → versi terbaru dulu; model-based test, race test konkurensi, benchmark 1.4 µs/insert sequential)
 - [x] Format SSTable: data block (prefix-compressed + restart point, CRC32C per blok), index block, properties (`icoria.entries`, `icoria.raw_size`), metaindex, footer 64 B (`internal/sstable`; header/footer tervalidasi, iterasi + Seek + Get, fuzz decoder blok & footer) — filter & kompresi menyusul
 - [x] Bloom filter (blocked): baris 64 B, 10 bit/key, 7 probe, hash FNV-1a+splitmix64; payload `icoria.filter` lewat metaindex, Get menyaring sebelum baca blok (`internal/sstable/bloom.go`; fuzz decoder filter) — opsi Ribbon menyusul
-- [x] Manifest + version set + edit atomik (`internal/manifest`: VersionEdit tag 1–12, log gaya WAL, CURRENT atomik via rename+fsync, checkpoint saat >64 MB dan saat start, versi COW immutable; `refactor(wal)` ekstrak framing record fisik ke `RecordWriter`/`RecordReader` dipakai bersama) — refcount VersionSet penuh menyusul bersama flush
-- [ ] Flush memtable → SSTable L0
+- [x] Manifest + version set + edit atomik (`internal/manifest`: VersionEdit tag 1–12, log gaya WAL, CURRENT atomik via rename+fsync, checkpoint saat >64 MB dan saat start, versi COW immutable; `refactor(wal)` ekstrak framing record fisik ke `RecordWriter`/`RecordReader` dipakai bersama)
+- [x] Flush memtable → SSTable L0 (`internal/engine`: VersionSet ber-refcount + sweep file yatim, FlushSSTable kunci internal user_key‖^ts‖kind, SHA-384 file; uji recovery end-to-end WAL→memtable→flush→crash→replay == model referensi) — kontrak apply last-write-wins per kunci dalam satu batch tercatat di uji
 - [ ] Iterator gabungan (merge) dengan snapshot
-- [ ] Model-based test (bandingkan dengan map referensi)
 - [x] Fuzz decoder manifest (`FuzzManifest_decodeEdit`) — SSTable & WAL decode selesai (`FuzzWal_decodeRecord`)
 
 ## Fase 2: Ketahanan dan efisiensi
