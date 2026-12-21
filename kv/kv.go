@@ -61,6 +61,9 @@ const (
 type Options struct {
 	// MemTableSize batas memtable sebelum flush (default 16 MB).
 	MemTableSize int64
+	// BackgroundFlush mengaktifkan satu worker flush latar. Saat satu
+	// memtable immutable tertahan, commit berikutnya menunggu flush selesai.
+	BackgroundFlush bool
 	// SyncAlways fsync WAL tiap commit (default true). false hanya
 	// untuk pengujian — commit bisa hilang saat crash.
 	SyncAlways bool
@@ -102,6 +105,15 @@ func Open(dir string, opts *Options) (*DB, error) {
 	}
 	var keyring *crypto.Keyring
 	var rnd env.Rand
+	var workerEnv env.Env
+	if opts.BackgroundFlush {
+		realEnv, err := env.NewReal(dir)
+		if err != nil {
+			_ = lock.release(fs)
+			return nil, mapErr(err)
+		}
+		workerEnv = realEnv
+	}
 	if len(opts.MasterKey) != 0 {
 		if len(opts.MasterKey) != 32 {
 			_ = lock.release(fs)
@@ -128,6 +140,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 		BitsPerKey:   opts.BitsPerKey,
 		Keyring:      keyring,
 		Rnd:          rnd,
+		Env:          workerEnv,
 	})
 	if err != nil {
 		if keyring != nil {

@@ -1,6 +1,6 @@
 # RFC 0001: Flush dan Compaction Latar Berbatas
 
-- **Status:** Draf
+- **Status:** Draf; prototipe flush opsional parsial, RFC belum diterima
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-21
 - **Area:** engine
@@ -38,6 +38,8 @@ selamat dari error, crash, antrean penuh, snapshot lama, dan shutdown.
 1. **Flush latar dahulu:** satu worker, antrean berurutan dan berbatas byte.
    Rotasi memtable hanya mempublikasikan immutable; worker menulis SST, lalu
    memasangnya lewat edit manifest. I/O dilakukan tanpa memegang kunci panas.
+   Prototipe parsial: satu immutable dibatasi berdasarkan jumlah, bukan byte;
+   opsi publik belum default. Worker I/O tidak memegang `Engine.mu`.
 2. **Backpressure:** saat antrean/debt mencapai batas, penulis menunggu kapasitas
    atau menerima error terdokumentasi. Tidak menerima commit baru sebelum
    kapasitas tersedia. Batas mencakup active + immutable + pekerjaan berjalan.
