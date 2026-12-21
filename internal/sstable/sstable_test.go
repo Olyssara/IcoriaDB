@@ -153,7 +153,7 @@ func TestSSTable_plaintextV1TetapTerbaca(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	v, found, err := r.Get(makeIKey("user000000", 1, kindValue))
 	if err != nil || !found || string(v) != "value000000" {
 		t.Fatalf("legacy get=%q found=%v err=%v", v, found, err)
