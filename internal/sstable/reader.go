@@ -100,7 +100,7 @@ func (r *Reader) Entries() uint64 {
 
 // readAt membaca n byte pada off dengan pemeriksaan batas.
 func (r *Reader) readAt(off, n uint64) ([]byte, error) {
-	if off > uint64(r.size) || n > uint64(r.size)-off || n > uint64(int(^uint(0)>>1)) || off > uint64(^uint64(0)>>1) {
+	if off > uint64(r.size) || n > uint64(r.size)-off || n > uint64(int(^uint(0)>>1)) || off > ^uint64(0)>>1 {
 		return nil, errs.New("IC1001", "baca melewati akhir file", nil)
 	}
 	buf := make([]byte, n)
@@ -417,7 +417,8 @@ func (r *Reader) validateIndexData() error {
 			return errs.New("IC1001", "handle data di luar rentang", nil)
 		}
 		h := BlockHandle{Offset: off, Size: size}
-		reserved := []BlockHandle{r.meta, r.index, r.props}
+		reserved := make([]BlockHandle, 0, 3+len(r.filterHandles))
+		reserved = append(reserved, r.meta, r.index, r.props)
 		reserved = append(reserved, r.filterHandles...)
 		for _, other := range reserved {
 			if intervalsOverlap(off, size, other.Offset, other.Size) {

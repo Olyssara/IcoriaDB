@@ -3,6 +3,7 @@
 Spesifikasi byte-level semua file IcoriaDB. **Setiap perubahan wajib menaikkan `format_ver`, menyediakan migrasi, dan test kompatibilitas mundur** (lihat [VERSIONING.md](VERSIONING.md)).
 
 ## 1. Konvensi
+
 - Integer tetap: **little-endian**. Varint: LEB128 (unsigned), zigzag untuk signed.
 - Checksum: **CRC32C (Castagnoli)**. Hash integritas tingkat file/manifest: SHA-384 (lihat [PQC.md](PQC.md)).
 - Semua file immutable setelah selesai ditulis, kecuali WAL, manifest, dan blob log (append-only).
@@ -10,7 +11,8 @@ Spesifikasi byte-level semua file IcoriaDB. **Setiap perubahan wajib menaikkan `
 - Alignment blok: 4 KB untuk file data (kompatibel direct I/O).
 
 ## 2. Tata letak direktori
-```
+
+```text
 data/
 ├─ IDENTITY            UUID database + versi format direktori
 ├─ LOCK                flock tunggal, mencegah dua proses
@@ -27,6 +29,7 @@ data/
 ```
 
 ## 3. Header file umum (64 byte)
+
 | Offset | Ukuran | Field |
 |---|---|---|
 | 0 | 4 | magic `ICDB` |
@@ -46,45 +49,58 @@ data/
 Bila `flags.bit0`, setelah header menyusul `wrapped_dek` (`wrapped_dek_len`) lalu padding nol sampai offset 4096. Suite 1 memakai `wrapped_dek_len=60` (nonce 12 B, DEK terenkripsi 32 B, tag 16 B). Blok pertama mulai di offset 4096. SST plaintext mulai di offset 64. Header 64 B selalu terautentikasi sebagai AAD.
 
 ## 4. WAL
+
 - Dibagi **blok 32 KB**. Record fisik tidak melintasi batas blok, dipecah dengan tipe.
-```
+
+```text
 Record fisik:  crc32c(4) | length(2) | type(1) | payload(length)
 type: 1=FULL 2=FIRST 3=MIDDLE 4=LAST 5=PADDING
 ```
+
 - Terenkripsi: `payload = AEAD(nonce = nonce_prefix‖counter(4 byte), AAD = header‖file_id‖offset, plaintext)`; tag 16 byte di akhir payload. `counter` monoton per file, tidak pernah diulang.
 - **Record logis** (tersusun dari fisik FULL atau FIRST..LAST):
-```
+
+```text
 seq(8) | op_count(varint) | op*
 op: kind(1) | table_id(varint) | key_len(varint) | key | [value_len(varint) | value]
 kind: 1=PUT 2=DELETE 3=SINGLE_DELETE 4=RANGE_DELETE 5=MERGE 6=COMMIT_MARK
 ```
+
 - Satu `Batch` = satu record logis = atomik. Transaksi multi-batch diakhiri `COMMIT_MARK(txn_id, commit_ts)`.
 - Recovery: baca berurutan, hentikan di record pertama dengan CRC/tag gagal **hanya jika berada di ekor** (setelahnya hanya nol/padding). Kegagalan di tengah dengan data valid sesudahnya = korupsi (jangan dipotong diam-diam).
 
 ## 5. SSTable
-```
+
+```text
 [header 64B][data block]*[filter block][index block(s)][range-del block]
 [properties block][metaindex block][footer 64B]
 ```
+
 **Blok plaintext (format v1 dan v2):**
-```
+
+```text
 payload(n) | compression(1) | crc32c(4)
 ```
+
 CRC dihitung atas `payload‖compression`.
 
 **Blok terenkripsi (format v2, suite 1):**
-```
+
+```text
 ciphertext(payload) | compression(1) | crc32c(4) | aead_tag(16)
 ```
+
 Compression diikat sebagai AAD, bukan dienkripsi. CRC dihitung atas `ciphertext‖compression`; tag GCM mengautentikasi payload. AAD = `header(64 B)‖file_id(8 B, BE)‖block_offset(8 B, BE)‖compression(1 B)`. Nonce = `nonce_prefix(8 B, BE)‖block_offset(4 B, BE)`. Karena counter nonce memakai offset 32-bit, SST terenkripsi dibatasi di bawah 4 GiB. Footer/file CRC tetap plaintext; file CRC mencakup semua byte sebelum footer. Compression saat ini hanya `0=none`; decoder menolak nilai lain.
 
 Writer saat ini menghasilkan `format_ver=2`; reader tetap menerima SST plaintext v1. v1 tidak dienkripsi. Tidak ada migrasi otomatis: rewrite melalui compaction bila perlu mengenkripsi file lama.
 **Data block** (target 4-16 KB, prefix-compressed):
-```
+
+```text
 entry*  restart_offsets(u32 * N)  N(u32)
 entry: shared(varint) | non_shared(varint) | value_len(varint) | key_delta | value
 restart setiap 16 entry (shared=0)
 ```
+
 **Internal key** = `user_key ‖ ts_inv(8) ‖ kind(1)`; `ts_inv = ^commit_ts` big-endian sehingga versi terbaru terurut lebih dulu. `kind`: 1=VALUE 2=TOMBSTONE 3=BLOB_PTR.
 
 **Index block:** entry per data block `(separator_key → block_handle{offset varint, size varint})`. File > 64 MB memakai index dua tingkat (top-level + partisi).
@@ -96,8 +112,10 @@ restart setiap 16 entry (shared=0)
 **Footer (64 B):** `metaindex_handle(20) | index_handle(20) | format_ver(2) | reserved(2) | file_crc(4) | magic(8)="ICDBSST\0"`. Bila terenkripsi, footer tidak dienkripsi tetapi dilindungi CRC dan hash manifest.
 
 ## 6. Manifest
+
 Log gaya WAL (blok 32 KB, record fisik sama) berisi **VersionEdit**:
-```
+
+```text
 tag(varint) + field:
  1 COMPARATOR_NAME   2 LOG_NUMBER      3 NEXT_FILE_NUMBER   4 LAST_SEQUENCE
  5 NEW_FILE   (level, file_id, size, smallest_key, largest_key, min_ts, max_ts, sha384)
@@ -108,7 +126,8 @@ tag(varint) + field:
 ```
 
 Encoding wire (urutan tetap, tag varint lalu field):
-```
+
+```text
 12 SNAPSHOT        marker tanpa field
  1 COMPARATOR_NAME len(varint) | bytes
  2/3/4             varint (log_number, next_file_number, last_sequence)
@@ -120,6 +139,7 @@ Encoding wire (urutan tetap, tag varint lalu field):
  9 COMPACT_POINTER level (varint) | len | key
 10/11              varint (gc_watermark, to_ver)
 ```
+
 Field skalar bernilai nol tidak ditulis (tidak hadir = tidak berubah);
 GC_WATERMARK/FORMAT_UPGRADE memakai kehadiran tag sebagai flag karena 0
 adalah nilai sah. Tag tak dikenal = error IC1003. Record edit dibungkus
@@ -129,32 +149,40 @@ dikenal = no-op; file_id duplikat = korup.
 Manifest baru dibuat saat ukuran > 64 MB atau saat start: ditulis penuh sebagai `SNAPSHOT_CHECKPOINT`, lalu `CURRENT` diganti atomik. Hash SHA-384 tiap file di `NEW_FILE` diverifikasi saat `icoriadb check`.
 
 ## 7. Blob log (value separation)
-```
+
+```text
 [header 64B] record*
 record: crc32c(4) | key_len(varint) | value_len(varint) | key | value [| tag(16)]
 pointer (di SST): file_id(varint) | offset(varint) | length(varint)
 ```
+
 GC blob: tulis ulang record hidup ke file baru bila `live_bytes/size < 50%`, perbarui pointer lewat compaction.
 
 ## 8. Arsip WAL (untuk PITR)
+
 Segmen WAL disalin apa adanya dengan nama `wal_<start_seq>_<end_seq>.icw` + sidecar `.sig` (tanda tangan ML-DSA-65 atas SHA-384 segmen).
 
 ## 9. Keyring
-```
+
+```text
 header(64) | kdf_params(Argon2id: m,t,p,salt) | entries*
 entry: kek_ver(4) | state(1: active/retired/destroyed) | created(8) | wrapped_kek | sig
 ```
+
 Keyring terenkripsi dengan Master Key. Salinan cadangan dianjurkan di luar server.
 
 ## 10. Alat inspeksi
+
 `icoriadb inspect wal|sst|manifest|blob <file>` mencetak struktur, `--verify` memeriksa semua checksum, `--dump` mengekspor entri (butuh kunci bila terenkripsi).
 
 ## 11. Versi dan kompatibilitas
+
 - Pembaca versi N mendukung format N dan N-1. Penulisan selalu format terbaru, file lama dimigrasi saat compaction atau `icoriadb upgrade`.
 - File dengan `format_ver` lebih baru dari binary ditolak dengan pesan jelas, bukan ditafsirkan.
 - Field `reserved` harus nol saat tulis dan diabaikan saat baca (ruang ekspansi).
 
 ## 12. Kebijakan korupsi
+
 | Temuan | Tindakan |
 |---|---|
 | CRC blok data gagal | Error `XX001`, tandai file, coba pulih dari replica/backup, **jangan kembalikan data parsial** |

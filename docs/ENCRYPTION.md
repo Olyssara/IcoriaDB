@@ -5,6 +5,7 @@ Spesifikasi enkripsi at-rest, in-transit, dan batas perlindungannya. Algoritma d
 > Status: **prototipe lokal**. SSTable mendukung AES-256-GCM per blok, DEK per file dibungkus Keyring, dan reader kompatibel dengan SST plaintext lama. Enkripsi belum wajib/default di seluruh database: WAL, manifest, blob, backup, CLI pengelolaan kunci, dan kebijakan mode belum diimplementasikan. TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
 
 ## 1. Kebijakan: terenkripsi secara default
+
 Target produksi: **tidak ada data pengguna yang ditulis plaintext ke disk**. Prototipe sekarang belum memenuhi kebijakan itu secara menyeluruh; Keyring SST opsional dan file plaintext masih dapat dibuat/dibaca.
 
 | Mode | Perilaku |
@@ -15,6 +16,7 @@ Target produksi: **tidak ada data pengguna yang ditulis plaintext ke disk**. Pro
 Mengubah mode pada data yang sudah ada: `icoriadb encrypt` (tulis ulang lewat compaction, online). Menonaktifkan enkripsi memerlukan konfirmasi eksplisit.
 
 ## 2. Apa itu "enkripsi PQC" di IcoriaDB
+
 Jujur dan presisi, karena istilah ini sering disalahpahami:
 
 | Lapisan | Algoritma | Tahan kuantum? |
@@ -27,6 +29,7 @@ Jujur dan presisi, karena istilah ini sering disalahpahami:
 Artinya: data tidak dienkripsi langsung oleh "cipher PQC" (tidak ada standar seperti itu untuk data massal). Yang rentan terhadap komputer kuantum adalah **kriptografi kunci publik** (RSA/ECDH/ECDSA), dan itulah yang diganti. Cipher simetris 256-bit sudah aman. Sistem ini sejalan dengan arahan NIST dan CNSA 2.0.
 
 ## 3. Apa saja yang dienkripsi
+
 | Data | Dienkripsi | Kunci |
 |---|---|---|
 | Blok SSTable (data, index, filter, properties) | Ya | DEK per file |
@@ -41,6 +44,7 @@ Artinya: data tidak dienkripsi langsung oleh "cipher PQC" (tidak ada standar sep
 | Log teks | Tidak berisi data/rahasia (diredaksi), tidak dienkripsi | n/a |
 
 ## 4. Yang TIDAK tertutup (batas jujur)
+
 - **Metadata file:** nama, jumlah, ukuran, waktu modifikasi, dan pola akses I/O tetap terlihat oleh yang punya akses disk. Panjang blok setelah kompresi bocor secara kasar.
 - **Header file** (magic, `suite_id`, `file_id`, `kek_ver`, `nonce_prefix`, DEK **terbungkus**) tidak dienkripsi. Tidak berisi data pengguna.
 - **Data in-use di RAM berupa plaintext** (block cache menyimpan blok terdekripsi). Perlu: swap dienkripsi atau dimatikan, `mlock` untuk kunci, core dump dimatikan, dan host yang tepercaya. Lawan dengan akses root + memori **di luar lingkup** (lihat [THREAT_MODEL](THREAT_MODEL.md)); mitigasi tambahan: confidential computing.
@@ -48,7 +52,8 @@ Artinya: data tidak dienkripsi langsung oleh "cipher PQC" (tidak ada standar sep
 - **Integritas bukan kerahasiaan:** AEAD mendeteksi perubahan, tetapi tidak mencegah penghapusan/rollback file utuh. Rollback dideteksi lewat hash manifest dan nomor urut WAL/HLC (bukan jaminan mutlak tanpa anchor eksternal).
 
 ## 5. Hirarki kunci
-```
+
+```text
 Master Key (256-bit, di LUAR data dir)
    │  HKDF-SHA-384, label "icoria/v1/kek"
    ▼
@@ -57,6 +62,7 @@ Master Key (256-bit, di LUAR data dir)
                                            ▼  enkripsi blok SST v2: AES-256-GCM(nonce=prefix‖offset, AAD=header‖file_id‖offset‖compression)
  KEK ──ML-KEM-768/1024 KEM-DEM──▶ ekspor ke escrow / penerima backup / KMS
 ```
+
 - **Master Key tidak pernah disimpan berdampingan dengan data.** Default zero-config: file kunci `0400` di direktori kunci terpisah (`/etc/icoriadb/` atau `~/.icoriadb/keys/`, **bukan** di `data/`). Ini melindungi dari pencurian volume data, snapshot disk, dan backup. **Tidak** melindungi dari penyerang yang sudah punya root di host. Untuk produksi gunakan sumber berikut.
 
 | Sumber Master Key | Perlindungan |
@@ -68,6 +74,7 @@ Master Key (256-bit, di LUAR data dir)
 | `kms` (Vault, AWS/GCP/Azure KMS) | Pembungkusan jarak jauh, akses diaudit |
 
 ## 6. Aturan kriptografi implementasi
+
 1. Nonce AEAD **tidak pernah berulang**: `nonce_prefix(8 acak per file)‖counter(4)`; DEK dirotasi sebelum 2^32 blok/record.
 2. Pada SST v2, AAD mengikat `header‖file_id‖offset‖compression` sehingga blok tidak bisa dipindah/ditukar. Compression disimpan jelas, ditambahkan ke AAD; CRC32C melindungi `ciphertext‖compression`, tag AEAD melindungi payload.
 3. Kompresi dilakukan **sebelum** enkripsi (kompresi hanya pada data tersimpan, bukan kanal interaktif berkontrol penyerang).
@@ -77,14 +84,17 @@ Master Key (256-bit, di LUAR data dir)
 7. Setiap format membawa `suite_id` (crypto agility), lihat bagian 7.
 
 ## 7. Suite
+
 | `suite_id` | Enkripsi data | KDF | Keterangan |
 |---|---|---|---|
 | 0 | tanpa enkripsi | n/a | **Hanya mode insecure** |
 | 1 | AES-256-GCM | HKDF-SHA-384 | Default |
 | 2 | ChaCha20-Poly1305 | HKDF-SHA-384 | Untuk CPU tanpa AES hardware (butuh ADR dependency `x/crypto`) |
+
 KEM dan tanda tangan dicatat terpisah di keyring dan manifest backup (profil `standard`: ML-KEM-768/ML-DSA-65, `high`: ML-KEM-1024/ML-DSA-87).
 
 ## 8. Konfigurasi
+
 ```toml
 [encryption]
 mode       = "required"          # required | disabled (insecure)
@@ -96,6 +106,7 @@ escrow_recipients = []           # kunci publik ML-KEM untuk escrow
 ```
 
 ## 9. Operasi
+
 ```bash
 icoriadb keys init                      # buat Master Key + keyring pertama
 icoriadb encrypt --data ./data          # enkripsi DB lama (online)
@@ -105,12 +116,15 @@ icoriadb keys export --recipient pq.pub # escrow terbungkus ML-KEM
 icoriadb encryption status              # ringkasan
 icoriadb check --verify-encryption      # pindai file: tidak ada plaintext, semua tag valid
 ```
+
 ```sql
 SELECT * FROM icoria_encryption_status;   -- mode, suite, kek_ver, file terenkripsi/tidak, koneksi non-PQ
 ```
 
 ## 10. Verifikasi bahwa tidak ada plaintext
+
 Pengujian wajib di CI (`tests/encryption/`):
+
 1. **Uji penanda:** tulis nilai unik (mis. `ICORIA-CANARY-7f3a…`) via SQL/KV, paksa flush + compaction + checkpoint + backup, lalu **pindai semua file mentah** (`data/`, `wal/`, `sst/`, `blob/`, `tmp/`, backup, log) dan gagalkan test bila penanda ditemukan.
 2. **Uji entropi:** blok terenkripsi harus lolos pemeriksaan entropi tinggi, header terstruktur sesuai spesifikasi.
 3. **Uji tamper:** ubah 1 bit di blok/header/AAD/manifest → harus terdeteksi (`IC7001`).
@@ -121,7 +135,9 @@ Pengujian wajib di CI (`tests/encryption/`):
 8. **KAT/ACVP** untuk ML-KEM dan ML-DSA, interop OpenSSL 3.5+ untuk TLS.
 
 ## 11. Dampak performa
+
 Target overhead < 10% throughput pada CPU dengan AES-NI/ARMv8 crypto. Dekripsi per blok 4-16 KB, hasil disimpan di block cache (plaintext di RAM). Jalur tulis mengenkripsi saat flush/compaction dan record WAL (bisa digabung per group commit).
 
 ## 12. Kepatuhan
+
 Mendukung kontrol enkripsi di [COMPLIANCE.md](COMPLIANCE.md) (GDPR Art. 32, PCI DSS Req. 3, ISO 27001 8.24). Crypto-shredding: menghapus KEK/DEK membuat data (termasuk backup) tak terbaca.

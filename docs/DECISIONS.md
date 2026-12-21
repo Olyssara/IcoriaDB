@@ -3,67 +3,89 @@
 Format: Konteks, Keputusan, Konsekuensi. Status: Diusulkan / Diterima / Digantikan.
 
 ## ADR-0001: Bahasa Go, tanpa cgo
+
 **Diterima.** Satu binary statis, cross-compile mudah, goroutine murah. Konsekuensi: GC perlu dikelola (arena/slab), tidak boleh memakai liboqs/RocksDB.
 
 ## ADR-0002: Engine LSM buatan sendiri sebagai default
+
 **Diterima.** Target "origin" dan write-heavy hemat RAM. Konsekuensi: risiko bug durabilitas lebih tinggi, ditutup dengan fault injection dan crash test. Antarmuka `Engine` memungkinkan B+Tree menyusul.
 
 ## ADR-0003: Dua protokol wire (PG dan MySQL)
+
 **Diterima.** Adopsi tanpa adaptasi. Konsekuensi: dua dekoder, pemetaan error, dan dialek SQL.
 
 ## ADR-0004: MVCC dengan snapshot isolation, SSI untuk SERIALIZABLE
+
 **Diterima.** GC di compaction, tanpa VACUUM.
 
 ## ADR-0005: Post-quantum hybrid dan crypto agility
+
 **Diterima.** ML-KEM (FIPS 203), ML-DSA (FIPS 204), SLH-DSA (FIPS 205), simetris 256-bit. Hybrid dengan algoritma klasik pada masa transisi. Konsekuensi: ukuran handshake dan tanda tangan lebih besar.
 
 ## ADR-0006: Sertifikat server klasik secara default
+
 **Diterima.** Ekosistem klien belum luas mendukung sertifikat PQC. Key exchange sudah PQC (ancaman *harvest now, decrypt later*). Sertifikat PQC dipakai internal cluster lebih dulu.
 
 ## ADR-0007: Default aman
+
 **Diterima.** Listen loopback, TLS wajib untuk remote, password acak saat first-run.
 
 ## ADR-0008: Dependency allowlist
+
 **Diterima.** `circl`, `klauspost/compress`, klien metrics. Lainnya butuh ADR baru.
 
 ## ADR-0009: Raft implementasi sendiri
+
 **Diusulkan.** Konsisten dengan tujuan origin. Alternatif: pustaka Raft matang. Putuskan di awal Fase 9 setelah menilai beban uji.
 
 ## ADR-0010: Lisensi
+
 **Diusulkan.** Apache-2.0 (terbuka penuh) atau BSL (melindungi dari penyedia cloud). Putuskan sebelum rilis publik pertama.
 
 ## ADR-0011: Format dan versi on-disk
+
 **Diterima.** Semua file berheader magic + versi + checksum. Perubahan format membutuhkan jalur migrasi dan test kompatibilitas mundur.
 
 ## ADR-0012: Repositori, alur git, dan gerbang CI
-**Diterima.** Repo https://github.com/Olyssara/IcoriaDB, `main` terlindungi, PR + review + CI wajib, commit bertanda tangan dengan DCO, squash merge. Rincian di [GIT_WORKFLOW.md](GIT_WORKFLOW.md).
+
+**Diterima.** Repo <https://github.com/Olyssara/IcoriaDB>, `main` terlindungi, PR + review + CI wajib, commit bertanda tangan dengan DCO, squash merge. Rincian di [GIT_WORKFLOW.md](GIT_WORKFLOW.md).
 
 ## ADR-0013: Ekstensi memakai WASM, bukan plugin native
+
 **Diusulkan.** Menjaga satu binary statis tanpa cgo dan memberi sandbox. Butuh ADR dependency untuk runtime WASM pure-Go. Lihat [EXTENSIONS.md](EXTENSIONS.md).
 
 ## ADR-0014: Format on-disk berheader seragam dan AEAD terikat posisi
+
 **Diterima.** Header 64 byte, AAD mencakup file_id dan offset untuk mencegah penukaran blok. Lihat [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md).
 
 ## ADR-0015: API publik engine di paket `kv/`
+
 **Diusulkan.** `internal/` tidak dapat diimpor, sehingga API library embedded disediakan di paket publik terpisah dengan jaminan semver setelah 1.0. Lihat [EMBEDDED_API.md](EMBEDDED_API.md).
 
 ## ADR-0016: Enkripsi at-rest wajib secara default
+
 **Diterima.** Semua data pengguna terenkripsi sejak start pertama (AES-256-GCM, kunci dibungkus dan diescrow dengan ML-KEM). Master Key disimpan di luar data dir. Mode tanpa enkripsi hanya lewat flag insecure dan ditolak pada profil `high`. Konsekuensi: butuh manajemen kunci sejak awal. Lihat [ENCRYPTION.md](ENCRYPTION.md).
 
 ## ADR-0017: Deterministic simulation testing dan abstraksi `env`
+
 **Diterima.** Semua waktu, acak, jaringan, disk, dan goroutine di jalur inti lewat `internal/env`/`internal/vfs` agar seluruh sistem dapat disimulasikan secara deterministik. Konsekuensi: disiplin kode ketat sejak awal, biaya refaktor kecil dibanding nilai uji. Lihat [SIMULATION_TESTING.md](SIMULATION_TESTING.md).
 
 ## ADR-0018: Spesifikasi formal TLA+ untuk protokol kritis
+
 **Diterima.** WAL/commit, compaction/version set, rotasi kunci, MVCC, DDL online, Raft, backup, replikasi dimodelkan dan diperiksa TLC. Lihat [FORMAL_SPECS.md](FORMAL_SPECS.md).
 
 ## ADR-0019: Hirarki kunci (lock ranking) dan aturan goroutine
+
 **Diterima.** Kunci diambil dengan urutan rank naik, diverifikasi di build uji. Lihat [CONCURRENCY_MODEL.md](CONCURRENCY_MODEL.md).
 
 ## ADR-0020: Telemetri opt-in dan tanpa phone-home
+
 **Diterima.** Mati default, payload dapat diperiksa (`telemetry show`), tanpa data pengguna. Lihat [PRIVACY.md](PRIVACY.md).
 
 ## ADR-0021: Tanda tangan rilis hybrid dan build reproducible
+
 **Diterima.** Ed25519 + ML-DSA-65, root SLH-DSA, dua pembangun independen, SBOM + SLSA. Lihat [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md).
 
 ## ADR-0022: Enkripsi blok SST v2
+
 **Diterima.** SST terenkripsi memakai AES-256-GCM dengan DEK acak per file, dibungkus Keyring; nonce adalah `nonce_prefix‖block_offset`. AAD mengikat header 64 B, `file_id`, offset, dan byte compression. Byte compression tetap jelas untuk framing dan CRC, tetapi ikut terautentikasi sebagai AAD. Writer menaikkan versi SST ke v2; reader tetap menerima SST plaintext v1 tanpa migrasi otomatis. Batas offset nonce 32-bit membatasi SST terenkripsi di bawah 4 GiB. Keputusan ini hanya mengimplementasikan lapisan SST; bukan klaim bahwa WAL/manifest/blob telah terenkripsi atau enkripsi sudah wajib/default. Lihat [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md) dan [ENCRYPTION.md](ENCRYPTION.md).
