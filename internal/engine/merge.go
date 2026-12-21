@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/heap"
 
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
 	"github.com/Olyssara/IcoriaDB/internal/memtable"
@@ -83,8 +84,8 @@ type sstSource struct {
 	it *sstable.TableIter
 }
 
-func openSSTSource(fs vfs.FS, meta manifest.FileMeta) (*sstSource, error) {
-	r, err := sstable.OpenReader(fs, sstName(meta.FileID))
+func openSSTSource(fs vfs.FS, meta manifest.FileMeta, keyring *crypto.Keyring) (*sstSource, error) {
+	r, err := sstable.OpenReader(fs, sstName(meta.FileID), keyring)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +171,14 @@ type MergeIter struct {
 // Merge membuka iterator gabungan di atas memtable-memtable (boleh
 // kosong) dan seluruh file SST versi. snapTs = HLC snapshot (SnapAll =
 // semua). Reader SST ditahan sampai Close.
-func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
+func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool, keyrings ...*crypto.Keyring) (*MergeIter, error) {
+	if len(keyrings) > 1 {
+		return nil, errs.New("IC1001", "maksimal satu keyring", nil)
+	}
+	var keyring *crypto.Keyring
+	if len(keyrings) == 1 {
+		keyring = keyrings[0]
+	}
 	var srcs []mergeSource
 	for _, mt := range mts {
 		if mt != nil && !mt.Empty() {
@@ -179,7 +187,7 @@ func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint
 	}
 	for lvl := range v.Files {
 		for i := range v.Files[lvl] {
-			s, err := openSSTSource(fs, v.Files[lvl][i])
+			s, err := openSSTSource(fs, v.Files[lvl][i], keyring)
 			if err != nil {
 				for _, x := range srcs {
 					x.Close()

@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/engine"
+	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 	"github.com/Olyssara/IcoriaDB/internal/wal"
@@ -66,13 +68,19 @@ type Options struct {
 	FS vfs.FS
 	// BitsPerKey bloom filter (0 = default 10).
 	BitsPerKey int
+	// MasterKey 32 byte mengaktifkan enkripsi SST; simpan di luar data dir.
+	// Kosong mempertahankan mode plaintext lama (belum aman untuk produksi).
+	MasterKey []byte
+	// KEKVersion versi KEK; 0 = 1.
+	KEKVersion uint32
 }
 
 // DB database embedded.
 type DB struct {
-	fs   vfs.FS
-	e    *engine.Engine
-	lock *lockFile
+	fs      vfs.FS
+	e       *engine.Engine
+	lock    *lockFile
+	keyring *crypto.Keyring
 }
 
 // Open membuka (atau membuat) database di dir.
@@ -92,16 +100,43 @@ func Open(dir string, opts *Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	var keyring *crypto.Keyring
+	var rnd env.Rand
+	if len(opts.MasterKey) != 0 {
+		if len(opts.MasterKey) != 32 {
+			_ = lock.release(fs)
+			return nil, errs.New("IC7002", "master key harus 32 byte", nil)
+		}
+		rnd, err = env.NewCryptoRand()
+		if err != nil {
+			_ = lock.release(fs)
+			return nil, mapErr(err)
+		}
+		version := opts.KEKVersion
+		if version == 0 {
+			version = 1
+		}
+		keyring, err = crypto.NewKeyring(opts.MasterKey, version, rnd)
+		if err != nil {
+			_ = lock.release(fs)
+			return nil, mapErr(err)
+		}
+	}
 	e, err := engine.Open(fs, engine.Options{
 		MemTableSize: opts.MemTableSize,
 		SyncAlways:   opts.SyncAlways,
 		BitsPerKey:   opts.BitsPerKey,
+		Keyring:      keyring,
+		Rnd:          rnd,
 	})
 	if err != nil {
+		if keyring != nil {
+			keyring.Zeroize()
+		}
 		_ = lock.release(fs)
 		return nil, mapErr(err)
 	}
-	return &DB{fs: fs, e: e, lock: lock}, nil
+	return &DB{fs: fs, e: e, lock: lock, keyring: keyring}, nil
 }
 
 // Put tulis satu kunci (atomik, tahan crash).
@@ -240,6 +275,10 @@ func (it *Iterator) Close() { it.m.Close() }
 // Close flush + tutup database dan lepaskan kunci.
 func (db *DB) Close() error {
 	err := mapErr(db.e.Close())
+	if db.keyring != nil {
+		db.keyring.Zeroize()
+		db.keyring = nil
+	}
 	if db.lock != nil {
 		if lerr := db.lock.release(db.fs); err == nil && lerr != nil {
 			err = mapErr(lerr)

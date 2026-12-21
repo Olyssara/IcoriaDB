@@ -144,9 +144,23 @@ func newBlockIter(payload []byte) (*blockIter, error) {
 	if len(payload) < 8 {
 		return nil, errs.New("IC1001", "blok terpendek 8 byte", nil)
 	}
-	n := int(binary.LittleEndian.Uint32(payload[len(payload)-4:]))
-	if n < 1 || 8+4*(n-1) > len(payload) {
+	n32 := binary.LittleEndian.Uint32(payload[len(payload)-4:])
+	if n32 < 1 || uint64(n32) > uint64((len(payload)-4)/4) {
 		return nil, errs.New("IC1001", "jumlah restart tidak valid", nil)
+	}
+	n := int(n32)
+	restartStart := len(payload) - 4 - 4*n
+	entryEnd := restartStart
+	if entryEnd <= 0 || binary.LittleEndian.Uint32(payload[restartStart:]) != 0 {
+		return nil, errs.New("IC1001", "offset restart pertama tidak valid", nil)
+	}
+	last := uint32(0)
+	for i := 0; i < n; i++ {
+		off := binary.LittleEndian.Uint32(payload[restartStart+4*i:])
+		if uint64(off) >= uint64(entryEnd) || i > 0 && off <= last {
+			return nil, errs.New("IC1001", "offset restart tidak naik atau di luar blok", nil)
+		}
+		last = off
 	}
 	it := iterPool.Get().(*blockIter)
 	it.payload = payload

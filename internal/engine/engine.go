@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"sync"
 
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
+	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
 	"github.com/Olyssara/IcoriaDB/internal/memtable"
@@ -28,6 +30,10 @@ type Options struct {
 	// TargetFileSize batas ukuran file output compaction (0 = default
 	// 2 MB).
 	TargetFileSize int64
+	// Keyring mengenkripsi SST; nil mempertahankan mode plaintext lama.
+	Keyring *crypto.Keyring
+	// Rnd sumber nonce/DEK, replayable di simulasi; produksi harus CSPRNG.
+	Rnd env.Rand
 }
 
 // immEntry memtable beku + rentang seq-nya (untuk edit manifest).
@@ -60,6 +66,13 @@ type Engine struct {
 // Open membuka database: manifest → sweep yatim → recovery WAL →
 // memtable aktif berisi replay.
 func Open(fs vfs.FS, opts Options) (*Engine, error) {
+	if opts.Keyring != nil && opts.Rnd == nil {
+		rnd, err := env.NewCryptoRand()
+		if err != nil {
+			return nil, errs.Wrap(err, "IC7002", "buat sumber acak enkripsi")
+		}
+		opts.Rnd = rnd
+	}
 	if opts.MemTableSize <= 0 {
 		opts.MemTableSize = 16 << 20
 	}
@@ -202,6 +215,8 @@ func (e *Engine) flushOldest() error {
 	meta, err := FlushSSTable(oldest.mt, e.vs, FlushOptions{
 		DBUUID:     e.opts.DBUUID,
 		BitsPerKey: e.opts.BitsPerKey,
+		Keyring:    e.opts.Keyring,
+		Rnd:        e.opts.Rnd,
 		WALNumber:  seg,
 		LastSeq:    oldest.lastSeq,
 	})
@@ -254,7 +269,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 		files := v.Files[lvl]
 		if lvl == 0 {
 			for i := len(files) - 1; i >= 0; i-- {
-				v2, tomb, found, err := getSST(e.fs, files[i], key)
+				v2, tomb, found, err := getSST(e.fs, files[i], key, e.opts.Keyring)
 				if err != nil {
 					return nil, false, err
 				}
@@ -274,7 +289,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 			if bytes.Compare(key, f.Smallest) < 0 || bytes.Compare(key, f.Largest) > 0 {
 				continue
 			}
-			v2, tomb, found, err := getSST(e.fs, *f, key)
+			v2, tomb, found, err := getSST(e.fs, *f, key, e.opts.Keyring)
 			if err != nil {
 				return nil, false, err
 			}
@@ -294,8 +309,8 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 // berhenti pada tombstone (menutup versi SST lebih tua).
 // ponytail: reader dibuka per panggilan — ceiling = I/O open per Get;
 // cache ber-refcount (terkait VersionSet) menyusul bersama compaction.
-func getSST(fs vfs.FS, meta manifest.FileMeta, key []byte) (value []byte, tombstone, found bool, err error) {
-	r, err := sstable.OpenReader(fs, sstName(meta.FileID))
+func getSST(fs vfs.FS, meta manifest.FileMeta, key []byte, keyring *crypto.Keyring) (value []byte, tombstone, found bool, err error) {
+	r, err := sstable.OpenReader(fs, sstName(meta.FileID), keyring)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -341,7 +356,7 @@ func (s *Snapshot) Release() {
 // (setengah-terbuka: lower ≤ kunci < upper). Iterator belum terposisi —
 // panggil First() (kontrak EMBEDDED_API.md).
 func (s *Snapshot) NewIterator(lower, upper []byte) (*MergeIter, error) {
-	m, err := Merge(s.e.fs, s.version, s.mems, s.snapTs, true)
+	m, err := Merge(s.e.fs, s.version, s.mems, s.snapTs, true, s.e.opts.Keyring)
 	if err != nil {
 		return nil, err
 	}

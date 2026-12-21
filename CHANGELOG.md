@@ -7,6 +7,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Prototipe enkripsi blok SST v2 AES-256-GCM dengan DEK per file terbungkus Keyring; reader mempertahankan kompatibilitas SST plaintext v1.
+- Pengujian SST/KV terenkripsi, tamper AEAD, reopen, dan compaction terenkripsi.
 - Referensi: `CONFIG_REFERENCE`, `CLI_REFERENCE`, `SYSTEM_CATALOG`, `ADMIN_API`, `CLIENT_COMPATIBILITY`, `SQL_DIALECT_DIFFERENCES`.
 - Rekayasa: `DEVELOPMENT`, `CONCURRENCY_MODEL`, `FORMAL_SPECS`, `SIMULATION_TESTING`.
 - Keamanan: `KEY_MANAGEMENT`, `AUDIT_LOG`, `PQC_MIGRATION`, `SECURITY_HARDENING`, `SUPPLY_CHAIN`, `PRIVACY`.

@@ -4,7 +4,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 0: Fondasi
 
-- [x] Dokumen perencanaan lengkap (README, AGENTS, docs/*)
+- [x] Dokumen perencanaan lengkap (README, AGENTS, docs/)
 - [x] `go.mod` (`github.com/Olyssara/IcoriaDB`, Go 1.24+) dan stub `cmd/icoriadb`
 - [ ] Push awal ke <https://github.com/Olyssara/IcoriaDB> dan aktifkan branch protection ([GIT_WORKFLOW](docs/GIT_WORKFLOW.md))
 - [ ] Struktur direktori sesuai AGENTS.md
@@ -63,7 +63,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Backpressure dan write stall terkontrol
 - [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
 - [ ] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi
-- [ ] Enkripsi at-rest **wajib default**: header, AES-256-GCM, hirarki KEK/DEK, Master Key di luar data dir
+- [ ] Enkripsi at-rest **wajib default**: prototipe lokal AES-256-GCM SST v2 + Keyring/DEK tersedia; belum wajib/default dan master key belum dikelola di luar data dir. WAL, manifest, blob, spill, kebijakan start, serta migrasi operasional masih belum ada.
 - [ ] Enkripsi manifest, blob log, dan file spill (kunci efemeral)
 - [ ] Mode `--insecure-no-encryption` + penolakan pada profil `high`/non-loopback
 - [ ] Uji kebocoran plaintext (canary scan semua file mentah) di CI

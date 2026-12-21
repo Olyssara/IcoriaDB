@@ -127,7 +127,7 @@ func (e *Engine) targetSize() int64 {
 func (e *Engine) runCompaction(job *compactionJob) error {
 	srcs := make([]mergeSource, 0, len(job.inputs))
 	for _, f := range job.inputs {
-		s, err := openSSTSource(e.fs, f)
+		s, err := openSSTSource(e.fs, f, e.opts.Keyring)
 		if err != nil {
 			for _, x := range srcs {
 				x.Close()
@@ -182,6 +182,8 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 				FileID:     id,
 				DBUUID:     e.opts.DBUUID,
 				BitsPerKey: e.opts.BitsPerKey,
+				Keyring:    e.opts.Keyring,
+				Rnd:        e.opts.Rnd,
 			})
 			if err != nil {
 				return err

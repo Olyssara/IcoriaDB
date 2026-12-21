@@ -1,10 +1,12 @@
 package kv
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
 
@@ -220,6 +222,70 @@ func TestDB_reopen_dataBertahan(t *testing.T) {
 	}
 	if v, err := db2.Get([]byte("hilang?")); err != nil || string(v) != "tidak" {
 		t.Fatalf("hilang?: %q %v", v, err)
+	}
+}
+
+func TestDB_SSTterenkripsi_reopenDanKeyWajib(t *testing.T) {
+	fs := vfs.NewMem()
+	master := bytes.Repeat([]byte{0x5a}, 32)
+	opts := &Options{FS: fs, SyncAlways: true, MemTableSize: 1, MasterKey: master}
+	db, err := Open("data", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put([]byte("secret-key"), []byte("SECRET-CANARY")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := fs.List("sst")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("flush terenkripsi tidak ada: files=%v err=%v", files, err)
+	}
+	for _, name := range files {
+		f, err := fs.Open("sst/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := make([]byte, st.Size)
+		if _, err := f.ReadAt(raw, 0); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if bytes.Contains(raw, []byte("SECRET-CANARY")) {
+			t.Fatalf("plaintext ditemukan di %s", name)
+		}
+	}
+	db, err = Open("data", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := db.Get([]byte("secret-key"))
+	if err != nil || string(value) != "SECRET-CANARY" {
+		t.Fatalf("reopen get=%q err=%v", value, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []*Options{
+		{FS: fs},
+		{FS: fs, MasterKey: bytes.Repeat([]byte{0x6b}, 32)},
+	} {
+		badDB, err := Open("data", bad)
+		if err != nil {
+			continue
+		}
+		_, err = badDB.Get([]byte("secret-key"))
+		_ = badDB.Close()
+		if !errs.Is(err, "IC7001") && !errs.Is(err, "IC7002") {
+			t.Fatalf("key kosong/salah harus ditolak, got %v", err)
+		}
 	}
 }
 

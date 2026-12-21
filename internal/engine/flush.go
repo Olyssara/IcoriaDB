@@ -4,6 +4,7 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
@@ -27,6 +28,8 @@ type FlushOptions struct {
 	WALNumber uint64
 	// LastSeq seq commit tertulis memtable ini (dicatat ke edit).
 	LastSeq uint64
+	// Keyring mengenkripsi output SST bila aktif.
+	Keyring *crypto.Keyring
 }
 
 // FlushSSTable menuang memtable yang sudah beku menjadi satu SSTable L0
@@ -74,6 +77,7 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 		HLC:        opts.HLC,
 		Rnd:        opts.Rnd,
 		BitsPerKey: opts.BitsPerKey,
+		Keyring:    opts.Keyring,
 	})
 	if err != nil {
 		return nil, err

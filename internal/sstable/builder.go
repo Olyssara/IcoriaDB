@@ -6,10 +6,15 @@ import (
 	"io"
 
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
+
+// headerPad offset data pertama: header + wrapped_dek dipad ke 4 KB
+// (ON_DISK_FORMAT §3 "padding ke 4 KB").
+const headerPad = 4096
 
 // Options pembangunan file SST.
 type Options struct {
@@ -25,6 +30,8 @@ type Options struct {
 	Rnd env.Rand
 	// BitsPerKey bloom filter; 0 = default 10, negatif = tanpa filter.
 	BitsPerKey int
+	// Keyring tidak nil = file terenkripsi (suite 1, DEK acak terbungkus).
+	Keyring *crypto.Keyring
 }
 
 // Builder menulis satu file SST dari entri terurut (internal key naik
@@ -37,6 +44,13 @@ type Builder struct {
 	f    vfs.File
 	opts Options
 
+	// enkripsi
+	enc     bool
+	dek     crypto.DEK
+	pfx     uint64
+	wrapped []byte
+	hdr     [headerSize]byte
+
 	data     blockBuilder
 	index    blockBuilder
 	lastKey  []byte // kunci internal terakhir (lintas blok)
@@ -46,11 +60,19 @@ type Builder struct {
 	filter   *FilterBuilder
 
 	finished bool
+	failed   bool // gagal setelah nonce/offset dipakai; hanya Abort yang aman
 }
 
 // OpenBuilder membuat file SST baru (nama diberikan pemanggil, biasanya
 // sst/NNNNNN.sst) dan menulis header 64 byte.
 func OpenBuilder(fs vfs.FS, name string, opts Options) (*Builder, error) {
+	if opts.Keyring != nil && opts.Rnd == nil {
+		var err error
+		opts.Rnd, err = env.NewCryptoRand()
+		if err != nil {
+			return nil, errs.Wrap(err, "IC7002", "buat sumber acak enkripsi")
+		}
+	}
 	if opts.BlockSize <= 0 {
 		opts.BlockSize = 4096
 	}
@@ -68,14 +90,58 @@ func OpenBuilder(fs vfs.FS, name string, opts Options) (*Builder, error) {
 	if opts.BitsPerKey > 0 {
 		b.filter = NewFilterBuilder(opts.BitsPerKey)
 	}
+	if opts.Keyring != nil {
+		if err := b.initCrypto(); err != nil {
+			_ = f.Close()
+			b.dek.Zero()
+			_ = fs.Remove(name)
+			if errs.Is(err, "IC1004") {
+				return nil, err
+			}
+			return nil, errs.Wrap(err, "IC7002", "inisialisasi enkripsi sst")
+		}
+	}
 	hdr := b.buildHeader()
-	if _, err := f.WriteAt(hdr[:], 0); err != nil {
+	// Format plaintext v1 tetap mulai di offset 64. File terenkripsi
+	// menulis header+wrapped DEK dipad sampai 4 KB sebelum blok pertama.
+	b.hdr = hdr
+	buf := make([]byte, headerSize)
+	copy(buf, hdr[:])
+	if b.enc {
+		buf = make([]byte, headerPad)
+		copy(buf, hdr[:])
+		copy(buf[headerSize:], b.wrapped)
+	}
+	if _, err := f.WriteAt(buf, 0); err != nil {
 		_ = f.Close()
+		b.dek.Zero()
+		_ = fs.Remove(name)
 		return nil, errs.Wrap(err, "IC1001", "tulis header sst")
 	}
-	b.fileOff = headerSize
-	b.blockOff = headerSize
+	b.fileOff = uint64(len(buf))
+	b.blockOff = b.fileOff
 	return b, nil
+}
+
+// initCrypto menyiapkan DEK acak + blob terbungkus + nonce_prefix.
+// Harus dipanggil sebelum buildHeader.
+func (b *Builder) initCrypto() error {
+	pfx, err := crypto.NewNoncePrefix(b.opts.Rnd)
+	if err != nil {
+		return err
+	}
+	b.pfx = pfx
+	dek, err := crypto.NewDEK(b.opts.Rnd)
+	if err != nil {
+		return err
+	}
+	blob, err := b.opts.Keyring.WrapDEK(&dek, b.opts.FileID)
+	if err != nil {
+		dek.Zero()
+		return err
+	}
+	b.enc, b.dek, b.wrapped = true, dek, blob
+	return nil
 }
 
 func parentDir(name string) string {
@@ -87,27 +153,59 @@ func parentDir(name string) string {
 	return "."
 }
 
-// buildHeader menyusun 64 byte header umum (ON_DISK_FORMAT §3), mode
-// tanpa enkripsi (suite_id=0). Enkripsi menyusul di internal/crypto.
+// buildHeader menyusun 64 byte header umum (ON_DISK_FORMAT §3).
 func (b *Builder) buildHeader() [headerSize]byte {
 	var h [headerSize]byte
 	copy(h[0:4], magicHeader)
 	h[4] = FileTypeSST
-	h[5] = 0 // flags
 	binary.LittleEndian.PutUint16(h[6:8], FormatVersion)
-	// suite_id=0, kek_ver=0 (byte 8..15)
+	if b.enc {
+		h[5] = 1 // flags bit0 = terenkripsi
+		binary.LittleEndian.PutUint16(h[8:10], uint16(crypto.SuiteAESGCM))
+		binary.LittleEndian.PutUint32(h[12:16], b.opts.Keyring.KekVer())
+		binary.LittleEndian.PutUint64(h[32:40], b.pfx)
+		binary.LittleEndian.PutUint32(h[40:44], uint32(len(b.wrapped)))
+	} else {
+		h[5] = 0 // flags
+		// suite_id=0, kek_ver=0, nonce_prefix harus nol tanpa enkripsi.
+	}
 	binary.LittleEndian.PutUint64(h[16:24], b.opts.FileID)
 	binary.LittleEndian.PutUint64(h[24:32], b.opts.HLC)
-	// nonce_prefix (8): deterministik dari file_id bila rnd nil
-	if b.opts.Rnd != nil {
-		binary.LittleEndian.PutUint64(h[32:40], b.opts.Rnd.Uint64())
-	} else {
-		binary.LittleEndian.PutUint64(h[32:40], b.opts.FileID*0x9E3779B97F4A7C15)
-	}
-	// wrapped_dek_len=0 (byte 40..44)
 	copy(h[44:60], b.opts.DBUUID[:])
 	binary.LittleEndian.PutUint32(h[60:64], crc32c.Checksum(h[:60]))
+	b.hdr = h
 	return h
+}
+
+// seal mengenkripsi payload; compression diikat sebagai AAD;
+// nonce = prefix‖off — file IcoriaDB tidak pernah menimpa offset.
+func (b *Builder) seal(plain []byte, off uint64) ([]byte, error) {
+	if !b.enc {
+		return plain, nil
+	}
+	if off >= 1<<32 || uint64(len(plain))+12 > (1<<32)-off {
+		return nil, errs.New("IC1004", "file terenkripsi melewati 4 GiB", nil)
+	}
+	if len(plain) < blockTrailerSize {
+		return nil, errs.New("IC1001", "blok terlalu pendek untuk dienkripsi", nil)
+	}
+	body := plain[:len(plain)-blockTrailerSize]
+	comp := plain[len(plain)-blockTrailerSize]
+	sealed, err := crypto.Encrypt(&b.dek, b.pfx, uint32(off), crypto.AAD(b.hdr[:], b.opts.FileID, off, comp), body)
+	if err != nil {
+		b.failed = true
+		if errs.Is(err, "IC1004") {
+			return nil, err
+		}
+		return nil, errs.Wrap(err, "IC7001", "enkripsi blok sst")
+	}
+	out := make([]byte, 0, len(sealed)+blockTrailerSize)
+	out = append(out, sealed[:len(body)]...)
+	out = append(out, comp)
+	crc := crc32c.Sum(crc32c.Checksum(out[:len(out)-1]), out[len(out)-1:])
+	out = append(out, byte(crc), byte(crc>>8), byte(crc>>16), byte(crc>>24))
+	out = append(out, sealed[len(body):]...)
+	return out, nil
 }
 
 // Add menambahkan entri. key adalah kunci internal penuh; harus naik
@@ -117,6 +215,12 @@ func (b *Builder) buildHeader() [headerSize]byte {
 func (b *Builder) Add(key, value []byte) error {
 	if b.finished {
 		return errs.New("IC1001", "builder sudah selesai", nil)
+	}
+	if b.failed {
+		return errs.New("IC1001", "builder gagal; wajib Abort", nil)
+	}
+	if b.f == nil {
+		return errs.New("IC1001", "builder sudah ditutup", nil)
 	}
 	if len(key) < 9 {
 		return errs.New("IC1001", "kunci internal terpendek 9 byte", nil)
@@ -135,6 +239,7 @@ func (b *Builder) Add(key, value []byte) error {
 	// flush bila blok mencapai target (perkiraan termasuk tail)
 	if b.data.currentEstimate() >= b.opts.BlockSize {
 		if err := b.flushDataBlock(); err != nil {
+			b.failed = true
 			return err
 		}
 	}
@@ -153,7 +258,12 @@ func (b *Builder) flushDataBlock() error {
 	}
 	payload := b.data.finish()
 	full := appendBlock(payload)
+	full, err := b.seal(full, b.blockOff)
+	if err != nil {
+		return errs.Wrap(err, "IC7001", "enkripsi blok data sst")
+	}
 	if _, err := b.f.WriteAt(full, int64(b.blockOff)); err != nil {
+		b.failed = true
 		return errs.Wrap(err, "IC1001", "tulis blok data")
 	}
 	// entri index: lastKey blok → handle. Semantik LevelDB: kunci index
@@ -163,6 +273,7 @@ func (b *Builder) flushDataBlock() error {
 	n := binary.PutUvarint(hbuf[:], b.blockOff)
 	n += binary.PutUvarint(hbuf[n:], uint64(len(full)))
 	if err := b.index.add(b.lastKey, hbuf[:n]); err != nil {
+		b.failed = true
 		return err
 	}
 	b.fileOff = b.blockOff + uint64(len(full))
@@ -186,7 +297,13 @@ func (b *Builder) writeProperties() (BlockHandle, error) {
 	payload := p.finish()
 	full := appendBlock(payload)
 	off := b.fileOff
+	var err error
+	full, err = b.seal(full, off)
+	if err != nil {
+		return BlockHandle{}, errs.Wrap(err, "IC7001", "enkripsi properties sst")
+	}
 	if _, err := b.f.WriteAt(full, int64(off)); err != nil {
+		b.failed = true
 		return BlockHandle{}, errs.Wrap(err, "IC1001", "tulis properties")
 	}
 	b.fileOff += uint64(len(full))
@@ -208,19 +325,34 @@ func (b *Builder) Finish() (uint64, error) {
 	if b.finished {
 		return 0, errs.New("IC1001", "builder sudah selesai", nil)
 	}
+	if b.failed {
+		return 0, errs.New("IC1001", "builder gagal; wajib Abort", nil)
+	}
 	if err := b.flushDataBlock(); err != nil {
+		b.failed = true
 		return 0, err
 	}
 	if b.entries == 0 {
 		_ = b.f.Close()
+		b.f = nil
+		b.dek.Zero()
 		return 0, errs.New("IC1001", "sst tanpa entri", nil)
 	}
+	b.failed = true // finalisasi gagal tidak boleh dicoba ulang pada nonce sama
+	defer b.dek.Zero()
 
 	// index block
 	indexPayload := b.index.finish()
-	indexFull := appendBlock(indexPayload)
 	indexOff := b.fileOff
+	indexFull := appendBlock(indexPayload)
+	var err error
+	indexFull, err = b.seal(indexFull, indexOff)
+	if err != nil {
+		b.failed = true
+		return 0, errs.Wrap(err, "IC7001", "enkripsi index sst")
+	}
 	if _, err := b.f.WriteAt(indexFull, int64(indexOff)); err != nil {
+		b.failed = true
 		return 0, errs.Wrap(err, "IC1001", "tulis index")
 	}
 	b.fileOff += uint64(len(indexFull))
@@ -229,6 +361,7 @@ func (b *Builder) Finish() (uint64, error) {
 	// properties (urutan file: index → properties → filter → metaindex → footer)
 	propsH, err := b.writeProperties()
 	if err != nil {
+		b.failed = true
 		return 0, err
 	}
 
@@ -239,15 +372,22 @@ func (b *Builder) Finish() (uint64, error) {
 	if b.filter != nil {
 		fpayload := b.filter.Finish()
 		if fpayload != nil {
-			ffull := appendBlock(fpayload)
 			fOff := b.fileOff
+			ffull := appendBlock(fpayload)
+			ffull, err = b.seal(ffull, fOff)
+			if err != nil {
+				b.failed = true
+				return 0, errs.Wrap(err, "IC7001", "enkripsi filter sst")
+			}
 			if _, err := b.f.WriteAt(ffull, int64(fOff)); err != nil {
+				b.failed = true
 				return 0, errs.Wrap(err, "IC1001", "tulis filter")
 			}
 			b.fileOff += uint64(len(ffull))
 			n := binary.PutUvarint(hbuf[:], fOff)
 			n += binary.PutUvarint(hbuf[n:], uint64(len(ffull)))
 			if err := meta.add([]byte("icoria.filter"), hbuf[:n]); err != nil {
+				b.failed = true
 				return 0, err
 			}
 		}
@@ -255,12 +395,19 @@ func (b *Builder) Finish() (uint64, error) {
 	n := binary.PutUvarint(hbuf[:], propsH.Offset)
 	n += binary.PutUvarint(hbuf[n:], propsH.Size)
 	if err := meta.add([]byte("icoria.props"), hbuf[:n]); err != nil {
+		b.failed = true
 		return 0, err
 	}
 	metaPayload := meta.finish()
-	metaFull := appendBlock(metaPayload)
 	metaOff := b.fileOff
+	metaFull := appendBlock(metaPayload)
+	metaFull, err = b.seal(metaFull, metaOff)
+	if err != nil {
+		b.failed = true
+		return 0, errs.Wrap(err, "IC7001", "enkripsi metaindex sst")
+	}
 	if _, err := b.f.WriteAt(metaFull, int64(metaOff)); err != nil {
+		b.failed = true
 		return 0, errs.Wrap(err, "IC1001", "tulis metaindex")
 	}
 	b.fileOff += uint64(len(metaFull))
@@ -269,6 +416,7 @@ func (b *Builder) Finish() (uint64, error) {
 	// file CRC: seluruh byte sebelum footer
 	crc, err := b.crcSoFar()
 	if err != nil {
+		b.failed = true
 		return 0, err
 	}
 
@@ -276,17 +424,21 @@ func (b *Builder) Finish() (uint64, error) {
 	footer := make([]byte, 0, footerSize)
 	footer = EncodeFooter(footer, metaH, indexH, crc)
 	if _, err := b.f.WriteAt(footer, int64(b.fileOff)); err != nil {
+		b.failed = true
 		return 0, errs.Wrap(err, "IC1001", "tulis footer")
 	}
 	b.fileOff += footerSize
 	b.finished = true
 	if err := b.f.Sync(); err != nil {
+		b.failed = true
 		return 0, errs.Wrap(err, "IC1001", "fsync sst")
 	}
 	if err := b.f.Close(); err != nil {
+		b.failed = true
 		return 0, errs.Wrap(err, "IC1001", "tutup sst")
 	}
 	b.f = nil
+	b.failed = false
 	return b.fileOff, nil
 }
 
@@ -311,5 +463,6 @@ func (b *Builder) Abort(fs vfs.FS, name string) {
 		_ = b.f.Close()
 		b.f = nil
 	}
+	b.dek.Zero()
 	_ = fs.Remove(name)
 }
