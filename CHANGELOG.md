@@ -20,4 +20,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - Dokumen perencanaan lengkap: arsitektur, storage engine, MVCC, SQL, protokol, keamanan, PQC, format on-disk, encoding data, batasan, kode error, planner, operasional, kepatuhan, SLO, threat model, aturan git.
 - Kerangka repo: CI GitHub Actions, template PR/issue, CODEOWNERS, git hooks, Makefile, stub `cmd/icoriadb`.
 
+### Fixed
+
+- Engine menolak commit lanjutan setelah WAL `fsync` gagal; pemulihan perlu dibuka ulang agar sequence WAL dan memtable tetap konsisten.
+
 [Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/main...HEAD
