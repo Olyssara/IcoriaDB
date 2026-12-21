@@ -1,11 +1,14 @@
 // Package sstable mengimplementasikan format Sorted String Table
 // sesuai docs/ON_DISK_FORMAT.md §5:
 //
-//	[header 64B][data block]*[filter block][index block][properties]
-//	[metaindex block][footer 64B]
+//	[header 64B][wrapped_dek pad 4KB bila terenkripsi][data block]*[filter][index]
+//	[properties][metaindex][footer 64B]
 //
-// Blok (semua jenis): payload(n) | compression(1) | crc32c(4).
-// CRC atas payload‖compression byte. Enkripsi menyusul (internal/crypto).
+// Blok plaintext: payload | compression(1) | crc32c(4).
+// Blok terenkripsi: ciphertext(payload) | compression(1) | crc32c(4) | tag(16).
+//
+// Enkripsi: suite 1 AES-256-GCM, nonce = prefix‖offset,
+// AAD = header‖file_id‖offset‖compression; CRC atas ciphertext‖compression.
 //
 // Internal key = user_key ‖ ts_inv(8) ‖ kind(1); ts_inv = ^commit_ts
 // big-endian sehingga versi terbaru terurut pertama.
@@ -18,7 +21,7 @@ import (
 )
 
 // FormatVersion versi format file SST yang ditulis.
-const FormatVersion = 1
+const FormatVersion = 2
 
 // Magic footer: "ICDBSST\0" (8 byte).
 var magic = []byte{'I', 'C', 'D', 'B', 'S', 'S', 'T', 0}
@@ -42,11 +45,10 @@ const (
 	kindBlobPtr   = 3
 )
 
-// BlockHandle posisi blok dalam file: offset + panjang blok (dengan
-// trailer compression+crc, tanpa header file).
+// BlockHandle posisi blok dalam file: offset + panjang on-disk.
 type BlockHandle struct {
 	Offset uint64
-	Size   uint64 // payload + 5 byte trailer
+	Size   uint64 // payload + trailer, termasuk tag AEAD jika ada
 }
 
 // footerSize ukuran footer tetap 64 byte.
@@ -96,9 +98,17 @@ func DecodeFooter(b []byte) (meta, index BlockHandle, fileCRC uint32, err error)
 		return BlockHandle{}, BlockHandle{}, 0, errs.New("IC1001", "footer magic salah", nil)
 	}
 	ver := int(b[40]) | int(b[41])<<8
-	if ver > FormatVersion {
+	if ver == 0 || ver > FormatVersion {
 		return BlockHandle{}, BlockHandle{}, 0, errs.New("IC1001",
 			"format_ver lebih baru dari binary", nil)
+	}
+	if b[42] != 0 || b[43] != 0 {
+		return BlockHandle{}, BlockHandle{}, 0, errs.New("IC1001", "reserved footer tidak nol", nil)
+	}
+	for _, v := range b[48:56] {
+		if v != 0 {
+			return BlockHandle{}, BlockHandle{}, 0, errs.New("IC1001", "padding footer tidak nol", nil)
+		}
 	}
 	meta, ok := readPaddedHandle(b[0:20])
 	if !ok {

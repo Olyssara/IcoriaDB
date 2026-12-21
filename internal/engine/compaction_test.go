@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
+	"github.com/Olyssara/IcoriaDB/internal/env"
+	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
 	"github.com/Olyssara/IcoriaDB/internal/memtable"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
@@ -47,6 +50,47 @@ func buildFlushed(t *testing.T, fs vfs.FS, batches int, lvl int, kvf func(i int)
 		}
 	}
 	return vs, model
+}
+
+func TestCompaction_encryptedOutputs_reopenKeyringWajib(t *testing.T) {
+	fs := vfs.NewMem()
+	kr, err := crypto.NewKeyring(bytes.Repeat([]byte{0x5a}, 32), 1, env.NewRand(711))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, _, err := manifest.Open(fs, manifest.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs := NewVersionSet(fs, log)
+	for i := 0; i < 2; i++ {
+		mt := memtable.New(nil)
+		if err := mt.Add([]byte(fmt.Sprintf("k%d", i)), ^uint64(i+1), []byte("secret")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := FlushSSTable(mt, vs, FlushOptions{Keyring: kr, Rnd: env.NewRand(uint64(800 + i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := pickCompaction(vs.Current(), 2, 2<<20)
+	if job == nil {
+		t.Fatal("expected L0 compaction")
+	}
+	e := &Engine{fs: fs, vs: vs, opts: Options{Keyring: kr, Rnd: env.NewRand(900)}}
+	if err := e.runCompaction(job); err != nil {
+		t.Fatal(err)
+	}
+	if len(vs.Current().Files[1]) == 0 {
+		t.Fatal("compaction output missing")
+	}
+	for _, file := range vs.Current().Files[1] {
+		if _, err := openSSTSource(fs, file, nil); !errs.Is(err, "IC7002") {
+			t.Fatalf("output without keyring: %v", err)
+		}
+		if _, err := openSSTSource(fs, file, kr); err != nil {
+			t.Fatalf("output with keyring: %v", err)
+		}
+	}
 }
 
 // demote meta file ke level lain (isi sama, level beda).
@@ -299,7 +343,7 @@ func TestCompaction_outputTerbagi_targetKecil(t *testing.T) {
 	assertModel(t, fs, vs.Current(), model)
 	// semua output sah dibaca
 	for _, f := range vs.Current().Files[1] {
-		if _, err := openSSTSource(fs, f); err != nil {
+		if _, err := openSSTSource(fs, f, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

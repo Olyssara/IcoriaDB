@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
+	"github.com/Olyssara/IcoriaDB/internal/env"
+	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
 
@@ -120,6 +123,54 @@ func TestSSTable_roundtrip_iterasiDanGet(t *testing.T) {
 	if _, found, _ := r.Get(makeIKey("tidak-ada", 1, kindValue)); found {
 		t.Fatal("key asing tidak boleh ditemukan")
 	}
+}
+
+func TestSSTable_plaintextV1TetapTerbaca(t *testing.T) {
+	fs := newTestFS(t)
+	buildTestTable(t, fs, "sst/000002.sst", 1, Options{FileID: 2})
+	f, err := fs.Open("sst/000002.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, stat.Size)
+	if _, err := f.ReadAt(raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	binary.LittleEndian.PutUint16(raw[6:8], 1)
+	binary.LittleEndian.PutUint32(raw[60:64], crc32c.Checksum(raw[:60]))
+	footerAt := len(raw) - footerSize
+	binary.LittleEndian.PutUint16(raw[footerAt+40:footerAt+42], 1)
+	binary.LittleEndian.PutUint32(raw[footerAt+44:footerAt+48], crc32c.Checksum(raw[:footerAt]))
+	if err := writeTestFile(fs, "sst/000002.sst", raw); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReader(fs, "sst/000002.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	v, found, err := r.Get(makeIKey("user000000", 1, kindValue))
+	if err != nil || !found || string(v) != "value000000" {
+		t.Fatalf("legacy get=%q found=%v err=%v", v, found, err)
+	}
+}
+
+func writeTestFile(fs vfs.FS, name string, raw []byte) error {
+	_ = fs.Remove(name)
+	f, err := fs.Create(name)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteAt(raw, 0); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func TestSSTable_seek_pindahBlok(t *testing.T) {
@@ -310,4 +361,178 @@ func TestSSTable_tombstone_roundtrip(t *testing.T) {
 	if err != nil || !found || string(v) != "lama" {
 		t.Fatalf("versi lama: v=%q found=%v err=%v", v, found, err)
 	}
+}
+
+func TestSSTable_encryptedRoundtrip_tolakTanpaKeyringSalahKeyDanTamper(t *testing.T) {
+	fs := newTestFS(t)
+	master := bytes.Repeat([]byte{0x71}, 32)
+	kr, err := crypto.NewKeyring(master, 3, env.NewRand(101))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBuilder(fs, "sst/000009.sst", Options{
+		FileID: 9, BlockSize: 64, Keyring: kr, Rnd: env.NewRand(99),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 80; i++ {
+		if err := b.Add(makeIKey(fmt.Sprintf("private-%03d", i), uint64(i+1), kindValue), []byte("SECRET-CANARY")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	rawFile, err := fs.Open("sst/000009.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, err := rawFile.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, stat.Size)
+	if _, err := rawFile.ReadAt(raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = rawFile.Close()
+	if bytes.Contains(raw, []byte("SECRET-CANARY")) {
+		t.Fatal("plaintext ditemukan di SST terenkripsi")
+	}
+	if _, err := OpenReader(fs, "sst/000009.sst"); !errs.Is(err, "IC7002") {
+		t.Fatalf("tanpa keyring harus IC7002: %v", err)
+	}
+	wrong, err := crypto.NewKeyring(bytes.Repeat([]byte{0x72}, 32), 3, env.NewRand(101))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReader(fs, "sst/000009.sst", wrong); !errs.Is(err, "IC7001") {
+		t.Fatalf("key salah harus IC7001: %v", err)
+	}
+	r, err := OpenReader(fs, "sst/000009.sst", kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := r.Iter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !it.Valid() || string(it.Value()) != "SECRET-CANARY" {
+		t.Fatalf("plaintext tidak terbaca: valid=%v value=%q", it.Valid(), it.Value())
+	}
+	if len(r.filterHandles) != 0 {
+		filterHandle := r.filterHandles[0]
+		it.Close()
+		if _, err := r.readBlock(filterHandle); err != nil {
+			t.Fatalf("filter terenkripsi gagal dibaca: %v", err)
+		}
+		it, err = r.Iter()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstHandle := decodeHandle(func() []byte {
+		idx, err := r.readBlock(r.index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bi, err := newBlockIter(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer bi.release()
+		if !bi.seekFirst() {
+			t.Fatal("index kosong")
+		}
+		return append([]byte(nil), bi.Value()...)
+	}())
+	it.Close()
+	_ = r.Close()
+	// Mutasi ciphertext sambil memperbarui CRC file memaksa verifikasi AEAD.
+	raw[firstHandle.Offset] ^= 1
+	footerAt := len(raw) - footerSize
+	binary.LittleEndian.PutUint32(raw[footerAt+44:footerAt+48], crc32c.Checksum(raw[:footerAt]))
+	_ = fs.Remove("sst/000009.sst")
+	f, err := fs.Create("sst/000009.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	r, err = OpenReader(fs, "sst/000009.sst", kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.readBlock(firstHandle); !errs.Is(err, "IC7001") {
+		t.Fatalf("tamper harus ditolak AEAD saat blok offset=%d size=%d dibaca: %v", firstHandle.Offset, firstHandle.Size, err)
+	}
+	_ = r.Close()
+}
+
+func TestSSTable_encryptedTamperAgarCRCFileValid_tolakAEAD(t *testing.T) {
+	fs := newTestFS(t)
+	kr, err := crypto.NewKeyring(bytes.Repeat([]byte{0x31}, 32), 1, env.NewRand(12))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBuilder(fs, "sst/000010.sst", Options{FileID: 10, Keyring: kr, Rnd: env.NewRand(13)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Add(makeIKey("tamper", 1, kindValue), []byte("value")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := fs.Open("sst/000010.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, stat.Size)
+	if _, err := f.ReadAt(raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	raw[headerPad] ^= 1
+	footerAt := len(raw) - footerSize
+	fileCRC := crc32c.Checksum(raw[:footerAt])
+	binary.LittleEndian.PutUint32(raw[footerAt+44:footerAt+48], fileCRC)
+	_ = fs.Remove("sst/000010.sst")
+	f, err = fs.Create("sst/000010.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(raw, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	r, err := OpenReader(fs, "sst/000010.sst", kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexRaw, err := r.readBlock(r.index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := newBlockIter(indexRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !index.seekFirst() {
+		t.Fatal("index kosong")
+	}
+	firstHandle := decodeHandle(index.Value())
+	index.release()
+	if _, err := r.readBlock(firstHandle); !errs.Is(err, "IC7001") {
+		t.Fatalf("tamper harus gagal AEAD IC7001 saat blok dibaca walau CRC file valid: %v", err)
+	}
+	_ = r.Close()
 }

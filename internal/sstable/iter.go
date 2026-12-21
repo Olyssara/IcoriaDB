@@ -58,7 +58,7 @@ func (it *TableIter) Close() {
 func (it *TableIter) Err() error { return it.err }
 
 // bukaBlok membuka blok data yang dirujuk entri index aktif dan
-// memposisikan di awal; blok rusak dilewati ke berikutnya.
+// memposisikan di awal; error korupsi menghentikan iterasi.
 func (it *TableIter) bukaBlok(first bool) bool {
 	for it.idx.Valid() {
 		if it.blk != nil {
@@ -69,20 +69,17 @@ func (it *TableIter) bukaBlok(first bool) bool {
 		raw, err := it.r.readBlock(h)
 		if err != nil {
 			it.err = err
-			it.idx.Next()
-			continue
+			return false
 		}
 		blk, err := newBlockIter(raw)
 		if err != nil {
 			it.err = err
-			it.idx.Next()
-			continue
+			return false
 		}
 		if first && !blk.seekFirst() {
 			it.err = errs.New("IC1001", "blok data tanpa entri", nil)
 			blk.release()
-			it.idx.Next()
-			continue
+			return false
 		}
 		it.blk = blk
 		return true
