@@ -19,6 +19,9 @@ type Options struct {
 	// MemTableSize batas ukuran memtable sebelum flush (default 16 MB,
 	// LIMITS.md). 0 = default.
 	MemTableSize int64
+	// MaxFlushBytes batas total ukuran logis active + immutable selama
+	// flush latar. 0 = dua kali MemTableSize.
+	MaxFlushBytes int64
 	// Env pemilik goroutine flush latar; nil = flush sinkron.
 	Env env.Env
 	// SyncAlways true = fsync WAL tiap commit (default, aman crash).
@@ -81,6 +84,19 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 	if opts.MemTableSize <= 0 {
 		opts.MemTableSize = 16 << 20
+	}
+	if opts.Env != nil && opts.MaxFlushBytes < 0 {
+		return nil, errs.New("IC2004", "MaxFlushBytes tidak boleh negatif", nil)
+	}
+	if opts.Env != nil && opts.MaxFlushBytes == 0 {
+		if opts.MemTableSize > int64(^uint64(0)>>1)/2 {
+			opts.MaxFlushBytes = int64(^uint64(0) >> 1)
+		} else {
+			opts.MaxFlushBytes = 2 * opts.MemTableSize
+		}
+	}
+	if opts.Env == nil {
+		opts.MaxFlushBytes = 0
 	}
 	log, version, err := manifest.Open(fs, manifest.Options{
 		DBUUID:     opts.DBUUID,
@@ -154,6 +170,53 @@ func applyBatch(mt *memtable.Memtable, b *wal.Batch) {
 	}
 }
 
+// estimatedBatchBytes sama dengan kenaikan Size dari applyBatch: op terakhir
+// per key disimpan, plus biaya header/trailer yang dihitung MT.
+func estimatedBatchBytes(b *wal.Batch) int64 {
+	last := make(map[string]wal.Op, len(b.Ops))
+	for _, op := range b.Ops {
+		last[string(op.Key)] = op
+	}
+	var n int64
+	for key, op := range last {
+		size := int64(len(key)) + int64(len(op.Value)) + 8 + 32
+		if size > int64(^uint64(0)>>1)-n {
+			return int64(^uint64(0) >> 1)
+		}
+		n += size
+	}
+	return n
+}
+
+func (e *Engine) bufferedBytes() int64 {
+	n := e.active.Size()
+	for _, entry := range e.imm {
+		size := entry.mt.Size()
+		if size > int64(^uint64(0)>>1)-n {
+			return int64(^uint64(0) >> 1)
+		}
+		n += size
+	}
+	return n
+}
+
+// waitFlushLocked menunggu tanpa menahan mutex; mu tetap dipegang saat kembali.
+func (e *Engine) waitFlushLocked() error {
+	e.mu.Unlock()
+	err := e.worker.wait()
+	e.mu.Lock()
+	if err != nil {
+		e.flushErr = err
+		return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
+	}
+	if len(e.imm) > 0 && !e.worker.isRunning() {
+		if err := e.finishFlush(); err != nil {
+			return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
+		}
+	}
+	return nil
+}
+
 // Commit batch atomik: fsync WAL dulu (durabilitas), baru terapkan ke
 // memtable. Batch kosong = no-op. Batch yang lulus (nilai kembali nil)
 // dijamin bertahan crash.
@@ -161,6 +224,7 @@ func (e *Engine) Commit(b *wal.Batch) error {
 	if len(b.Ops) == 0 {
 		return nil
 	}
+	batchBytes := estimatedBatchBytes(b)
 	for {
 		e.mu.Lock()
 		if e.closed {
@@ -179,33 +243,65 @@ func (e *Engine) Commit(b *wal.Batch) error {
 			e.mu.Unlock()
 			return errs.Wrap(e.compactErr, "IC1003", "compaction gagal; buka ulang sebelum menulis")
 		}
-		if e.worker != nil && len(e.imm) > 0 && !e.worker.isRunning() {
-			if err := e.worker.resultError(); err != nil {
-				e.flushErr = err
+		if e.worker != nil {
+			if batchBytes > e.opts.MaxFlushBytes {
 				e.mu.Unlock()
-				return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
+				return errs.New("IC2007", "batch melebihi batas byte flush", nil)
 			}
-			if err := e.finishFlush(); err != nil {
-				e.mu.Unlock()
-				return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
-			}
-		}
-		if e.active.Size() >= e.opts.MemTableSize {
-			if e.worker != nil && len(e.imm) > 0 {
-				e.mu.Unlock()
-				waitErr := e.worker.wait()
-				e.mu.Lock()
-				if waitErr != nil {
-					e.flushErr = waitErr
+			if len(e.imm) > 0 && !e.worker.isRunning() {
+				if err := e.worker.resultError(); err != nil {
+					e.flushErr = err
 					e.mu.Unlock()
-					return errs.Wrap(waitErr, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
+					return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
 				}
 				if err := e.finishFlush(); err != nil {
 					e.mu.Unlock()
-					return errs.Wrap(err, "IC1003", "flush atau compaction gagal; buka ulang sebelum menulis")
+					return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
 				}
 			}
-			if e.worker != nil {
+			needsRotate := e.active.Size() >= e.opts.MemTableSize
+			if batchBytes > e.opts.MemTableSize && !e.active.Empty() {
+				needsRotate = true
+			} else if !needsRotate && batchBytes <= e.opts.MemTableSize {
+				needsRotate = e.active.Size() > e.opts.MemTableSize-batchBytes
+			}
+			buffered := e.bufferedBytes()
+			needsCapacity := buffered > e.opts.MaxFlushBytes-batchBytes
+			if batchBytes > e.opts.MemTableSize {
+				if len(e.imm) > 0 {
+					if err := e.waitFlushLocked(); err != nil {
+						e.mu.Unlock()
+						return err
+					}
+					e.mu.Unlock()
+					continue
+				}
+				if !e.active.Empty() {
+					if err := e.rotate(); err != nil {
+						e.mu.Unlock()
+						return err
+					}
+					if err := e.dispatchFlush(); err != nil {
+						e.mu.Unlock()
+						return err
+					}
+					if err := e.waitFlushLocked(); err != nil {
+						e.mu.Unlock()
+						return err
+					}
+					e.mu.Unlock()
+					continue
+				}
+			}
+			if batchBytes <= e.opts.MemTableSize && (needsRotate || needsCapacity) && len(e.imm) > 0 {
+				if err := e.waitFlushLocked(); err != nil {
+					e.mu.Unlock()
+					return err
+				}
+				e.mu.Unlock()
+				continue
+			}
+			if batchBytes <= e.opts.MemTableSize && (needsRotate || needsCapacity) && !e.active.Empty() {
 				if err := e.rotate(); err != nil {
 					e.mu.Unlock()
 					return err
@@ -214,33 +310,51 @@ func (e *Engine) Commit(b *wal.Batch) error {
 					e.mu.Unlock()
 					return err
 				}
-			} else if err := e.rotate(); err != nil {
+				if needsCapacity {
+					if err := e.waitFlushLocked(); err != nil {
+						e.mu.Unlock()
+						return err
+					}
+					e.mu.Unlock()
+					continue
+				}
+			}
+		} else if e.active.Size() >= e.opts.MemTableSize {
+			if err := e.rotate(); err != nil {
 				e.mu.Unlock()
 				return err
 			}
 		}
-		break
-	}
-	defer e.mu.Unlock()
-	if err := e.wal.AppendSync(b); err != nil {
-		// Sync error membuat persistensi batch tidak diketahui. Menolak penulis
-		// berikutnya mencegah sequence WAL maju sementara memtable tertinggal.
-		e.walErr = err
-		return err
-	}
-	applyBatch(e.active, b)
-	e.seq = b.Seq
-	if e.active.Size() >= e.opts.MemTableSize {
-		if len(e.imm) == 0 {
+		if err := e.wal.AppendSync(b); err != nil {
+			e.walErr = err
+			e.mu.Unlock()
+			return err
+		}
+		applyBatch(e.active, b)
+		b.Seq = e.wal.LastSeq()
+		e.seq = b.Seq
+		if e.worker == nil && e.active.Size() >= e.opts.MemTableSize {
 			if err := e.rotate(); err != nil {
+				e.mu.Unlock()
+				return err
+			}
+			if err := e.dispatchFlush(); err != nil {
+				e.mu.Unlock()
+				return err
+			}
+		} else if e.worker != nil && e.active.Size() >= e.opts.MemTableSize && len(e.imm) == 0 {
+			if err := e.rotate(); err != nil {
+				e.mu.Unlock()
+				return err
+			}
+			if err := e.dispatchFlush(); err != nil {
+				e.mu.Unlock()
 				return err
 			}
 		}
+		e.mu.Unlock()
+		return nil
 	}
-	if err := e.dispatchFlush(); err != nil {
-		return err
-	}
-	return nil
 }
 
 // Seq commit ts terakhir.
@@ -263,8 +377,8 @@ func (e *Engine) rotate() error {
 	}
 	e.imm = append(e.imm, immEntry{
 		mt:       e.active,
-		firstSeq: e.seq,
-		lastSeq:  e.seq,
+		firstSeq: e.wal.LastSeq(),
+		lastSeq:  e.wal.LastSeq(),
 	})
 	e.active = memtable.New(nil)
 	return nil
@@ -533,8 +647,13 @@ func (e *Engine) Close() error {
 	e.closed = true
 	err := e.rotateAndFlush()
 	if e.worker != nil {
-		if werr := e.worker.stop(); err == nil {
-			err = werr
+		if len(e.imm) > 0 {
+			if werr := e.worker.wait(); err == nil {
+				err = werr
+			}
+			if werr := e.finishFlush(); err == nil {
+				err = werr
+			}
 		}
 	}
 	if werr := e.wal.Close(); err == nil {
