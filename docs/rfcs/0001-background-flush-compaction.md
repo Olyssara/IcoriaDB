@@ -102,6 +102,8 @@ keputusan manifest diketahui.
 
 1. Review/terima RFC dan putuskan pertanyaan terbuka.
 2. Model antrean byte + fault/race test; prototipe parsial, tes fault lintas
+   transisi parsial tersedia: create/write/sync SST dan append/sync manifest
+   diuji dengan recovery dari WAL; fault directory/rename dan crash di tiap
    transisi masih diperlukan.
 3. Implementasikan worker compaction, limiter, dan observabilitas terpisah.
 4. Promosikan default hanya setelah crash soak, batas memori, dan benchmark lulus.
