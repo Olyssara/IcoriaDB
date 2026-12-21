@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,6 +72,7 @@ func TestCrashSIGKILL_acknowledgedCommitsSurvive(t *testing.T) {
 			root := t.TempDir()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
+			// #nosec G204 -- runs this test binary with a fixed test selector.
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashSIGKILL_helper$")
 			cmd.Env = append(os.Environ(),
 				crashHelperEnv+"=1",
@@ -100,8 +102,8 @@ func TestCrashSIGKILL_acknowledgedCommitsSurvive(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitErr := cmd.Wait()
-			exitErr, ok := waitErr.(*exec.ExitError)
-			if !ok || !exitErr.Sys().(syscall.WaitStatus).Signaled() || exitErr.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			var exitErr *exec.ExitError
+			if !errors.As(waitErr, &exitErr) || !exitErr.Sys().(syscall.WaitStatus).Signaled() || exitErr.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 				t.Fatalf("child was not SIGKILLed: wait=%v child=%s", waitErr, stderr.String())
 			}
 
