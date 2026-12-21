@@ -1,13 +1,11 @@
 package engine
 
 import (
-	"encoding/binary"
 	"fmt"
 	"testing"
 
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
 	"github.com/Olyssara/IcoriaDB/internal/memtable"
-	"github.com/Olyssara/IcoriaDB/internal/sstable"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 	"github.com/Olyssara/IcoriaDB/internal/wal"
 )
@@ -119,59 +117,38 @@ func TestRecovery_walKeMemtableKeFlush_tidakKehilanganAck(t *testing.T) {
 		t.Fatalf("batch direplay = %d, mau 25", replayed)
 	}
 
-	// verifikasi akhir: state gabungan SST + memtable hasil recovery
-	// == model (iterator gabungan resmi = item TODO berikutnya; overlay
-	// sederhana ini memverifikasi kontrak recovery-nya).
-	type ent struct {
-		ts  uint64
-		val string
-		del bool
+	// verifikasi akhir: iterator gabungan resmi di atas SST+memtable
+	// harus identik model referensi
+	m, err := Merge(fs, vs2.Current(), mt2, SnapAll, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	final := map[string]ent{}
-	// L0: file lebih tinggi = lebih baru (urutan flush)
-	files := vs2.Current().Files[0]
-	for i := len(files) - 1; i >= 0; i-- {
-		r, err := sstable.OpenReader(fs, fmt.Sprintf("sst/%06d.sst", files[i].FileID))
-		if err != nil {
-			t.Fatal(err)
-		}
-		it, err := r.Iter()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for ; it.Valid(); it.Next() {
-			ik := it.Key()
-			user := string(ik[:len(ik)-9])
-			ts := ^binary.BigEndian.Uint64(ik[len(ik)-9 : len(ik)-1])
-			kind := ik[len(ik)-1]
-			if old, ok := final[user]; ok && old.ts >= ts {
-				continue // versi lebih baru sudah ada
-			}
-			final[user] = ent{ts: ts, val: string(it.Value()), del: kind == 2}
-		}
-		_ = r.Close()
+	state := map[string]string{}
+	for m.First(); m.Valid(); m.Next() {
+		state[string(m.Key().User)] = string(m.Value()) // "" = tombstone
 	}
-	for it2 := mt2.Iter(); it2.Valid(); it2.Next() {
-		user := string(it2.Key())
-		ts := ^it2.Trailer()
-		if old, ok := final[user]; ok && old.ts >= ts {
+	m.Close()
+	if err := m.Err(); err != nil {
+		t.Fatal(err)
+	}
+	// mode sembunyi tombstone: kunci terhapus tidak muncul
+	nWant := 0
+	for k, want := range model {
+		if want == "" {
+			delete(state, k) // terhapus: kehadiran = bocor
 			continue
 		}
-		final[user] = ent{ts: ts, val: string(it2.Value()), del: it2.Value() == nil}
+		nWant++
 	}
-	if len(final) != len(model) {
-		t.Fatalf("jumlah kunci = %d, mau %d", len(final), len(model))
+	if len(state) != nWant {
+		t.Fatalf("jumlah kunci = %d, mau %d (bocor: %v)", len(state), nWant, state)
 	}
 	for k, want := range model {
-		e, ok := final[k]
-		if !ok {
-			t.Fatalf("kunci %q hilang", k)
+		if want == "" {
+			continue
 		}
-		if want == "" && !e.del {
-			t.Fatalf("kunci %q harus tombstone", k)
-		}
-		if want != "" && (e.del || e.val != want) {
-			t.Fatalf("kunci %q = %q (del=%v), mau %q", k, e.val, e.del, want)
+		if got, ok := state[k]; !ok || got != want {
+			t.Fatalf("kunci %q = %q (ada=%v), mau %q", k, got, ok, want)
 		}
 	}
 }

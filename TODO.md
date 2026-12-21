@@ -50,7 +50,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] Bloom filter (blocked): baris 64 B, 10 bit/key, 7 probe, hash FNV-1a+splitmix64; payload `icoria.filter` lewat metaindex, Get menyaring sebelum baca blok (`internal/sstable/bloom.go`; fuzz decoder filter) — opsi Ribbon menyusul
 - [x] Manifest + version set + edit atomik (`internal/manifest`: VersionEdit tag 1–12, log gaya WAL, CURRENT atomik via rename+fsync, checkpoint saat >64 MB dan saat start, versi COW immutable; `refactor(wal)` ekstrak framing record fisik ke `RecordWriter`/`RecordReader` dipakai bersama)
 - [x] Flush memtable → SSTable L0 (`internal/engine`: VersionSet ber-refcount + sweep file yatim, FlushSSTable kunci internal user_key‖^ts‖kind, SHA-384 file; uji recovery end-to-end WAL→memtable→flush→crash→replay == model referensi) — kontrak apply last-write-wins per kunci dalam satu batch tercatat di uji
-- [ ] Iterator gabungan (merge) dengan snapshot
+- [x] Iterator gabungan (merge) dengan snapshot (`internal/engine/merge.go`: heap k-sumber memtable+SST versi, comparator user‖^ts‖kind; snapshot HLC — ts>snap tersembunyi versi lebih tua tetap bisa terlihat; tombstone menutup level bawah; entri disalin saat pancarkan, error sumber dilaporkan; model-based 60 batch random 8 flush + batas eksak + konkurensi race) — SeekGE menyusul bersama Engine.Get
 - [x] Fuzz decoder manifest (`FuzzManifest_decodeEdit`) — SSTable & WAL decode selesai (`FuzzWal_decodeRecord`)
 
 ## Fase 2: Ketahanan dan efisiensi
