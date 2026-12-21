@@ -60,31 +60,31 @@ func (it *TableIter) Err() error { return it.err }
 // bukaBlok membuka blok data yang dirujuk entri index aktif dan
 // memposisikan di awal; error korupsi menghentikan iterasi.
 func (it *TableIter) bukaBlok(first bool) bool {
-	for it.idx.Valid() {
-		if it.blk != nil {
-			it.blk.release()
-			it.blk = nil
-		}
-		h := decodeHandle(it.idx.Value())
-		raw, err := it.r.readBlock(h)
-		if err != nil {
-			it.err = err
-			return false
-		}
-		blk, err := newBlockIter(raw)
-		if err != nil {
-			it.err = err
-			return false
-		}
-		if first && !blk.seekFirst() {
-			it.err = errs.New("IC1001", "blok data tanpa entri", nil)
-			blk.release()
-			return false
-		}
-		it.blk = blk
-		return true
+	if !it.idx.Valid() {
+		return false
 	}
-	return false
+	if it.blk != nil {
+		it.blk.release()
+		it.blk = nil
+	}
+	h := decodeHandle(it.idx.Value())
+	raw, err := it.r.readBlock(h)
+	if err != nil {
+		it.err = err
+		return false
+	}
+	blk, err := newBlockIter(raw)
+	if err != nil {
+		it.err = err
+		return false
+	}
+	if first && !blk.seekFirst() {
+		it.err = errs.New("IC1001", "blok data tanpa entri", nil)
+		blk.release()
+		return false
+	}
+	it.blk = blk
+	return true
 }
 
 func decodeHandle(v []byte) BlockHandle {
