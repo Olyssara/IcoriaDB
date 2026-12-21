@@ -13,7 +13,7 @@ import (
 // kembali nil harus muncul di recovery dengan seq unik naik.
 func TestWal_concurrentAppendSync_semuaBatchUtuh(t *testing.T) {
 	l, fs := newLog(t)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 
 	const goroutines = 8
 	const perG = 25
@@ -65,7 +65,7 @@ func TestWal_lanjutSetelahRecovery_seqTidakTabrakan(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		_ = l.AppendSync(&Batch{Ops: []Op{OpPut(1, []byte("k"), []byte("v"))}})
 	}
-	l.Close()
+	_ = l.Close()
 
 	rec, err := OpenReader("data", fs).Recover()
 	if err != nil {
@@ -76,7 +76,7 @@ func TestWal_lanjutSetelahRecovery_seqTidakTabrakan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l2.Close()
+	defer func() { _ = l2.Close() }()
 	b := &Batch{Ops: []Op{OpPut(1, []byte("k2"), []byte("v2"))}}
 	if err := l2.AppendSync(b); err != nil {
 		t.Fatal(err)

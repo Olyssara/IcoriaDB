@@ -11,7 +11,7 @@ type OSFS struct{ root string }
 
 // NewOS membuat OSFS berakar di root (dibuat bila belum ada).
 func NewOS(root string) (*OSFS, error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := os.MkdirAll(root, 0o750); err != nil {
 		return nil, err
 	}
 	return &OSFS{root: root}, nil
@@ -32,7 +32,7 @@ func (o *OSFS) Create(name string) (File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (o *OSFS) MkdirAll(dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.MkdirAll(p, 0o755)
+	return os.MkdirAll(p, 0o750)
 }
 
 func (o *OSFS) SyncDir(dir string) error {
@@ -135,7 +135,7 @@ func (o *OSFS) SyncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return f.Sync()
 }
 

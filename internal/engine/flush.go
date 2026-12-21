@@ -1,0 +1,160 @@
+package engine
+
+import (
+	"crypto/sha512"
+	"encoding/binary"
+
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
+	"github.com/Olyssara/IcoriaDB/internal/env"
+	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/manifest"
+	"github.com/Olyssara/IcoriaDB/internal/memtable"
+	"github.com/Olyssara/IcoriaDB/internal/sstable"
+	"github.com/Olyssara/IcoriaDB/internal/vfs"
+)
+
+// FlushOptions parameter penuangan satu memtable menjadi SSTable L0.
+type FlushOptions struct {
+	// DBUUID identitas database untuk header file SST.
+	DBUUID [16]byte
+	// HLC created_hlc header file.
+	HLC uint64
+	// Rnd nonce_prefix header (deterministik pada simulasi); nil = default.
+	Rnd env.Rand
+	// BitsPerKey bloom filter (0 = default 10, negatif = tanpa filter).
+	BitsPerKey int
+	// WALNumber segmen WAL tertua yang masih diperlukan setelah flush
+	// ini (dicatat ke edit; penghapusan segmen diputuskan pemanggil).
+	WALNumber uint64
+	// LastSeq seq commit tertulis memtable ini (dicatat ke edit).
+	LastSeq uint64
+	// Keyring mengenkripsi output SST bila aktif.
+	Keyring *crypto.Keyring
+}
+
+// FlushSSTable menuang memtable yang sudah beku menjadi satu SSTable L0
+// dan memasangnya ke version set secara atomik (satu edit manifest:
+// NEW_FILE + NEXT_FILE_NUMBER + LOG_NUMBER + LAST_SEQUENCE).
+//
+// Pemanggil menjamin tidak ada tulis baru ke mt (memtable immutable).
+// Memtable kosong = no-op tanpa edit. Entri dipetakan ke kunci internal
+// SST: user_key ‖ ^ts (8 byte big-endian) ‖ kind; tombstone (value nil)
+// memakai kind 2. smallest/largest di FileMeta memakai user key.
+func FlushSSTable(mt *memtable.Memtable, vs *VersionSet, opts FlushOptions) (*manifest.FileMeta, error) {
+	if mt.Empty() {
+		return nil, nil // no-op: tidak ada file, tidak ada edit
+	}
+	id := vs.NextFileID()
+	name := sstName(id)
+
+	meta, err := writeSST(mt, vs, name, id, opts)
+	if err != nil {
+		// bersihkan file sebagian agar tidak jadi yatim
+		_ = vs.fs.Remove(name)
+		return nil, err
+	}
+	if meta == nil { // tak terjangkau bila kontrak immutable dipatuhi
+		return nil, nil
+	}
+
+	err = vs.Append(&manifest.Edit{NewFiles: []manifest.FileMeta{*meta},
+		NextFileNum: vs.LastFileNum() + 1,
+		LogNumber:   opts.WALNumber,
+		LastSeq:     opts.LastSeq,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+// writeSST menulis isi memtable ke file SST dan menghitung metadata.
+func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opts FlushOptions) (*manifest.FileMeta, error) {
+	b, err := sstable.OpenBuilder(vs.fs, name, sstable.Options{
+		BlockSize:  4096,
+		FileID:     id,
+		DBUUID:     opts.DBUUID,
+		HLC:        opts.HLC,
+		Rnd:        opts.Rnd,
+		BitsPerKey: opts.BitsPerKey,
+		Keyring:    opts.Keyring,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	meta := &manifest.FileMeta{
+		Level:  0,
+		FileID: id,
+	}
+	first := true
+	for it := mt.Iter(); it.Valid(); it.Next() {
+		trailer := it.Trailer()
+		ts := ^trailer // trailer = ^commit_ts (DATA_ENCODING §1)
+		kind := byte(1)
+		value := it.Value()
+		if value == nil {
+			kind = 2 // tombstone
+		}
+		key := append(it.Key(), 0, 0, 0, 0, 0, 0, 0, 0, 0)
+		binary.BigEndian.PutUint64(key[len(key)-9:len(key)-1], trailer)
+		key[len(key)-1] = kind
+		if err := b.Add(key, value); err != nil {
+			b.Abort(vs.fs, name)
+			return nil, err
+		}
+		if first {
+			meta.MinTS, meta.MaxTS = ts, ts
+			meta.Smallest = append([]byte(nil), it.Key()...)
+			first = false
+		} else {
+			if ts < meta.MinTS {
+				meta.MinTS = ts
+			}
+			if ts > meta.MaxTS {
+				meta.MaxTS = ts
+			}
+		}
+		meta.Largest = append([]byte(nil), it.Key()...)
+	}
+	if first {
+		b.Abort(vs.fs, name)
+		return nil, nil // memtable kosong: pemanggil melewati edit
+	}
+
+	size, err := b.Finish()
+	if err != nil {
+		b.Abort(vs.fs, name)
+		return nil, err
+	}
+	meta.Size = int64(size)
+	meta.SHA384, err = hashFile(vs.fs, name)
+	if err != nil {
+		_ = vs.fs.Remove(name)
+		return nil, err
+	}
+	return meta, nil
+}
+
+// hashFile SHA-384 seluruh isi file (file immutable pasca-Finish).
+func hashFile(fs vfs.FS, name string) ([48]byte, error) {
+	var out [48]byte
+	f, err := fs.Open(name)
+	if err != nil {
+		return out, errs.Wrap(err, "IC1003", "buka "+name+" untuk hash")
+	}
+	defer func() { _ = f.Close() }()
+	h := sha512.New384()
+	buf := make([]byte, 64<<10)
+	for off := int64(0); ; off += int64(len(buf)) {
+		n, err := f.ReadAt(buf, off)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+		}
+		if err != nil {
+			break // EOF = selesai
+		}
+	}
+	copy(out[:], h.Sum(nil))
+	return out, nil
+}

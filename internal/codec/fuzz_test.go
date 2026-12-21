@@ -9,7 +9,7 @@ import (
 // FuzzCodec_intFloat_roundtrip: properti memcmp == urutan nilai, acak.
 func FuzzCodec_intFloatRoundtrip(f *testing.F) {
 	f.Add(int64(42), 3.14)
-	f.Add(int64(-1), -0.0)
+	f.Add(int64(-1), math.Copysign(0, -1))
 	f.Fuzz(func(t *testing.T, i int64, fl float64) {
 		ki := AppendInt(nil, i)
 		gi, rest, err := DecodeInt(ki)

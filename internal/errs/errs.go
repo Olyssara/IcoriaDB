@@ -4,6 +4,7 @@
 package errs
 
 import (
+	"errors"
 	"strings"
 )
 
@@ -140,12 +141,13 @@ func Wrap(err error, code, detail string) *Error {
 
 // Is melaporkan apakah err (atau rantai unwrap-nya) memuat kode tersebut.
 func Is(err error, code string) bool {
+	var ie *Error
 	for err != nil {
-		if e, ok := err.(*Error); ok {
-			if e.Code == code {
+		if errors.As(err, &ie) {
+			if ie.Code == code {
 				return true
 			}
-			err = e.Cause
+			err = ie.Cause
 			continue
 		}
 		return false

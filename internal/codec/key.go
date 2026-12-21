@@ -160,6 +160,9 @@ func DecodeBytes(b []byte) ([]byte, []byte, error) {
 			out = append(out, 0x00)
 			i += 2
 		case 0x01:
+			if i+2 > len(b) {
+				return nil, nil, errs.New("IC1002", "escape tidak lengkap", nil)
+			}
 			return out, b[i+2:], nil
 		default:
 			return nil, nil, errs.New("IC1002", "escape tidak valid", nil)

@@ -2,10 +2,9 @@ package wal
 
 import (
 	"errors"
-	"fmt"
+	"io"
 	"sort"
 
-	"github.com/Olyssara/IcoriaDB/internal/crc32c"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
@@ -14,7 +13,7 @@ import (
 type Recovery struct {
 	// Batches semua batch utuh dalam urutan seq naik.
 	Batches []Batch
-	// TornBytes jumlah byte di ekor segmen terakhir yang harus dipotong
+	// TornBytes jumlah byte di ekor TornSegment yang harus dipotong
 	// (0 = ekor bersih). Truncate diputuskan pemanggil.
 	TornBytes int
 	// TornSegment nama segmen (di dir wal) yang ekornya rusak.
@@ -66,6 +65,44 @@ func (r *Reader) Recover() (*Recovery, error) {
 	return rec, nil
 }
 
+// recoverSegment memproses satu segmen: framing record fisik diurai
+// RecordReader (blok 32 KB, fragmentasi FIRST/MIDDLE/LAST disusun ulang),
+// payload tiap record logis didekode jadi Batch.
+func (r *Reader) recoverSegment(name string, rec *Recovery) error {
+	path := "wal/" + name
+	f, err := r.fs.Open(path)
+	if errors.Is(err, vfs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errs.Wrap(err, "IC1004", "buka "+path)
+	}
+	defer func() { _ = f.Close() }()
+
+	rr := NewRecordReader(f, path)
+	for {
+		payload, err := rr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		b, err := decodeRecord(payload)
+		if err != nil {
+			return err
+		}
+		rec.Batches = append(rec.Batches, b)
+	}
+	if rr.Torn {
+		// TornBytes milik segmen tempat ekornya rusak: pemanggil memotong
+		// ekor segmen itu, bukan segmen lain.
+		rec.TornBytes = rr.TornBytes
+		rec.TornSegment = name
+	}
+	return nil
+}
+
 func filterSegmen(names []string) []string {
 	var out []string
 	for _, n := range names {
@@ -88,144 +125,4 @@ func segNum(n string) uint64 {
 		v = v*10 + uint64(c-'0')
 	}
 	return v
-}
-
-// recoverSegment memproses satu segmen: baca blok 32 KB, urai record fisik,
-// gabungkan fragmentasi FIRST/MIDDLE/LAST jadi record logis.
-func (r *Reader) recoverSegment(name string, rec *Recovery) error {
-	path := "wal/" + name
-	f, err := r.fs.Open(path)
-	if errors.Is(err, vfs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return errs.Wrap(err, "IC1004", "buka "+path)
-	}
-	defer f.Close()
-
-	var frag []byte // akumulasi payload record terfragmentasi
-	inFrag := false
-
-	for blockStart := int64(0); ; blockStart += BlockSize {
-		block := make([]byte, BlockSize)
-		n, err := f.ReadAt(block, blockStart)
-		if n == 0 && err != nil {
-			return nil // EOF bersih
-		}
-		stop, err := parseBlock(block[:n], name, blockStart, &inFrag, &frag, rec)
-		if err != nil {
-			return err
-		}
-		if stop {
-			return nil
-		}
-	}
-}
-
-// parseBlock mengurai satu blok (valid = byte benar-benar terbaca).
-// stop=true berarti ekor logis file tercapai di blok ini.
-func parseBlock(block []byte, segName string, blockStart int64,
-	inFrag *bool, frag *[]byte, rec *Recovery) (stop bool, err error) {
-
-	valid := len(block)
-	off := 0
-	for off+HeaderSize <= valid {
-		crc := binaryLE32(block[off:])
-		length := int(binaryLE16(block[off+4:]))
-		typ := block[off+6]
-
-		if crc == 0 && length == 0 && typ == 0 {
-			// area belum pernah ditulis: ekor logis file
-			return true, nil
-		}
-		if length > MaxPayloadInBlock || off+HeaderSize+length > BlockSize ||
-			off+HeaderSize+length > valid {
-			// header tak masuk akal / payload melewati batas: ekor terkotori
-			rec.TornBytes += valid - off
-			rec.TornSegment = segName
-			return true, nil
-		}
-		payload := block[off+HeaderSize : off+HeaderSize+length]
-		want := crc32c.Checksum(block[off+4 : off+HeaderSize+length])
-		if crc != want {
-			// CRC salah: ekor (sisa nol) → cut; diikuti data → korupsi tengah
-			if tailAfter(block, off+HeaderSize+length) {
-				rec.TornBytes += valid - off
-				rec.TornSegment = segName
-				return true, nil
-			}
-			return false, errs.New("IC1001",
-				fmt.Sprintf("wal korup di tengah %s offset %d", segName, blockStart+int64(off)), nil)
-		}
-
-		switch typ {
-		case recFull:
-			if *inFrag {
-				return false, errs.New("IC1001",
-					fmt.Sprintf("FULL menimpa fragmentasi %s offset %d", segName, blockStart+int64(off)), nil)
-			}
-			b, err := decodeRecord(payload)
-			if err != nil {
-				return false, err
-			}
-			rec.Batches = append(rec.Batches, b)
-		case recFirst:
-			if *inFrag {
-				return false, errs.New("IC1001",
-					fmt.Sprintf("FIRST menimpa fragmentasi %s offset %d", segName, blockStart+int64(off)), nil)
-			}
-			*inFrag = true
-			*frag = append((*frag)[:0], payload...)
-		case recMiddle:
-			if !*inFrag {
-				return false, errs.New("IC1001",
-					fmt.Sprintf("MIDDLE tanpa FIRST %s offset %d", segName, blockStart+int64(off)), nil)
-			}
-			*frag = append(*frag, payload...)
-		case recLast:
-			if !*inFrag {
-				return false, errs.New("IC1001",
-					fmt.Sprintf("LAST tanpa FIRST %s offset %d", segName, blockStart+int64(off)), nil)
-			}
-			*frag = append(*frag, payload...)
-			b, err := decodeRecord(*frag)
-			if err != nil {
-				return false, err
-			}
-			rec.Batches = append(rec.Batches, b)
-			*inFrag = false
-		case recPadding:
-			// pengisi blok; blok selesai di sini
-			return true, nil
-		default:
-			return false, errs.New("IC1001",
-				fmt.Sprintf("tipe record %d tidak dikenal %s offset %d", typ, segName, blockStart+int64(off)), nil)
-		}
-		off += HeaderSize + length
-	}
-	if off < valid {
-		// sisa < HeaderSize di ujung: byte nyasar setelah record valid
-		rec.TornBytes += valid - off
-		rec.TornSegment = segName
-	}
-	return false, nil
-}
-
-// tailAfter melaporkan apakah semua byte setelah pos adalah nol (indikasi
-// ekor belum pernah ditulis / crash saat menulis).
-func tailAfter(block []byte, pos int) bool {
-	for _, b := range block[pos:] {
-		if b != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func binaryLE16(b []byte) uint16 {
-	return uint16(b[0]) | uint16(b[1])<<8
-}
-
-func binaryLE32(b []byte) uint32 {
-	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 }
