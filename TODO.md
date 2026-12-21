@@ -62,7 +62,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Kompresi LZ4/zstd per level
 - [ ] Backpressure dan write stall terkontrol
 - [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
-- [ ] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi
+- [x] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi — smoke harness WAL replay/flush/manifest/compaction; `go test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$' -count=10000 -timeout=30m` lulus (367 detik).
 - [ ] Enkripsi at-rest **wajib default**: prototipe lokal AES-256-GCM SST v2 + Keyring/DEK tersedia; belum wajib/default dan master key belum dikelola di luar data dir. WAL, manifest, blob, spill, kebijakan start, serta migrasi operasional masih belum ada.
 - [ ] Enkripsi manifest, blob log, dan file spill (kunci efemeral)
 - [ ] Mode `--insecure-no-encryption` + penolakan pada profil `high`/non-loopback
