@@ -59,7 +59,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Worker flush latar berbatas (prototipe opsional: satu worker; debt logis active + immutable dibatasi `MaxFlushBytes` default `2*MemTableSize`; backpressure sebelum WAL; drain Close; fault matrix create/write/sync SST dan append/sync manifest serta recovery WAL diuji. Belum batas RSS/overhead allocator; fault I/O lain, limiter, compaction latar, observabilitas, dan promosi default belum selesai)
 - [x] Rate limiter byte write SST flush latar (opt-in; `FlushRateBytesPerSecond` + `FlushBurstBytes`; token dibayar sebelum tiap chunk; clock virtual, fault, drain diuji) — limiter compaction dan batas memori compaction menyusul
 - [ ] Pembatasan memori kerja compaction — desain menunggu review RFC [0002](docs/rfcs/0002-compaction-memory-budget.md) (#19)
-- [ ] Block cache W-TinyLFU
+- [ ] Block cache W-TinyLFU (paket `internal/cache` tersedia: sharded, Count-Min Sketch 4-bit, window+SLRU berbatas byte; integrasi ke `sstable.Reader` dan `Engine` menyusul)
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level
 - [ ] Backpressure dan write stall terkontrol (cakupan antrean flush prototipe berbasis byte; observabilitas dan kebijakan timeout belum ada)
