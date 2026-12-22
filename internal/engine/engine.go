@@ -2,7 +2,9 @@ package engine
 
 import (
 	"bytes"
+	"math"
 	"sync"
+	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
@@ -22,6 +24,11 @@ type Options struct {
 	// MaxFlushBytes batas total ukuran logis active + immutable selama
 	// flush latar. 0 = dua kali MemTableSize.
 	MaxFlushBytes int64
+	// FlushRateBytesPerSecond membatasi byte write SST flush latar; 0 = nonaktif.
+	// Wajib dipasangkan dengan FlushBurstBytes dan Env.
+	FlushRateBytesPerSecond int64
+	// FlushBurstBytes kapasitas awal/refill limiter flush; 0 = tidak dikonfigurasi.
+	FlushBurstBytes int64
 	// Env pemilik goroutine flush latar; nil = flush sinkron.
 	Env env.Env
 	// SyncAlways true = fsync WAL tiap commit (default, aman crash).
@@ -69,12 +76,29 @@ type Engine struct {
 	walErr     error // durability WAL ambigu; perlu reopen sebelum menulis lagi
 	flushErr   error // error persistensi flush; perlu reopen agar WAL direplay
 	worker     *flushWorker
+	flushLimit *flushWriteLimiter
 	compactErr error
 }
 
 // Open membuka database: manifest → sweep yatim → recovery WAL →
 // memtable aktif berisi replay.
 func Open(fs vfs.FS, opts Options) (*Engine, error) {
+	if opts.FlushRateBytesPerSecond < 0 || opts.FlushBurstBytes < 0 {
+		return nil, errs.New("IC2004", "rate dan burst flush tidak boleh negatif", nil)
+	}
+	const maxExactBytes = int64(1 << 53)
+	if opts.FlushRateBytesPerSecond > maxExactBytes || opts.FlushBurstBytes > maxExactBytes {
+		return nil, errs.New("IC2004", "rate dan burst flush melampaui presisi limiter", nil)
+	}
+	if opts.FlushRateBytesPerSecond > 0 && float64(opts.FlushBurstBytes)/float64(opts.FlushRateBytesPerSecond)*float64(time.Second) >= float64(math.MaxInt64) {
+		return nil, errs.New("IC2004", "waktu tunggu limiter flush melampaui batas", nil)
+	}
+	if (opts.FlushRateBytesPerSecond == 0) != (opts.FlushBurstBytes == 0) {
+		return nil, errs.New("IC2004", "rate dan burst flush harus dikonfigurasi bersama", nil)
+	}
+	if opts.FlushRateBytesPerSecond > 0 && opts.Env == nil {
+		return nil, errs.New("IC2004", "limiter flush memerlukan Env dan worker latar", nil)
+	}
 	if opts.Keyring != nil && opts.Rnd == nil {
 		rnd, err := env.NewCryptoRand()
 		if err != nil {
@@ -147,6 +171,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 	if opts.Env != nil {
 		e.worker = newFlushWorker(opts.Env)
+		if opts.FlushRateBytesPerSecond > 0 {
+			e.flushLimit = newFlushWriteLimiter(opts.Env.Clock(), opts.FlushRateBytesPerSecond, opts.FlushBurstBytes)
+		}
 	}
 	return e, nil
 }
@@ -447,6 +474,7 @@ func (e *Engine) dispatchFlush() error {
 			DBUUID: e.opts.DBUUID, BitsPerKey: e.opts.BitsPerKey,
 			Keyring: e.opts.Keyring, Rnd: e.opts.Rnd,
 			WALNumber: seg, LastSeq: entry.lastSeq,
+			writeLimiter: e.flushLimit,
 		})
 		return err
 	})
