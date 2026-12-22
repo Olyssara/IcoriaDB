@@ -15,6 +15,8 @@ const (
 	defaultTargetFileSize = 2 << 20 // 2 MB per file output compaction
 	// maxLevel level terbawah (tombstone boleh dibuang di sini).
 	maxLevel = 3
+	// NumLevels jumlah level SST yang dapat dikonfigurasi.
+	NumLevels = maxLevel + 1
 )
 
 // maxBytesLevel anggaran ukuran level n (indeks 1..maxLevel-1).
@@ -178,12 +180,13 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		if b == nil {
 			name := sstName(id)
 			b, err = sstable.OpenBuilder(e.fs, name, sstable.Options{
-				BlockSize:  4096,
-				FileID:     id,
-				DBUUID:     e.opts.DBUUID,
-				BitsPerKey: e.opts.BitsPerKey,
-				Keyring:    e.opts.Keyring,
-				Rnd:        e.opts.Rnd,
+				BlockSize:   4096,
+				FileID:      id,
+				DBUUID:      e.opts.DBUUID,
+				BitsPerKey:  e.opts.BitsPerKey,
+				Compression: e.opts.CompressionByLevel[job.outLvl],
+				Keyring:     e.opts.Keyring,
+				Rnd:         e.opts.Rnd,
 			})
 			if err != nil {
 				return err
