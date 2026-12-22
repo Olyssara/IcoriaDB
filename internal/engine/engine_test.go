@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
@@ -25,6 +26,40 @@ func TestEngine_estimatedBatchBytes_matchesMemtableDelta(t *testing.T) {
 	applyBatch(mt, b)
 	if got, want := estimatedBatchBytes(b), mt.Size(); got != want {
 		t.Fatalf("estimatedBatchBytes=%d, memtable delta=%d", got, want)
+	}
+}
+
+func TestEngine_compressionByLevel_appliesToFlush(t *testing.T) {
+	makeSSTSize := func(t *testing.T, compression byte) int64 {
+		t.Helper()
+		fs := vfs.NewMem()
+		e, err := Open(fs, Options{CompressionByLevel: [NumLevels]byte{compression}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Commit(&wal.Batch{Ops: []wal.Op{wal.OpPut(1, []byte("key"), bytes.Repeat([]byte("compressible-value-"), 1024))}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := fs.Stat("sst/000001.sst")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size
+	}
+
+	plain := makeSSTSize(t, sstable.CompressionNone)
+	zstd := makeSSTSize(t, sstable.CompressionZSTD)
+	if zstd >= plain {
+		t.Fatalf("zstd SST size %d, expected smaller than plain %d", zstd, plain)
+	}
+}
+
+func TestEngine_compressionByLevel_rejectsUnknown(t *testing.T) {
+	if _, err := Open(vfs.NewMem(), Options{CompressionByLevel: [NumLevels]byte{99}}); err == nil {
+		t.Fatal("expected invalid compression error")
 	}
 }
 
