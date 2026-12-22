@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
@@ -253,8 +254,53 @@ func TestFlush_sha384_cocokDenganIsiFile(t *testing.T) {
 	if _, err := f.ReadAt(buf, 0); err != nil {
 		t.Fatal(err)
 	}
-	want := sha512.Sum384(buf)
-	if want != meta.SHA384 {
+	if want := sha512.Sum384(buf); want != meta.SHA384 {
 		t.Fatal("SHA-384 tidak cocok dengan isi file")
+	}
+}
+
+type manifestSyncCountFS struct {
+	vfs.FS
+	syncs int
+}
+
+type manifestSyncCountFile struct {
+	vfs.File
+	fs       *manifestSyncCountFS
+	manifest bool
+}
+
+func (f manifestSyncCountFile) Sync() error {
+	if f.manifest {
+		f.fs.syncs++
+	}
+	return f.File.Sync()
+}
+
+func (fs *manifestSyncCountFS) Create(name string) (vfs.File, error) {
+	f, err := fs.FS.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	return manifestSyncCountFile{File: f, fs: fs, manifest: strings.HasPrefix(name, "MANIFEST-")}, nil
+}
+
+func TestEngine_flushOldest_singleManifestSync(t *testing.T) {
+	fs := &manifestSyncCountFS{FS: vfs.NewMem()}
+	e, err := Open(fs, Options{MemTableSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = e.Close() }()
+
+	before := fs.syncs
+	if err := e.Commit(&wal.Batch{Ops: []wal.Op{wal.OpPut(1, []byte("k"), []byte("v"))}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fs.syncs - before; got != 1 {
+		t.Fatalf("manifest sync count = %d, want 1", got)
+	}
+	if cur := e.vs.Current(); cur.LogNumber != e.wal.SegmentNum() {
+		t.Fatalf("LogNumber = %d, want %d", cur.LogNumber, e.wal.SegmentNum())
 	}
 }
