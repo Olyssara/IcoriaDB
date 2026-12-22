@@ -245,6 +245,88 @@ func TestMerge_tombstoneMenutupLevelBawah(t *testing.T) {
 	}
 }
 
+// TestMerge_seekGE_lintasSumberDanBounds: SeekGE harus melewati versi
+// tersembunyi, menemukan kunci di memtable maupun SST, dan menghormati
+// batas bawah/atas iterator.
+func TestMerge_seekGE_lintasSumberDanBounds(t *testing.T) {
+	fs := vfs.NewMem()
+	log, _, err := manifest.Open(fs, manifest.Options{Comparator: "icoria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = log.Close() }()
+	vs := NewVersionSet(fs, log)
+
+	old := memtable.New(nil)
+	for _, k := range []string{"a", "c", "e"} {
+		_ = old.Add([]byte(k), ^uint64(1), []byte("lama-"+k))
+	}
+	if _, err := FlushSSTable(old, vs, FlushOptions{LastSeq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	old2 := memtable.New(nil)
+	for _, k := range []string{"b", "c", "f"} {
+		_ = old2.Add([]byte(k), ^uint64(2), []byte("v2-"+k))
+	}
+	if _, err := FlushSSTable(old2, vs, FlushOptions{LastSeq: 2}); err != nil {
+		t.Fatal(err)
+	}
+	mem := memtable.New(nil)
+	_ = mem.Add([]byte("c"), ^uint64(3), []byte("baru-c"))
+	_ = mem.Add([]byte("d"), ^uint64(3), []byte("baru-d"))
+
+	m, err := Merge(fs, vs.Current(), []*memtable.Memtable{mem}, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	got := map[string]string{}
+	for m.SeekGE([]byte("b")); m.Valid(); m.Next() {
+		got[string(m.Key().User)] = string(m.Value())
+	}
+	if err := m.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"b": "v2-b", "c": "baru-c", "d": "baru-d", "e": "lama-e", "f": "v2-f",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("seek b: %v mau %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("kunci %s = %q mau %q", k, got[k], v)
+		}
+	}
+
+	// Seek ulang setelah iterasi habis dan setelah First tetap bekerja.
+	if !m.SeekGE([]byte("e")) || string(m.Key().User) != "e" {
+		t.Fatalf("seek ulang e: valid=%v", m.Valid())
+	}
+	m.First()
+	if !m.Valid() || string(m.Key().User) != "a" {
+		t.Fatalf("First setelah seek: valid=%v key=%q", m.Valid(), m.Key().User)
+	}
+	if m.SeekGE([]byte("zzz")) || m.Valid() {
+		t.Fatal("seek melewati akhir harus tidak valid")
+	}
+
+	// Batas setengah-terbuka: seek di bawah batas bawah mulai dari batas;
+	// seek di atas batas atas langsung habis.
+	m.bounds.lower = []byte("c")
+	m.bounds.upper = []byte("e")
+	if !m.SeekGE([]byte("a")) || string(m.Key().User) != "c" {
+		t.Fatalf("seek di bawah lower: valid=%v key=%q", m.Valid(), m.Key().User)
+	}
+	if !m.SeekGE([]byte("d")) || string(m.Key().User) != "d" {
+		t.Fatalf("seek dalam bounds: valid=%v key=%q", m.Valid(), m.Key().User)
+	}
+	if m.SeekGE([]byte("e")) || m.Valid() {
+		t.Fatal("seek di atas upper harus tidak valid")
+	}
+}
+
 // TestMerge_tanpaSumber_danSatuSumber: tepi.
 func TestMerge_tanpaSumber_danSatuSumber(t *testing.T) {
 	fs := vfs.NewMem()

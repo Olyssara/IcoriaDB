@@ -304,6 +304,10 @@ func (it *Iterator) Next() { it.m.Next() }
 // First mundur ke awal rentang.
 func (it *Iterator) First() { it.m.First() }
 
+// SeekGE memposisikan ke kunci pertama >= key dalam batas iterator.
+// Mengembalikan true bila ada entri; setelah false iterator tidak valid.
+func (it *Iterator) SeekGE(key []byte) bool { return it.m.SeekGE(key) }
+
 // Err error iterasi (SST korup, dsb.).
 func (it *Iterator) Err() error { return mapErr(it.m.Err()) }
 

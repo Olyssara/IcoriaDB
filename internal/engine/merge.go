@@ -52,6 +52,9 @@ type mergeSource interface {
 	Valid() bool
 	Entry() (InternalKey, []byte)
 	Next()
+	// SeekGE memposisikan ke entri pertama dengan user key >= key.
+	// Mengembalikan false bila sumber habis; sumber dapat di-seek ulang.
+	SeekGE(key []byte) bool
 	// Close melepas sumber daya (blok, reader).
 	Close()
 	Err() error
@@ -73,16 +76,18 @@ func (s *memSource) Entry() (InternalKey, []byte) {
 	return InternalKey{User: s.it.Key(), Trailer: s.it.Trailer(), Kind: kind}, v
 }
 
-func (s *memSource) Next()  { s.it.Next() }
-func (s *memSource) Close() {}
+func (s *memSource) Next()                { s.it.Next() }
+func (s *memSource) SeekGE(k []byte) bool { return s.it.SeekGE(k) }
+func (s *memSource) Close()               {}
 func (s *memSource) Err() error {
 	return nil // memtable tidak punya jalur error
 }
 
 // sstSource adapter SST; memegang reader agar blok tetap hidup.
 type sstSource struct {
-	r  *sstable.Reader
-	it *sstable.TableIter
+	r       *sstable.Reader
+	it      *sstable.TableIter
+	seekBuf []byte
 }
 
 func openSSTSource(fs vfs.FS, meta manifest.FileMeta, keyring *crypto.Keyring, caches ...*blockcache.Cache) (*sstSource, error) {
@@ -127,6 +132,15 @@ func (s *sstSource) Entry() (InternalKey, []byte) {
 
 func (s *sstSource) Next() { s.it.Next() }
 
+// SeekGE memakai target internal minimal user‖0…0 agar semua versi user
+// kunci yang sama ikut terambil dari versi terbaru.
+func (s *sstSource) SeekGE(user []byte) bool {
+	s.seekBuf = append(s.seekBuf[:0], user...)
+	var zero [9]byte
+	s.seekBuf = append(s.seekBuf, zero[:]...)
+	return s.it.Seek(s.seekBuf)
+}
+
 func (s *sstSource) Close() {
 	s.it.Close()
 	_ = s.r.Close()
@@ -158,13 +172,12 @@ func (h *cursorHeap) Pop() any {
 // MergeIter iterasi gabungan seluruh sumber (memtable + SST versi)
 // urut kunci internal: untuk satu user key, versi terbaru ≤ snapshot
 // mendahului; setelah satu entri terlihat dipancarkan, sisa versi lebih
-// tua kunci itu dilewati. Satu pemilik, bukan thread-safe.
-//
-// ponytail: maju saja tanpa SeekGE — Get titik-tunggal masih lewat
-// pemindaian; tambahkan SeekGE (perlu memtable.SeekGE) bersama Engine.Get.
+// tua kunci itu dilewati. First dan SeekGE dapat dipanggil ulang; sumber
+// tetap terbuka sampai Close. Satu pemilik, bukan thread-safe.
 type MergeIter struct {
 	h       cursorHeap
-	snapTr  uint64 // ^snapTs; entri trailer < snapTr = tersembunyi
+	sources []mergeSource // semua sumber hidup hingga Close (bisa di-seek ulang)
+	snapTr  uint64        // ^snapTs; entri trailer < snapTr = tersembunyi
 	hideDel bool
 	bounds  struct {
 		lower []byte // nil = tanpa batas bawah
@@ -221,11 +234,13 @@ func mergeFromSources(srcs []mergeSource, snapTs uint64, hideTombstones bool) (*
 		hideDel: hideTombstones,
 	}
 	m.h = make(cursorHeap, 0, len(srcs))
+	m.sources = make([]mergeSource, 0, len(srcs))
 	for _, s := range srcs {
 		if !s.Valid() {
 			s.Close()
 			continue
 		}
+		m.sources = append(m.sources, s)
 		c := &mergeCursor{src: s}
 		c.ikey, c.val = s.Entry()
 		m.h = append(m.h, c)
@@ -282,6 +297,12 @@ func (m *MergeIter) Next() {
 		// di luar bounds: perlakukan sebagai terkonsumsi agar sisa
 		// versinya juga terlewati (lower < semua versi kunci itu di
 		// bawahnya — cukup cek sekali per kunci)
+		if m.bounds.upper != nil && bytes.Compare(ik.User, m.bounds.upper) >= 0 {
+			// kunci minimum heap sudah melewati batas atas; seluruh sisa
+			// sumber juga di luar rentang, jadi berhenti tanpa memindai.
+			m.h = m.h[:0]
+			return
+		}
 		if !m.inBounds(ik.User) {
 			m.setLast(ik.User)
 			m.advance(c)
@@ -308,14 +329,13 @@ func (m *MergeIter) Next() {
 }
 
 // advance memajukan satu kursor: Next sumber, muat ulang entri, dan
-// kembalikan ke heap bila masih hidup; sumber habis ditutup dengan
-// errornya dilaporkan.
+// kembalikan ke heap bila masih hidup. Sumber yang habis tidak ditutup
+// karena SeekGE/First dapat memposisikannya kembali; Close menutup semua.
 func (m *MergeIter) advance(c *mergeCursor) {
 	if !c.src.Valid() {
 		if e := c.src.Err(); e != nil && m.err == nil {
 			m.err = e
 		}
-		c.src.Close()
 		return
 	}
 	c.src.Next()
@@ -327,7 +347,6 @@ func (m *MergeIter) advance(c *mergeCursor) {
 	if e := c.src.Err(); e != nil && m.err == nil {
 		m.err = e
 	}
-	c.src.Close()
 }
 
 func (m *MergeIter) haveLast(user []byte) bool {
@@ -343,14 +362,40 @@ func (m *MergeIter) setLast(user []byte) {
 	copy(m.last, user)
 }
 
-// First memposisikan ke entri pertama.
-func (m *MergeIter) First() { m.Next() }
+// First memposisikan ke entri pertama (dapat dipanggil ulang).
+func (m *MergeIter) First() { m.SeekGE(nil) }
+
+// SeekGE memposisikan ke entri pertama dengan user key >= key. Batas
+// bawah iterator tetap dihormati; key nil berarti awal. Mengembalikan
+// true bila ada entri terlihat.
+func (m *MergeIter) SeekGE(key []byte) bool {
+	m.haveCur = false
+	m.cur = nil
+	m.err = nil
+	m.last = m.last[:0]
+	m.h = m.h[:0]
+	for _, s := range m.sources {
+		if s.SeekGE(key) {
+			c := &mergeCursor{src: s}
+			c.ikey, c.val = s.Entry()
+			m.h = append(m.h, c)
+			continue
+		}
+		if e := s.Err(); e != nil && m.err == nil {
+			m.err = e
+		}
+	}
+	heap.Init(&m.h)
+	m.Next()
+	return m.Valid()
+}
 
 // Close menutup semua sumber.
 func (m *MergeIter) Close() {
-	for _, c := range m.h {
-		c.src.Close()
+	for _, s := range m.sources {
+		s.Close()
 	}
+	m.sources = nil
 	m.h = nil
 	m.cur = nil
 }

@@ -57,15 +57,21 @@ func (it *TableIter) Close() {
 // Err error terakhir (CRC blok gagal, dsb).
 func (it *TableIter) Err() error { return it.err }
 
-// bukaBlok membuka blok data yang dirujuk entri index aktif dan
-// memposisikan di awal; error korupsi menghentikan iterasi.
-func (it *TableIter) bukaBlok(first bool) bool {
-	if !it.idx.Valid() {
-		return false
-	}
+// clearBlock melepas blok aktif tanpa menyentuh index; dipakai saat
+// seek keluar jangkauan agar Valid() tidak memakai blok lama.
+func (it *TableIter) clearBlock() {
 	if it.blk != nil {
 		it.blk.release()
 		it.blk = nil
+	}
+}
+
+// bukaBlok membuka blok data yang dirujuk entri index aktif dan
+// memposisikan di awal; error korupsi menghentikan iterasi.
+func (it *TableIter) bukaBlok(first bool) bool {
+	it.clearBlock()
+	if !it.idx.Valid() {
+		return false
 	}
 	h := decodeHandle(it.idx.Value())
 	raw, err := it.r.readBlock(h)
@@ -120,6 +126,7 @@ func (it *TableIter) Next() bool {
 // Seek memposisikan di entri pertama dengan key >= target.
 func (it *TableIter) Seek(target []byte) bool {
 	if it.idx == nil || !it.idx.seekTarget(target) {
+		it.clearBlock()
 		return false
 	}
 	if !it.bukaBlok(false) {
