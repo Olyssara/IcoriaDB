@@ -123,17 +123,17 @@ func BenchmarkFlushWriteLimiter(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			var writer vfs.File = f
+			writer := f.WriteAt
 			if limited {
 				limiter := newFlushWriteLimiter(env.RealClock{}, 1<<40, 1<<40)
-				writer = flushLimitedFile{File: f, limiter: limiter}
+				writer = (flushLimitedFile{File: f, limiter: limiter}).WriteAt
 			}
 			p := make([]byte, 4096)
 			b.ReportAllocs()
 			b.SetBytes(int64(len(p)))
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := writer.WriteAt(p, 0); err != nil {
+				if _, err := writer(p, 0); err != nil {
 					b.Fatal(err)
 				}
 			}
