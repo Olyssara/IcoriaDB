@@ -88,7 +88,7 @@ func TestApplyGOMEMLIMIT(t *testing.T) {
 	orig := debug.SetMemoryLimit(-1)
 	defer debug.SetMemoryLimit(orig)
 
-	const target = int64(512 * mebibyte)
+	const target = 512 * mebibyte
 	prev := ApplyGOMEMLIMIT(MemoryBudget{MemoryLimitBytes: target})
 	if prev != orig {
 		t.Fatalf("prev=%d want=%d", prev, orig)
