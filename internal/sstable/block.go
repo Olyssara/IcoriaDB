@@ -90,7 +90,7 @@ func (b *blockBuilder) finish() []byte {
 	return out
 }
 
-// appendBlock menambahkan trailer (compression + crc) dan mengembalikan
+// appendBlock menambahkan trailer (compression none + crc) dan mengembalikan
 // blok lengkap siap tulis.
 func appendBlock(payload []byte) []byte {
 	out := make([]byte, 0, len(payload)+blockTrailerSize)
@@ -101,8 +101,22 @@ func appendBlock(payload []byte) []byte {
 	return out
 }
 
-// decodeBlock memisahkan payload dari trailer; memvalidasi CRC dan
-// jenis kompresi.
+// appendBlockWith mengompresi payload (bila efektif) lalu menambahkan trailer.
+func appendBlockWith(payload []byte, comp byte) ([]byte, error) {
+	body, used, err := compressBlock(payload, comp)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(body)+blockTrailerSize)
+	out = append(out, body...)
+	out = append(out, used)
+	crc := crc32c.Sum(crc32c.Checksum(body), []byte{used})
+	out = leU32(out, crc)
+	return out, nil
+}
+
+// decodeBlock memisahkan payload dari trailer; memvalidasi CRC sebelum
+// dekompresi agar input korup tidak diproses decoder.
 func decodeBlock(raw []byte) (payload []byte, err error) {
 	if len(raw) < blockTrailerSize {
 		return nil, errs.New("IC1001", "blok terpendek 5 byte", nil)
@@ -110,14 +124,14 @@ func decodeBlock(raw []byte) (payload []byte, err error) {
 	body := raw[:len(raw)-blockTrailerSize]
 	comp := raw[len(raw)-blockTrailerSize]
 	crc := binary.LittleEndian.Uint32(raw[len(raw)-4:])
-	if comp != compressionNone {
+	if !validCompression(comp) {
 		return nil, errs.New("IC1001", "kompresi tidak dikenal", nil)
 	}
 	want := crc32c.Sum(crc32c.Checksum(body), raw[len(raw)-blockTrailerSize:len(raw)-4])
 	if crc != want {
 		return nil, errs.New("IC1001", "CRC blok gagal", nil)
 	}
-	return body, nil
+	return decompressBlock(body, comp)
 }
 
 // ============================ ITERATOR ==================================

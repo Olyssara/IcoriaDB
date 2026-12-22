@@ -12,7 +12,11 @@ func FuzzSSTable_decodeBlock(f *testing.F) {
 	var bb blockBuilder
 	_ = bb.add([]byte("aaa"), []byte("v1"))
 	_ = bb.add([]byte("aab"), []byte("v2"))
-	f.Add(appendBlock(bb.finish()))
+	seed := bb.finish()
+	f.Add(appendBlock(seed))
+	if z, err := appendBlockWith(seed, CompressionZSTD); err == nil {
+		f.Add(z)
+	}
 	f.Add([]byte{})
 	f.Add([]byte{0, 0, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, raw []byte) {
