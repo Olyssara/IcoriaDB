@@ -1,10 +1,10 @@
 # RFC 0001: Flush dan Compaction Latar Berbatas
 
-- **Status:** Draf; prototipe flush opsional parsial, RFC belum diterima
+- **Status:** Draf; limiter write SST opt-in diimplementasikan pada PR terkait, RFC menunggu review maintainer
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-21
 - **Area:** engine
-- **Issue/PR terkait:** #12
+- **Issue/PR terkait:** #12, [#16](https://github.com/Olyssara/IcoriaDB/issues/16)
 
 ## 1. Ringkasan
 
@@ -50,8 +50,14 @@ selamat dari error, crash, antrean penuh, snapshot lama, dan shutdown.
    dipilih dari version set yang dipin; sebelum install, worker memvalidasi
    bahwa input masih aktif. Output yatim dibersihkan hanya setelah dipastikan
    tidak dirujuk manifest.
-4. **I/O limiter:** token/kuota byte membatasi throughput baca/tulis worker;
-   limiter tidak boleh melewati checksum, sync, atau urutan persistensi.
+4. **I/O limiter (tahap awal):** token bucket opt-in membatasi byte write fisik
+   SST pada worker flush saja; WAL, manifest, compaction, dan read-back hash tidak
+   dibatasi. Tiap write dipecah paling besar sebesar burst. Token dikenakan
+   sebelum write; write parsial/gagal tetap membayar seluruh chunk yang dicoba.
+   Rate/burst wajib positif dan dikonfigurasi berpasangan; default nonaktif.
+   Worker menunggu tanpa memegang `Engine.mu`; `Close` drain tanpa tenggat,
+   termasuk saat limiter menunggu. Checksum, sync, dan urutan persistensi tetap
+   wajib. Implementasi memakai `Env.Clock` supaya refill dapat diuji virtual.
 5. **Shutdown:** hentikan admission, drain pekerjaan sampai selesai, lalu tutup
    WAL/manifest. Bila drain gagal/timeout, kembalikan error dan pertahankan
    sumber durabel agar reopen dapat recovery; jangan klaim shutdown bersih.
@@ -97,6 +103,8 @@ keputusan manifest diketahui.
   penuh, atau gagal.
 - Crash soak dan benchmark commit latency/throughput dibanding implementasi
   sinkron; tidak ada klaim peningkatan sebelum hasil terukur.
+- Limiter: burst/refill virtual, byte write gagal/parsial, penolakan konfigurasi,
+  drain `Close`, dan benchmark limiter aktif/nonaktif.
 
 ## 7. Rencana implementasi
 
@@ -119,10 +127,12 @@ keputusan manifest diketahui.
 4. Apakah error flush membuat Engine menolak commit segera, atau tetap menerima
    sampai debt mencapai hard limit? Syarat WAL retention harus dibuktikan.
 5. Bagaimana snapshot panjang membatasi pembersihan file dan memori compaction?
-6. Bagaimana limiter berbasis byte diuji deterministik tanpa memakai jam nyata?
+6. Untuk ekspansi limiter ke compaction/baca atau pembatalan drain, perlu RFC
+   lanjutan; implementasi awal hanya membatasi write SST flush.
 
 ## 9. Dokumen yang perlu diperbarui
 
-`TODO.md`, `CHANGELOG.md`, `docs/CONCURRENCY_MODEL.md`, `docs/LIMITS.md`,
-`docs/FORMAL_SPECS.md`, `specs/Compaction.tla`, dan pengujian terkait setelah
-RFC diterima dan implementasi dimulai.
+`TODO.md`, `CHANGELOG.md`, dan pengujian limiter diperbarui bersama implementasi
+awal. `docs/CONCURRENCY_MODEL.md`, `docs/LIMITS.md`, `docs/FORMAL_SPECS.md`, dan
+`specs/Compaction.tla` tetap perlu diperbarui saat RFC diterima atau compaction
+latar mulai dikerjakan.
