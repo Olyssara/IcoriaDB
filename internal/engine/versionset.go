@@ -59,8 +59,10 @@ func (vs *VersionSet) Acquire() *manifest.Version {
 	return vs.current
 }
 
-// Release mengembalikan pinjaman versi. Refcount nol → file yang tidak
-// ada di versi mana pun yang masih hidup dihapus dari disk.
+// Release mengembalikan pinjaman versi. Refcount nol pada versi lama → file
+// yang tidak lagi dirujuk versi mana pun dihapus dari disk. Pelepasan pin
+// pada versi current tidak memicu sweep karena current tetap merujuk semua
+// filenya (menghindari scan direktori di setiap Get).
 func (vs *VersionSet) Release(v *manifest.Version) {
 	vs.mu.Lock()
 	n := vs.live[v] - 1
@@ -69,19 +71,21 @@ func (vs *VersionSet) Release(v *manifest.Version) {
 	} else {
 		vs.live[v] = n
 	}
+	old := n <= 0 && v != vs.current
 	vs.mu.Unlock()
-	if n == 0 {
+	if old {
 		vs.collectObsolete()
 	}
 }
 
 // collectObsolete membuang file yang tidak lagi dirujuk versi mana pun.
+// mu dipegang sepanjang sweep agar file in-flight yang baru dipesan tidak
+// lolos dari snapshot liveFileIDs lalu terhapus setelah dibuat.
 // Kegagalan I/O dibiarkan: file yatim dibersihkan lagi sweep saat buka.
 func (vs *VersionSet) collectObsolete() {
 	vs.mu.Lock()
-	ids := vs.liveFileIDs()
-	vs.mu.Unlock()
-	_ = removeUnreferenced(vs.fs, ids)
+	defer vs.mu.Unlock()
+	_ = removeUnreferenced(vs.fs, vs.liveFileIDs())
 }
 
 // Append memasang edit atomik: validasi + tulis manifest + ganti versi
@@ -154,9 +158,8 @@ func bumpNext(v *manifest.Version, n uint64) *manifest.Version {
 // crash di antara tulis file dan append manifest).
 func (vs *VersionSet) CleanObsolete() error {
 	vs.mu.Lock()
-	ids := vs.liveFileIDs()
-	vs.mu.Unlock()
-	return removeUnreferenced(vs.fs, ids)
+	defer vs.mu.Unlock()
+	return removeUnreferenced(vs.fs, vs.liveFileIDs())
 }
 
 // HasReaders true bila ada versi yang sedang dipinjam pembaca
