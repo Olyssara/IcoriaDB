@@ -82,6 +82,10 @@ type Options struct {
 	FS vfs.FS
 	// BitsPerKey bloom filter (0 = default 10).
 	BitsPerKey int
+	// BlockCacheBytes anggaran payload block cache SST; metadata menambah overhead.
+	// Nilai 0 menonaktifkan cache.
+	// Cache berbagi blok data plaintext terdekompresi antar Get/iterator.
+	BlockCacheBytes int64
 	// CompressionByLevel memilih kompresi data block SST per level.
 	// Gunakan CompressionNone atau CompressionZSTD; default seluruh level none.
 	CompressionByLevel [engine.NumLevels]byte
@@ -153,6 +157,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 		MaxFlushBytes:      opts.MaxFlushBytes,
 		SyncAlways:         opts.SyncAlways,
 		BitsPerKey:         opts.BitsPerKey,
+		BlockCacheBytes:    opts.BlockCacheBytes,
 		CompressionByLevel: opts.CompressionByLevel,
 		Keyring:            keyring,
 		Rnd:                rnd,
