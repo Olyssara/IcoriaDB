@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/sha512"
 	"encoding/binary"
+	"io"
 
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
@@ -29,7 +30,48 @@ type FlushOptions struct {
 	// LastSeq seq commit tertulis memtable ini (dicatat ke edit).
 	LastSeq uint64
 	// Keyring mengenkripsi output SST bila aktif.
-	Keyring *crypto.Keyring
+	Keyring      *crypto.Keyring
+	writeLimiter *flushWriteLimiter
+}
+
+type flushLimitedFS struct {
+	vfs.FS
+	limiter *flushWriteLimiter
+}
+
+func (fs flushLimitedFS) Create(name string) (vfs.File, error) {
+	f, err := fs.FS.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	return flushLimitedFile{File: f, limiter: fs.limiter}, nil
+}
+
+type flushLimitedFile struct {
+	vfs.File
+	limiter *flushWriteLimiter
+}
+
+func (f flushLimitedFile) WriteAt(p []byte, off int64) (int, error) {
+	written := 0
+	for written < len(p) {
+		chunk := len(p) - written
+		if int64(chunk) > f.limiter.maxWriteChunk {
+			chunk = int(f.limiter.maxWriteChunk)
+		}
+		if err := f.limiter.wait(int64(chunk)); err != nil {
+			return written, err
+		}
+		n, err := f.File.WriteAt(p[written:written+chunk], off+int64(written))
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if n != chunk {
+			return written, io.ErrShortWrite
+		}
+	}
+	return written, nil
 }
 
 // FlushSSTable menuang memtable yang sudah beku menjadi satu SSTable L0
@@ -70,7 +112,11 @@ func FlushSSTable(mt *memtable.Memtable, vs *VersionSet, opts FlushOptions) (*ma
 
 // writeSST menulis isi memtable ke file SST dan menghitung metadata.
 func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opts FlushOptions) (*manifest.FileMeta, error) {
-	b, err := sstable.OpenBuilder(vs.fs, name, sstable.Options{
+	fs := vs.fs
+	if opts.writeLimiter != nil {
+		fs = flushLimitedFS{FS: fs, limiter: opts.writeLimiter}
+	}
+	b, err := sstable.OpenBuilder(fs, name, sstable.Options{
 		BlockSize:  4096,
 		FileID:     id,
 		DBUUID:     opts.DBUUID,
@@ -100,7 +146,7 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 		binary.BigEndian.PutUint64(key[len(key)-9:len(key)-1], trailer)
 		key[len(key)-1] = kind
 		if err := b.Add(key, value); err != nil {
-			b.Abort(vs.fs, name)
+			b.Abort(fs, name)
 			return nil, err
 		}
 		if first {
@@ -118,13 +164,13 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 		meta.Largest = append([]byte(nil), it.Key()...)
 	}
 	if first {
-		b.Abort(vs.fs, name)
+		b.Abort(fs, name)
 		return nil, nil // memtable kosong: pemanggil melewati edit
 	}
 
 	size, err := b.Finish()
 	if err != nil {
-		b.Abort(vs.fs, name)
+		b.Abort(fs, name)
 		return nil, err
 	}
 	meta.Size = int64(size)
