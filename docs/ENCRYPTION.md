@@ -47,7 +47,7 @@ Artinya: data tidak dienkripsi langsung oleh "cipher PQC" (tidak ada standar sep
 
 - **Metadata file:** nama, jumlah, ukuran, waktu modifikasi, dan pola akses I/O tetap terlihat oleh yang punya akses disk. Panjang blok setelah kompresi bocor secara kasar.
 - **Header file** (magic, `suite_id`, `file_id`, `kek_ver`, `nonce_prefix`, DEK **terbungkus**) tidak dienkripsi. Tidak berisi data pengguna.
-- **Data in-use di RAM berupa plaintext** (block cache menyimpan blok terdekripsi). Perlu: swap dienkripsi atau dimatikan, `mlock` untuk kunci, core dump dimatikan, dan host yang tepercaya. Lawan dengan akses root + memori **di luar lingkup** (lihat [THREAT_MODEL](THREAT_MODEL.md)); mitigasi tambahan: confidential computing.
+- **Data in-use di RAM berupa plaintext** (block cache opsional menyimpan blok terdekripsi; `BlockCacheBytes=0` menonaktifkannya). Jika diaktifkan, anggaran hanya membatasi payload; metadata menambah overhead. Perlu: swap dienkripsi atau dimatikan, `mlock` untuk kunci, core dump dimatikan, dan host yang tepercaya. Lawan dengan akses root + memori **di luar lingkup** (lihat [THREAT_MODEL](THREAT_MODEL.md)); mitigasi tambahan: confidential computing.
 - **Penyerang yang bisa menjalankan query** melihat data sesuai haknya (enkripsi bukan pengganti RBAC/RLS).
 - **Integritas bukan kerahasiaan:** AEAD mendeteksi perubahan, tetapi tidak mencegah penghapusan/rollback file utuh. Rollback dideteksi lewat hash manifest dan nomor urut WAL/HLC (bukan jaminan mutlak tanpa anchor eksternal).
 
