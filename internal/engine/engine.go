@@ -506,7 +506,8 @@ func (e *Engine) finishFlush() error {
 func (e *Engine) flushOldest() error {
 	oldest := e.imm[0]
 	seg := e.wal.SegmentNum()
-	meta, err := FlushSSTable(oldest.mt, e.vs, FlushOptions{
+	// FlushSSTable sudah mencatat LOG_NUMBER bersama NEW_FILE dalam satu edit.
+	_, err := FlushSSTable(oldest.mt, e.vs, FlushOptions{
 		DBUUID:     e.opts.DBUUID,
 		BitsPerKey: e.opts.BitsPerKey,
 		Keyring:    e.opts.Keyring,
@@ -515,16 +516,6 @@ func (e *Engine) flushOldest() error {
 		LastSeq:    oldest.lastSeq,
 	})
 	if err != nil {
-		return err
-	}
-	if meta == nil {
-		e.imm = e.imm[1:]
-		return nil
-	}
-	// LOG_NUMBER: segmen WAL aktif = segmen tertua yang masih dibutuhkan
-	// (data memtable tersisa hidup di sana); penghapusan segmen lama
-	// menyusul bersama backpressure Fase 2.
-	if err := e.vs.Append(&manifest.Edit{LogNumber: seg}); err != nil {
 		return err
 	}
 	e.imm = e.imm[1:]
