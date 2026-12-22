@@ -24,6 +24,8 @@ type FlushOptions struct {
 	Rnd env.Rand
 	// BitsPerKey bloom filter (0 = default 10, negatif = tanpa filter).
 	BitsPerKey int
+	// Compression jenis kompresi data block SST.
+	Compression byte
 	// WALNumber segmen WAL tertua yang masih diperlukan setelah flush
 	// ini (dicatat ke edit; penghapusan segmen diputuskan pemanggil).
 	WALNumber uint64
@@ -117,13 +119,14 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 		fs = flushLimitedFS{FS: fs, limiter: opts.writeLimiter}
 	}
 	b, err := sstable.OpenBuilder(fs, name, sstable.Options{
-		BlockSize:  4096,
-		FileID:     id,
-		DBUUID:     opts.DBUUID,
-		HLC:        opts.HLC,
-		Rnd:        opts.Rnd,
-		BitsPerKey: opts.BitsPerKey,
-		Keyring:    opts.Keyring,
+		BlockSize:   4096,
+		FileID:      id,
+		DBUUID:      opts.DBUUID,
+		HLC:         opts.HLC,
+		Rnd:         opts.Rnd,
+		BitsPerKey:  opts.BitsPerKey,
+		Compression: opts.Compression,
+		Keyring:     opts.Keyring,
 	})
 	if err != nil {
 		return nil, err

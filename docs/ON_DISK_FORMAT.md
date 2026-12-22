@@ -82,7 +82,10 @@ kind: 1=PUT 2=DELETE 3=SINGLE_DELETE 4=RANGE_DELETE 5=MERGE 6=COMMIT_MARK
 payload(n) | compression(1) | crc32c(4)
 ```
 
-CRC dihitung atas `payload‖compression`.
+CRC dihitung atas `payload‖compression`. Nilai compression: `0=none`, `2=zstd`.
+Zstd hanya digunakan untuk data block; bila hasil tidak lebih kecil, writer
+menyimpan payload tanpa kompresi dan menandai blok `0`. Reader membatasi hasil
+dekompresi hingga 64 MiB. Kompresi diterapkan sebelum enkripsi.
 
 **Blok terenkripsi (format v2, suite 1):**
 
@@ -90,7 +93,7 @@ CRC dihitung atas `payload‖compression`.
 ciphertext(payload) | compression(1) | crc32c(4) | aead_tag(16)
 ```
 
-Compression diikat sebagai AAD, bukan dienkripsi. CRC dihitung atas `ciphertext‖compression`; tag GCM mengautentikasi payload. AAD = `header(64 B)‖file_id(8 B, BE)‖block_offset(8 B, BE)‖compression(1 B)`. Nonce = `nonce_prefix(8 B, BE)‖block_offset(4 B, BE)`. Karena counter nonce memakai offset 32-bit, SST terenkripsi dibatasi di bawah 4 GiB. Footer/file CRC tetap plaintext; file CRC mencakup semua byte sebelum footer. Compression saat ini hanya `0=none`; decoder menolak nilai lain.
+Compression diikat sebagai AAD, bukan dienkripsi. CRC dihitung atas `ciphertext‖compression`; tag GCM mengautentikasi payload. AAD = `header(64 B)‖file_id(8 B, BE)‖block_offset(8 B, BE)‖compression(1 B)`. Nonce = `nonce_prefix(8 B, BE)‖block_offset(4 B, BE)`. Karena counter nonce memakai offset 32-bit, SST terenkripsi dibatasi di bawah 4 GiB. Footer/file CRC tetap plaintext; file CRC mencakup semua byte sebelum footer. Compression yang didukung: `0=none`, `2=zstd`; decoder menolak nilai lain.
 
 Writer saat ini menghasilkan `format_ver=2`; reader tetap menerima SST plaintext v1. v1 tidak dienkripsi. Tidak ada migrasi otomatis: rewrite melalui compaction bila perlu mengenkripsi file lama.
 **Data block** (target 4-16 KB, prefix-compressed):
