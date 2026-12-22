@@ -49,6 +49,10 @@ type Options struct {
 	// TargetFileSize batas ukuran file output compaction (0 = default
 	// 2 MB).
 	TargetFileSize int64
+	// CompactionMemoryBytes batas logis memori kerja satu job compaction
+	// (estimasi akuntansi engine, bukan batas RSS proses). 0 = perilaku
+	// lama tanpa batas agar kompatibel; nilai negatif ditolak.
+	CompactionMemoryBytes int64
 	// Keyring mengenkripsi SST; nil mempertahankan mode plaintext lama.
 	Keyring *crypto.Keyring
 	// Rnd sumber nonce/DEK, replayable di simulasi; produksi harus CSPRNG.
@@ -93,6 +97,9 @@ type Engine struct {
 func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	if opts.BlockCacheBytes < 0 {
 		return nil, errs.New("IC2004", "BlockCacheBytes tidak boleh negatif", nil)
+	}
+	if opts.CompactionMemoryBytes < 0 {
+		return nil, errs.New("IC2004", "CompactionMemoryBytes tidak boleh negatif", nil)
 	}
 	for _, compression := range opts.CompressionByLevel {
 		if compression != sstable.CompressionNone && compression != sstable.CompressionZSTD {
@@ -257,10 +264,22 @@ func (e *Engine) waitFlushLocked() error {
 	}
 	if len(e.imm) > 0 && !e.worker.isRunning() {
 		if err := e.finishFlush(); err != nil {
-			return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
+			return wrapCompactionError(err)
 		}
 	}
 	return nil
+}
+
+// wrapCompactionError mempertahankan kode IC6002 (anggaran memori) agar
+// pemanggil bisa membedakan salah konfigurasi budget dari kegagalan manifest.
+func wrapCompactionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errs.Is(err, "IC6002") {
+		return err
+	}
+	return errs.Wrap(err, "IC1003", "compaction gagal; buka ulang sebelum menulis")
 }
 
 // Commit batch atomik: fsync WAL dulu (durabilitas), baru terapkan ke
@@ -286,8 +305,9 @@ func (e *Engine) Commit(b *wal.Batch) error {
 			return errs.Wrap(e.flushErr, "IC1001", "flush gagal; buka ulang sebelum menulis")
 		}
 		if e.compactErr != nil {
+			err := wrapCompactionError(e.compactErr)
 			e.mu.Unlock()
-			return errs.Wrap(e.compactErr, "IC1003", "compaction gagal; buka ulang sebelum menulis")
+			return err
 		}
 		if e.worker != nil {
 			if batchBytes > e.opts.MaxFlushBytes {
@@ -302,7 +322,7 @@ func (e *Engine) Commit(b *wal.Batch) error {
 				}
 				if err := e.finishFlush(); err != nil {
 					e.mu.Unlock()
-					return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
+					return wrapCompactionError(err)
 				}
 			}
 			needsRotate := e.active.Size() >= e.opts.MemTableSize
@@ -438,7 +458,7 @@ func (e *Engine) rotateAndFlush() error {
 			return err
 		}
 		if err := e.finishFlush(); err != nil {
-			return err
+			return wrapCompactionError(err)
 		}
 	}
 	if err := e.rotate(); err != nil {
@@ -456,6 +476,9 @@ func (e *Engine) rotateAndFlush() error {
 		}
 		if e.worker != nil {
 			if err := e.finishFlush(); err != nil {
+				if errs.Is(err, "IC6002") {
+					return err
+				}
 				e.flushErr = err
 				return err
 			}
@@ -478,7 +501,11 @@ func (e *Engine) dispatchFlush() error {
 			e.flushErr = err
 			return err
 		}
-		return e.maybeCompact()
+		if err := e.maybeCompact(); err != nil {
+			e.compactErr = err
+			return err
+		}
+		return nil
 	}
 	if e.worker.isRunning() {
 		return nil
@@ -557,8 +584,11 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 	for i := len(e.imm) - 1; i >= 0; i-- {
 		mts = append(mts, e.imm[i].mt)
 	}
-	v := e.vs.Current()
+	// Pin versi agar file SST yang sedang dibaca tidak dihapus compaction
+	// setelah mu dilepas. Urutan kunci tetap mu -> vs.mu (sama seperti Snapshot).
+	v := e.vs.Acquire()
 	e.mu.Unlock()
+	defer e.vs.Release(v)
 
 	for _, mt := range mts {
 		if v2, ok := mt.Get(key); ok {
@@ -715,6 +745,9 @@ func (e *Engine) Close() error {
 	}
 	if lerr := e.log.Close(); err == nil {
 		err = lerr
+	}
+	if err == nil && e.compactErr != nil {
+		err = wrapCompactionError(e.compactErr)
 	}
 	return err
 }

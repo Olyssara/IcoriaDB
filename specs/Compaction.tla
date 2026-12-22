@@ -15,10 +15,16 @@
 (*             terbaru per kunci, dalam SATU edit (ganti-versi atomik).   *)
 (*  Crash    — pending dibuang, disk & version tak berubah.              *)
 (*  Recover  — sweep yatim; versi tetap konsisten.                       *)
+(*                                                                        *)
+(*  Model anggaran (RFC 0002): biaya job diabstraksikan sebagai          *)
+(*  JobCost(I); hanya Compact dengan JobCost(I) <= Budget yang boleh     *)
+(*  mengubah state. Kandidat oversize menghasilkan CompactRejected       *)
+(*  (error terukur, state tetap). Angka byte konkret dan akuntansi       *)
+(*  deterministik ada di kode/RFC; spec ini memeriksa invariannya.       *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, TLC
+EXTENDS Naturals, Sequences, TLC, FiniteSets
 
-CONSTANT Keys, Values, Deleted
+CONSTANT Keys, Values, Deleted, Budget
 ASSUME Keys # {}
 ASSUME Deleted \notin Values
 
@@ -29,8 +35,9 @@ VARIABLES
   version,    \* himpunan (level, file_id) dirujuk versi aktif
   nextId,
   pending,    \* file output yang sedang ditulis (belum di-Append)
-  up
-vars == <<data, deleted, disk, version, nextId, pending, up>>
+  up,
+  lastCost    \* biaya logis job terakhir yang mengubah state (0 = belum ada)
+vars == <<data, deleted, disk, version, nextId, pending, up, lastCost>>
 
 FMap == [Keys -> Values]
 FSet == SUBSET ( {0,1,2} \X DOMAIN disk )
@@ -43,6 +50,7 @@ Init ==
   /\ nextId = 0
   /\ pending = {}
   /\ up = TRUE
+  /\ lastCost = 0
 
 \* pasangan (level, id) -> hanya level 0..2 dalam model
 OKf(f) == f[1] \in 0..2 /\ f[2] \in DOMAIN disk
@@ -57,20 +65,24 @@ Commit(b) ==
     /\ up /\ b \in [Keys -> Values]
     /\ data' = [k \in Keys |-> b[k]]
     /\ deleted' = {k \in Keys : b[k] = Deleted}
-    /\ UNCHANGED <<disk, version, nextId, pending, up>>
+    /\ UNCHANGED <<disk, version, nextId, pending, up, lastCost>>
 
 Flush ==
     /\ up /\ data # [k \in Keys |-> Deleted]
     /\ disk' = disk \cup {nextId |-> data}
     /\ version' = version \cup {[0, nextId]}
     /\ nextId' = nextId + 1
-    /\ UNCHANGED <<data, deleted, pending, up>>
+    /\ UNCHANGED <<data, deleted, pending, up, lastCost>>
+
+\* abstraksi biaya job; cukup untuk memeriksa pengikatan anggaran transisi state
+JobCost(I) == Cardinality(I) * 2
 
 \* compaction satu kelompok input I (subset version): output = satu file
 \* berisi versi terbaru per kunci; penggantian versi = satu langkah
 \* atomik (Append). Crash hanya boleh memotong sebelum/sesudah langkah.
 Compact(I) ==
     /\ up /\ I \in SUBSET version /\ I # {}
+    /\ JobCost(I) <= Budget
     /\ LET merged ==
            [k \in Keys |->
              LET s == {f \in I : k \in DOMAIN disk[f[2]]}
@@ -81,18 +93,26 @@ Compact(I) ==
        IN /\ disk' = disk \cup {nextId |-> merged}
           /\ version' = (version \ I) \cup {[outLvl, nextId]}
           /\ nextId' = nextId + 1
+          /\ lastCost' = JobCost(I)
     /\ UNCHANGED <<data, deleted, pending, up>>
+
+\* job jatuh tempo yang melebihi Budget: error terukur, tanpa mutasi state
+CompactRejected(I) ==
+    /\ up /\ I \in SUBSET version /\ I # {}
+    /\ JobCost(I) > Budget
+    /\ UNCHANGED <<data, deleted, disk, version, nextId, pending, up, lastCost>>
 
 Crash == /\ up' = FALSE
          /\ pending' = {}
-         /\ UNCHANGED <<data, deleted, disk, version, nextId>>
+         /\ UNCHANGED <<data, deleted, disk, version, nextId, lastCost>>
 
 Recover == /\ ~up /\ up' = TRUE
            /\ \* pemulihan: versi dari manifest (tidak berubah), sweep
               \* membuang file di disk yang tidak dirujuk — version' sama.
-              UNCHANGED <<data, deleted, disk, version, nextId, pending>>
+              UNCHANGED <<data, deleted, disk, version, nextId, pending, lastCost>>
 
 Next == Commit(~) | Flush | \E I \in SUBSET version : Compact(I)
+        | \E I \in SUBSET version : CompactRejected(I)
         | Crash | Recover
 
 Spec == Init /\ [][Next]_vars /\ <>[](up' # FALSE)
@@ -102,6 +122,7 @@ TypeOK ==
   /\ disk \in [Nat -> FMap]
   /\ version \subseteq {f \in {0,1,2} \X Nat : f[2] \in DOMAIN disk}
   /\ nextId \in Nat
+  /\ lastCost \in Nat
 
 \* 1) yang dirujuk versi selalu ada isinya
 InvKonsisten == \A f \in version : f[2] \in DOMAIN disk
@@ -115,6 +136,9 @@ InvTidakHilang ==
 InvTidakBangkit ==
   \A k \in deleted : Visible(k) = Deleted
 
-Inv == InvKonsisten /\ InvTidakHilang /\ InvTidakBangkit /\ TypeOK
+\* 4) transisi state compaction terakhir selalu dalam anggaran logis
+InvBudget == lastCost <= Budget
+
+Inv == InvKonsisten /\ InvTidakHilang /\ InvTidakBangkit /\ InvBudget /\ TypeOK
 
 ====

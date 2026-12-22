@@ -26,6 +26,9 @@ type VersionSet struct {
 	mu      sync.Mutex
 	current *manifest.Version
 	live    map[*manifest.Version]int // versi yang sedang dipinjam pembaca
+	// pending file_id yang sudah dipesan/ditulis tetapi belum tercatat di
+	// manifest. Sweep obsolete tidak boleh menghapus file in-flight ini.
+	pending map[uint64]struct{}
 }
 
 // NewVersionSet membungkus log manifest yang sudah dibuka.
@@ -35,6 +38,7 @@ func NewVersionSet(fs vfs.FS, log *manifest.Log) *VersionSet {
 		log:     log,
 		current: log.Version(),
 		live:    map[*manifest.Version]int{},
+		pending: map[uint64]struct{}{},
 	}
 }
 
@@ -108,6 +112,27 @@ func (vs *VersionSet) NextFileID() uint64 {
 	return id
 }
 
+// ReserveFileID memesan identifier file SST/blob dan menandainya in-flight
+// agar sweep obsolete tidak menghapus output yang belum masuk manifest.
+// Pemanggil wajib UnreserveFileID setelah file dihapus/dibuktikan gagal,
+// atau setelah Append berhasil memasangnya di versi current.
+func (vs *VersionSet) ReserveFileID() uint64 {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	id := vs.current.NextFileNum
+	vs.current = bumpNext(vs.current, 1)
+	vs.pending[id] = struct{}{}
+	return id
+}
+
+// UnreserveFileID melepas perlindungan sweep untuk file in-flight yang
+// sudah selesai (terpasang di manifest, dihapus, atau gagal dibuat).
+func (vs *VersionSet) UnreserveFileID(id uint64) {
+	vs.mu.Lock()
+	delete(vs.pending, id)
+	vs.mu.Unlock()
+}
+
 // LastFileNum nomor file terakhir yang diperuntukkan — disertakan dalam
 // edit agar manifest mencatat penomoran.
 func (vs *VersionSet) LastFileNum() uint64 {
@@ -162,6 +187,9 @@ func (vs *VersionSet) liveFileIDs() map[uint64]struct{} {
 	add(vs.current)
 	for v := range vs.live {
 		add(v)
+	}
+	for id := range vs.pending {
+		ids[id] = struct{}{}
 	}
 	return ids
 }
