@@ -208,6 +208,9 @@ func TestSSTable_seek_pindahBlok(t *testing.T) {
 	if it.Seek(target2) {
 		t.Fatal("seek melewati akhir harus gagal")
 	}
+	if it.Valid() {
+		t.Fatal("iterator masih valid setelah seek melewati akhir")
+	}
 	// seek ke belakang setelah habis tetap bekerja (state idx masih utuh)
 	target3 := anyVersion("user000010")
 	if !it.Seek(target3) || iUser(it.Key()) != "user000010" {

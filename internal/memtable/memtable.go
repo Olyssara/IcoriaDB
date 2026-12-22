@@ -287,8 +287,44 @@ func (m *Memtable) Iter() *Iterator {
 	return &Iterator{m: m, cur: m.headNext[0]}
 }
 
+// IterFrom iterator yang diposisikan pada user key pertama >= key.
+func (m *Memtable) IterFrom(key []byte) *Iterator {
+	it := &Iterator{m: m}
+	it.SeekGE(key)
+	return it
+}
+
 // Valid true bila masih ada entri.
 func (it *Iterator) Valid() bool { return it != nil && it.cur != nilIdx && !it.last }
+
+// SeekGE memposisikan ke entri pertama dengan user key >= key (versi
+// terbaru kunci itu lebih dulu karena trailer menaik). Key nil = awal.
+func (it *Iterator) SeekGE(key []byte) bool {
+	if it == nil || it.m == nil {
+		return false
+	}
+	it.m.mu.RLock()
+	defer it.m.mu.RUnlock()
+	// Cari batas bawah user key di semua level; berhenti pada node
+	// pertama dengan user >= key agar semua versi kunci itu tercakup.
+	prev := int32(0)
+	for l := int(it.m.height) - 1; l >= 0; l-- {
+		for {
+			nx := it.m.nextOf(prev, l)
+			if nx == nilIdx || it.m.cmpUser(nx, key) >= 0 {
+				break
+			}
+			prev = nx
+		}
+	}
+	it.cur = it.m.nextOf(prev, 0)
+	if it.cur == nilIdx {
+		it.last = true
+		return false
+	}
+	it.last = false
+	return true
+}
 
 // Next maju satu.
 func (it *Iterator) Next() {
