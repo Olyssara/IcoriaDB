@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
       - name: build reproducible
         run: make release-build   # CGO_ENABLED=0, -trimpath, -buildvcs
