@@ -1,0 +1,63 @@
+name: PR CI failure comment
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Comment on failed pull request
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const prs = run.pull_requests ?? [];
+            if (prs.length !== 1 || !Number.isInteger(prs[0].number)) {
+              core.info('No unique pull request attached; skipping comment.');
+              return;
+            }
+
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+              per_page: 100,
+            });
+            const failed = jobs.filter(job => job.conclusion === 'failure');
+            const failedList = failed.length
+              ? failed.map(job => `- **${job.name}**`).join('\n')
+              : '- Job gagal tidak teridentifikasi; buka run untuk detail.';
+            const marker = `<!-- pr-ci-failure:${run.id} -->`;
+            const body = `${marker}\nCI gagal untuk commit \`${run.head_sha.slice(0, 7)}\`.\n\n${failedList}\n\n[Detail run](${run.html_url}). Perbaiki lalu push commit baru; CI akan berjalan kembali.`;
+            const issue_number = prs[0].number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(comment => comment.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number,
+                body,
+              });
+            }
