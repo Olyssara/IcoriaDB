@@ -150,6 +150,21 @@ func recoverVersion(fs vfs.FS, opts Options) (*Version, error) {
 	return version, nil
 }
 
+// ErrAppendAmbiguous menandai Append gagal setelah record edit mungkin
+// sudah tertulis penuh/di-sync (mis. fsync manifest gagal atau rotasi
+// checkpoint gagal). Pemanggil tidak boleh menghapus file output yang
+// mungkin sudah dirujuk edit itu; buka ulang memulihkan versi final dan
+// sweep yatim menangani edit yang ternyata tidak tersimpan.
+var ErrAppendAmbiguous = errors.New("manifest: edit mungkin sudah tertulis")
+
+type ambiguousAppendError struct{ err error }
+
+func (e ambiguousAppendError) Error() string { return e.err.Error() }
+func (e ambiguousAppendError) Unwrap() error { return e.err }
+func (e ambiguousAppendError) Is(target error) bool {
+	return target == ErrAppendAmbiguous || errors.Is(e.err, target)
+}
+
 // Append memvalidasi edit lalu menuliskannya; versi internal maju hanya
 // bila penulisan berhasil. Edit kosong = no-op.
 func (l *Log) Append(e *Edit) error {
@@ -170,11 +185,14 @@ func (l *Log) Append(e *Edit) error {
 	}
 	if l.opts.SyncAlways {
 		if err := l.f.Sync(); err != nil {
-			return errs.Wrap(err, "IC1003", "fsync manifest")
+			return ambiguousAppendError{err: errs.Wrap(err, "IC1003", "fsync manifest")}
 		}
 	}
 	if l.rw.Offset() >= l.opts.CheckpointSize {
-		return l.rotateTo(nv)
+		if err := l.rotateTo(nv); err != nil {
+			return ambiguousAppendError{err: err}
+		}
+		return nil
 	}
 	l.cur = nv
 	return nil

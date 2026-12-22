@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/sha512"
 	"encoding/binary"
+	"errors"
 	"io"
 
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
@@ -107,6 +108,14 @@ func FlushSSTable(mt *memtable.Memtable, vs *VersionSet, opts FlushOptions) (*ma
 		LastSeq:     opts.LastSeq,
 	})
 	if err != nil {
+		// Edit gagal sebelum mungkin tertulis = versi lama tetap current;
+		// buang SST agar tidak yatim. Bila kegagalan ambigu (fsync/rotasi
+		// manifest setelah record ditulis), SST wajib dipertahankan karena
+		// reopen bisa saja melihat edit yang merujuknya; bila edit tidak
+		// tersimpan, sweep saat Open yang membersihkannya.
+		if !errors.Is(err, manifest.ErrAppendAmbiguous) {
+			_ = vs.fs.Remove(name)
+		}
 		return nil, err
 	}
 	return meta, nil
