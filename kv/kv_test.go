@@ -46,6 +46,23 @@ func TestDB_blockCacheConfiguredAndNegativeRejected(t *testing.T) {
 	}
 }
 
+func TestDB_compactionMemoryBytesWiredAndNegativeRejected(t *testing.T) {
+	fs := vfs.NewMem()
+	db, err := Open("data", &Options{FS: fs, CompactionMemoryBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open("bad", &Options{FS: vfs.NewMem(), CompactionMemoryBytes: -1}); !errs.Is(err, "IC2004") {
+		t.Fatalf("CompactionMemoryBytes negatif harus IC2004, dapat %v", err)
+	}
+}
+
 func TestDB_putGetDelete_roundtrip(t *testing.T) {
 	db, _ := openDB(t)
 	defer func() { _ = db.Close() }()
