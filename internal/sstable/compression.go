@@ -36,9 +36,12 @@ var (
 	}
 )
 
-func validCompression(comp byte) bool {
+// ValidCompression reports whether comp is supported by this format version.
+func ValidCompression(comp byte) bool {
 	return comp == CompressionNone || comp == CompressionZSTD
 }
+
+func validCompression(comp byte) bool { return ValidCompression(comp) }
 
 // compressBlock mengompresi payload bila diminta. Bila hasil tidak lebih
 // kecil dari payload mentah, blok dikembalikan apa adanya dengan CompressionNone.

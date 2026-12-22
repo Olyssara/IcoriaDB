@@ -37,6 +37,9 @@ type Options struct {
 	DBUUID [16]byte
 	// BitsPerKey bloom filter SST (0 = default 10; negatif = tanpa).
 	BitsPerKey int
+	// CompressionByLevel memilih kompresi data block per level (0 = none).
+	// Indeks array = level SST; konfigurasi default mempertahankan format lama.
+	CompressionByLevel [NumLevels]byte
 	// L0Trigger jumlah file L0 sebelum compaction tiered (0 = default 4).
 	L0Trigger int
 	// TargetFileSize batas ukuran file output compaction (0 = default
@@ -83,6 +86,11 @@ type Engine struct {
 // Open membuka database: manifest → sweep yatim → recovery WAL →
 // memtable aktif berisi replay.
 func Open(fs vfs.FS, opts Options) (*Engine, error) {
+	for _, compression := range opts.CompressionByLevel {
+		if compression != sstable.CompressionNone && compression != sstable.CompressionZSTD {
+			return nil, errs.New("IC2004", "kompresi SST tidak valid pada level", nil)
+		}
+	}
 	if opts.FlushRateBytesPerSecond < 0 || opts.FlushBurstBytes < 0 {
 		return nil, errs.New("IC2004", "rate dan burst flush tidak boleh negatif", nil)
 	}
@@ -472,7 +480,8 @@ func (e *Engine) dispatchFlush() error {
 	return e.worker.start(func() error {
 		_, err := FlushSSTable(entry.mt, e.vs, FlushOptions{
 			DBUUID: e.opts.DBUUID, BitsPerKey: e.opts.BitsPerKey,
-			Keyring: e.opts.Keyring, Rnd: e.opts.Rnd,
+			Compression: e.opts.CompressionByLevel[0],
+			Keyring:     e.opts.Keyring, Rnd: e.opts.Rnd,
 			WALNumber: seg, LastSeq: entry.lastSeq,
 			writeLimiter: e.flushLimit,
 		})
@@ -508,12 +517,13 @@ func (e *Engine) flushOldest() error {
 	seg := e.wal.SegmentNum()
 	// FlushSSTable sudah mencatat LOG_NUMBER bersama NEW_FILE dalam satu edit.
 	_, err := FlushSSTable(oldest.mt, e.vs, FlushOptions{
-		DBUUID:     e.opts.DBUUID,
-		BitsPerKey: e.opts.BitsPerKey,
-		Keyring:    e.opts.Keyring,
-		Rnd:        e.opts.Rnd,
-		WALNumber:  seg,
-		LastSeq:    oldest.lastSeq,
+		DBUUID:      e.opts.DBUUID,
+		BitsPerKey:  e.opts.BitsPerKey,
+		Compression: e.opts.CompressionByLevel[0],
+		Keyring:     e.opts.Keyring,
+		Rnd:         e.opts.Rnd,
+		WALNumber:   seg,
+		LastSeq:     oldest.lastSeq,
 	})
 	if err != nil {
 		return err

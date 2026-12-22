@@ -59,6 +59,12 @@ const (
 	SyncNone = false
 )
 
+// Jenis kompresi data block SST untuk Options.CompressionByLevel.
+const (
+	CompressionNone = byte(0)
+	CompressionZSTD = byte(2)
+)
+
 // Options pembukaan database.
 type Options struct {
 	// MemTableSize batas memtable sebelum flush (default 16 MB).
@@ -76,6 +82,9 @@ type Options struct {
 	FS vfs.FS
 	// BitsPerKey bloom filter (0 = default 10).
 	BitsPerKey int
+	// CompressionByLevel memilih kompresi data block SST per level.
+	// Gunakan CompressionNone atau CompressionZSTD; default seluruh level none.
+	CompressionByLevel [engine.NumLevels]byte
 	// MasterKey 32 byte mengaktifkan enkripsi SST; simpan di luar data dir.
 	// Kosong mempertahankan mode plaintext lama (belum aman untuk produksi).
 	MasterKey []byte
@@ -140,13 +149,14 @@ func Open(dir string, opts *Options) (*DB, error) {
 		}
 	}
 	e, err := engine.Open(fs, engine.Options{
-		MemTableSize:  opts.MemTableSize,
-		MaxFlushBytes: opts.MaxFlushBytes,
-		SyncAlways:    opts.SyncAlways,
-		BitsPerKey:    opts.BitsPerKey,
-		Keyring:       keyring,
-		Rnd:           rnd,
-		Env:           workerEnv,
+		MemTableSize:       opts.MemTableSize,
+		MaxFlushBytes:      opts.MaxFlushBytes,
+		SyncAlways:         opts.SyncAlways,
+		BitsPerKey:         opts.BitsPerKey,
+		CompressionByLevel: opts.CompressionByLevel,
+		Keyring:            keyring,
+		Rnd:                rnd,
+		Env:                workerEnv,
 	})
 	if err != nil {
 		if keyring != nil {
