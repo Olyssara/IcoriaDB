@@ -173,8 +173,12 @@ func TestSSTable_blockCacheConcurrentReaders(t *testing.T) {
 			defer func() { _ = r.Close() }()
 			for j := 0; j < 20; j++ {
 				got, tombstone, found, err := r.GetVisible([]byte("key-0032"), ^uint64(0))
-				if err != nil || tombstone || !found || !bytes.Equal(got, val(32)) {
-					errs <- fmt.Errorf("found=%v tombstone=%v err=%v", found, tombstone, err)
+				if err != nil {
+					errs <- fmt.Errorf("GetVisible: %w", err)
+					return
+				}
+				if tombstone || !found || !bytes.Equal(got, val(32)) {
+					errs <- fmt.Errorf("found=%v tombstone=%v", found, tombstone)
 					return
 				}
 			}
