@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
@@ -148,6 +149,22 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	var b *sstable.Builder
 	var meta *manifest.FileMeta
 	var written int64
+	keepOutputs := false
+	// Output yang sudah dibuat atau sedang dibangun harus hilang bila job
+	// gagal non-ambigu sebelum edit manifest terpasang. Abort builder aktif
+	// menutup file + menghapusnya; output yang sudah selesai dihapus
+	// eksplisit agar kegagalan finish/Add/iterator tidak meninggalkan yatim.
+	defer func() {
+		if keepOutputs {
+			return
+		}
+		if b != nil && meta != nil {
+			b.Abort(e.fs, sstName(meta.FileID))
+		}
+		for i := range metas {
+			_ = e.fs.Remove(sstName(metas[i].FileID))
+		}
+	}()
 	id := e.vs.NextFileID()
 	finish := func() error {
 		if b == nil {
@@ -155,14 +172,12 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		}
 		size, err := b.Finish()
 		if err != nil {
-			b.Abort(e.fs, sstName(meta.FileID))
 			return err
 		}
 		meta.Size = int64(size)
 		meta.Level = job.outLvl
 		meta.SHA384, err = hashFile(e.fs, sstName(meta.FileID))
 		if err != nil {
-			_ = e.fs.Remove(sstName(meta.FileID))
 			return err
 		}
 		metas = append(metas, *meta)
@@ -206,7 +221,6 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 			val = nil
 		}
 		if err := b.Add(key, val); err != nil {
-			b.Abort(e.fs, sstName(meta.FileID))
 			return err
 		}
 		written += int64(len(key) + len(val))
@@ -220,9 +234,6 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		meta.Largest = append(meta.Largest[:0], ik.User...)
 	}
 	if err := it.Err(); err != nil {
-		if b != nil {
-			b.Abort(e.fs, sstName(meta.FileID))
-		}
 		return err
 	}
 	if err := finish(); err != nil {
@@ -238,13 +249,18 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		edit.CompactPtrs = []manifest.CompactPointer{{Level: job.outLvl - 1, Key: append([]byte(nil), job.largest...)}}
 	}
 	if err := e.vs.Append(edit); err != nil {
-		// edit gagal = versi lama tetap current; buang output agar
-		// tidak menjadi yatim
-		for i := range metas {
-			_ = e.fs.Remove(sstName(metas[i].FileID))
+		// Edit gagal = versi lama tetap current. Bila kegagalan ambigu
+		// (fsync/rotasi manifest setelah record ditulis), output wajib
+		// dipertahankan karena reopen bisa saja memuat edit yang
+		// merujuknya; bila tidak, sweep saat Open yang membersihkannya.
+		if errors.Is(err, manifest.ErrAppendAmbiguous) {
+			keepOutputs = true
 		}
 		return err
 	}
+	// Edit sudah durable: output kini dirujuk versi dan tidak boleh dihapus
+	// meskipun pembersihan file obsolet berikutnya gagal.
+	keepOutputs = true
 	// tanpa snapshot hidup → input sudah tidak dirujuk siapa pun
 	return e.vs.CleanObsolete()
 }

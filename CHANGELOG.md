@@ -33,5 +33,9 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 ### Fixed
 
 - Engine menolak commit lanjutan setelah WAL `fsync` gagal; pemulihan perlu dibuka ulang agar sequence WAL dan memtable tetap konsisten.
+- Compaction membersihkan seluruh output SST yang sudah selesai maupun yang sedang dibangun pada jalur gagal yang pasti sebelum edit manifest terpasang (builder/finish/hash/iterator/append), sehingga tidak meninggalkan file yatim dan versi lama tetap dipakai; bila kegagalan append ambigu (fsync/rotasi manifest setelah record ditulis), output dipertahankan agar reopen tidak menemukan referensi menggantung, dan append sukses tidak menyentuh output yang sudah dirujuk versi.
+- Flush menghapus SST yang sudah ditulis bila append edit manifest gagal sebelum mungkin tertulis, tetapi mempertahankan SST saat kegagalan fsync/rotasi manifest ambigu sehingga reopen dapat memulihkan edit yang merujuknya.
+- Manifest menandai kegagalan append pasca-tulis yang ambigu (`ErrAppendAmbiguous`) agar pemanggil tidak menghapus file yang mungkin sudah dirujuk edit.
+- `MaxFlushBytes` negatif ditolak dengan `IC2004` pada mode flush sinkron maupun worker latar; sebelumnya nilai negatif diabaikan diam-diam tanpa `Env`.
 
 [Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/main...HEAD
