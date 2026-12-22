@@ -7,6 +7,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Draf RFC anggaran memori kerja compaction; selector/job belum berubah sampai batas, accounting, dan kebijakan oversize disetujui.
 - Uji fault flush latar: kegagalan create/write/sync SST dan append/sync manifest; commit terdahulu harus pulih dari WAL setelah reopen.
 - Opsi `BackgroundFlush` eksperimental: satu worker flush, maksimum satu memtable immutable, commit menunggu kapasitas, `Close` drain; default tetap sinkron.
 - Batas debt flush logis `MaxFlushBytes` (default `2*MemTableSize`) untuk active + immutable; commit menunggu kapasitas sebelum append WAL.

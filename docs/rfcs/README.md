@@ -6,3 +6,4 @@ disetujui dan bukan izin untuk mengubah perilaku produksi.
 | RFC | Judul | Status |
 |---|---|---|
 | [0001](0001-background-flush-compaction.md) | Flush dan compaction latar berbatas | Draf |
+| [0002](0002-compaction-memory-budget.md) | Anggaran memori compaction | Draf; bukan izin implementasi |
