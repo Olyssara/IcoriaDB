@@ -7,9 +7,9 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Anggaran memori kerja compaction opt-in melalui `CompactionMemoryBytes` (engine dan `kv.Options`): accounting byte logis deterministik per job (input reader/cursor, cadangan builder/manifest, metadata output), selector L0 prefix terlama yang muat, selector leveled round-robin yang melewati kandidat oversize, dan error `IC6002` terukur tanpa mutasi manifest bila tidak ada job yang muat; nilai `0` mempertahankan perilaku lama dan nilai negatif ditolak `IC2004`.
 - Block cache W-TinyLFU ter-shard terintegrasi ke `sstable.Reader`, Get, iterator, dan input compaction; opt-in melalui `BlockCacheBytes` yang membatasi payload (overhead metadata di luar anggaran), default nonaktif.
 - Limiter token-bucket opsional untuk byte write SST flush latar; konfigurasi `FlushRateBytesPerSecond` + `FlushBurstBytes`, default nonaktif.
-- Draf RFC anggaran memori kerja compaction; selector/job belum berubah sampai batas, accounting, dan kebijakan oversize disetujui.
 - Uji fault flush latar: kegagalan create/write/sync SST dan append/sync manifest; commit terdahulu harus pulih dari WAL setelah reopen.
 - Dukungan kompresi blok `zstd` opt-in di `internal/sstable` memakai `klauspost/compress` (kompres-sebelum-enkripsi, fallback none bila tidak mengecil, batas dekompresi 64 MB).
 - Wiring opsi `CompressionByLevel` pada API embedded: flush memakai level 0, compaction memakai kompresi level tujuan.
@@ -32,6 +32,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Fixed
 
+- `Engine.Get` meminjam versi selama membaca SST sehingga compaction yang berjalan sesudah `mu` dilepas tidak dapat menghapus file yang masih dibaca; output SST in-flight yang sudah dipesan (`ReserveFileID`) dilindungi dari sweep obsolete yang diserialisasi dengan reservasi, dan pelepasan pin versi current tidak memicu scan direktori, sehingga pembaca/pelepas snapshot yang berjalan bersamaan tidak menghapus file flush/compaction sebelum edit manifest terpasang; regresi race/konkurensi ditambahkan bersama uji budget compaction.
 - Engine menolak commit lanjutan setelah WAL `fsync` gagal; pemulihan perlu dibuka ulang agar sequence WAL dan memtable tetap konsisten.
 - Compaction membersihkan seluruh output SST yang sudah selesai maupun yang sedang dibangun pada jalur gagal yang pasti sebelum edit manifest terpasang (builder/finish/hash/iterator/append), sehingga tidak meninggalkan file yatim dan versi lama tetap dipakai; bila kegagalan append ambigu (fsync/rotasi manifest setelah record ditulis), output dipertahankan agar reopen tidak menemukan referensi menggantung, dan append sukses tidak menyentuh output yang sudah dirujuk versi.
 - Flush menghapus SST yang sudah ditulis bila append edit manifest gagal sebelum mungkin tertulis, tetapi mempertahankan SST saat kegagalan fsync/rotasi manifest ambigu sehingga reopen dapat memulihkan edit yang merujuknya.

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"math"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
@@ -22,6 +24,187 @@ const (
 
 // maxBytesLevel anggaran ukuran level n (indeks 1..maxLevel-1).
 var maxBytesLevel = [...]int64{0, 10 << 20, 100 << 20, 1 << 30}
+
+// Konstanta akuntansi anggaran memori kerja compaction. Nilai ini adalah
+// estimasi konservatif byte logis yang dikelola engine per job (bukan RSS
+// proses): overhead reader/cursor per input, cadangan buffer builder/filter/
+// kompresi/manifest, serta metadata output dan edit manifest. Ukuran file
+// input dipakai sebagai batas atas kasar buffer blok/filter/index yang dapat
+// dimuat reader; overhead allocator/GC tidak diklaim sebagai batas keras RSS.
+const (
+	compactionSourceOverheadBytes = 4 << 10
+	compactionBuilderReserveBytes = 32 << 10
+	compactionManifestBaseBytes   = 2 << 10
+	compactionOutputMetaBaseBytes = 512
+)
+
+func addBytesSat(a, b int64) int64 {
+	if a < 0 || b < 0 || b > math.MaxInt64-a {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func mulBytesSat(a, b int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt64/b {
+		return math.MaxInt64
+	}
+	return a * b
+}
+
+func compactionInputBytes(f manifest.FileMeta) int64 {
+	if f.Size < 0 {
+		return math.MaxInt64
+	}
+	return addBytesSat(f.Size, compactionSourceOverheadBytes)
+}
+
+func compactionOutputMetaBytesForLen(smallestLen, largestLen int) int64 {
+	// FileMeta + slice backing + overhead edit manifest per output.
+	keys := addBytesSat(int64(smallestLen), int64(largestLen))
+	return addBytesSat(compactionOutputMetaBaseBytes, mulBytesSat(2, addBytesSat(keys, 32)))
+}
+
+func compactionOutputMetaBytes(smallest, largest []byte) int64 {
+	return compactionOutputMetaBytesForLen(len(smallest), len(largest))
+}
+
+func compactionOutputMetaReserve(maxKey int) int64 {
+	// Batas atas compactionOutputMetaBytes untuk key output yang tidak
+	// melebihi key terbesar input (output hanya memuat key dari input).
+	return compactionOutputMetaBytesForLen(maxKey, maxKey)
+}
+
+func maxMetaKeyLen(inputs []manifest.FileMeta) int {
+	maxLen := 0
+	for _, f := range inputs {
+		if len(f.Smallest) > maxLen {
+			maxLen = len(f.Smallest)
+		}
+		if len(f.Largest) > maxLen {
+			maxLen = len(f.Largest)
+		}
+	}
+	return maxLen
+}
+
+// estimateCompactionJobBytes menghitung anggaran logis deterministik untuk
+// satu job. Dipakai selector dan dijaga ulang saat eksekusi; angka ini
+// sengaja tidak mengklaim batas RSS/overhead allocator Go.
+func estimateCompactionJobBytes(inputs []manifest.FileMeta, targetSize int64) int64 {
+	if targetSize <= 0 {
+		targetSize = defaultTargetFileSize
+	}
+	total := addBytesSat(compactionBuilderReserveBytes, compactionManifestBaseBytes)
+	var inputTotal int64
+	for _, f := range inputs {
+		ib := compactionInputBytes(f)
+		total = addBytesSat(total, ib)
+		inputTotal = addBytesSat(inputTotal, ib)
+	}
+	// Jumlah output dibatasi target size relatif terhadap byte input;
+	// eksekusi tetap memeriksa metadata output aktual sebelum append.
+	outputs := addBytesSat(inputTotal/targetSize, 2)
+	metaReserve := compactionOutputMetaReserve(maxMetaKeyLen(inputs))
+	total = addBytesSat(total, mulBytesSat(outputs, metaReserve))
+	return total
+}
+
+func compactionBudgetError(want, budget int64) error {
+	return errs.New("IC6002", fmt.Sprintf("anggaran memori compaction terlampaui: butuh %d byte > batas %d byte", want, budget), nil)
+}
+
+// pickCompactionBudgeted memilih job yang estimasi kerjanya masuk anggaran.
+// Bila pekerjaan compaction sedang jatuh tempo tetapi tidak ada job yang
+// muat (mis. satu file input sendiri melebihi anggaran), hasilnya error
+// eksplisit IC6002 — bukan stall diam-diam.
+func pickCompactionBudgeted(v *manifest.Version, l0Trigger int, targetSize, budget int64) (*compactionJob, error) {
+	if budget <= 0 {
+		return pickCompaction(v, l0Trigger, targetSize), nil
+	}
+	if len(v.Files[0]) >= l0Trigger && len(v.Files[0]) > 0 {
+		// L0 diurutkan dari tertua ke terbaru. Hanya prefix tertua yang aman
+		// dipindahkan ke L1: file L0 yang tersisa selalu lebih baru sehingga
+		// tetap menutupi output L1 pada jalur baca dan iterasi.
+		var best *compactionJob
+		var firstWant int64
+		for k := 1; k <= len(v.Files[0]); k++ {
+			prefix := v.Files[0][:k]
+			lo, hi := prefix[0].Smallest, prefix[0].Largest
+			for i := 1; i < len(prefix); i++ {
+				if bytes.Compare(prefix[i].Smallest, lo) < 0 {
+					lo = prefix[i].Smallest
+				}
+				if bytes.Compare(prefix[i].Largest, hi) > 0 {
+					hi = prefix[i].Largest
+				}
+			}
+			inputs := append([]manifest.FileMeta{}, prefix...)
+			for _, f := range v.Files[1] {
+				if overlaps(f, lo, hi) {
+					inputs = append(inputs, f)
+				}
+			}
+			est := estimateCompactionJobBytes(inputs, targetSize)
+			if firstWant == 0 {
+				firstWant = est
+			}
+			// Prefix lebih panjang hanya menambah input/rentang overlap dan
+			// metadata, sehingga estimasi monoton naik; break aman.
+			if est > budget {
+				break
+			}
+			best = &compactionJob{inputs: inputs, outLvl: 1, largest: hi}
+		}
+		if best != nil {
+			return best, nil
+		}
+		return nil, compactionBudgetError(firstWant, budget)
+	}
+	for lvl := 1; lvl < maxLevel; lvl++ {
+		files := v.Files[lvl]
+		if len(files) == 0 {
+			continue
+		}
+		var total int64
+		for i := range files {
+			total = addBytesSat(total, files[i].Size)
+		}
+		if total < maxBytesLevel[lvl] {
+			continue
+		}
+		ptr := v.CompactPointers[lvl]
+		start := 0
+		for i := range files {
+			if bytes.Compare(files[i].Smallest, ptr) > 0 {
+				start = i
+				break
+			}
+		}
+		var firstWant int64
+		for off := 0; off < len(files); off++ {
+			f := files[(start+off)%len(files)]
+			inputs := []manifest.FileMeta{f}
+			for _, g := range v.Files[lvl+1] {
+				if overlaps(g, f.Smallest, f.Largest) {
+					inputs = append(inputs, g)
+				}
+			}
+			est := estimateCompactionJobBytes(inputs, targetSize)
+			if firstWant == 0 || est < firstWant {
+				firstWant = est
+			}
+			if est <= budget {
+				return &compactionJob{inputs: inputs, outLvl: lvl + 1, largest: f.Largest}, nil
+			}
+		}
+		return nil, compactionBudgetError(firstWant, budget)
+	}
+	return nil, nil
+}
 
 // compactionJob satu unit kerja compaction: sekumpulan file input yang
 // diganti file output di outLevel dalam satu edit manifest atomik.
@@ -102,7 +285,10 @@ func (e *Engine) maybeCompact() error {
 	if e.vs.HasReaders() {
 		return nil
 	}
-	job := pickCompaction(e.vs.Current(), e.l0Trigger(), e.opts.TargetFileSize)
+	job, err := pickCompactionBudgeted(e.vs.Current(), e.l0Trigger(), e.opts.TargetFileSize, e.opts.CompactionMemoryBytes)
+	if err != nil {
+		return err
+	}
 	if job == nil {
 		return nil
 	}
@@ -128,6 +314,21 @@ func (e *Engine) targetSize() int64 {
 // manifest atomik (hapus input + pasang output + compact pointer).
 // Tombstone dibuang hanya bila output di level terbawah.
 func (e *Engine) runCompaction(job *compactionJob) error {
+	budget := e.opts.CompactionMemoryBytes
+	var used int64
+	if budget > 0 {
+		target := e.targetSize()
+		if est := estimateCompactionJobBytes(job.inputs, target); est > budget {
+			return compactionBudgetError(est, budget)
+		}
+		used = int64(compactionBuilderReserveBytes + compactionManifestBaseBytes)
+		for _, f := range job.inputs {
+			used = addBytesSat(used, compactionInputBytes(f))
+		}
+		if used > budget {
+			return compactionBudgetError(used, budget)
+		}
+	}
 	srcs := make([]mergeSource, 0, len(job.inputs))
 	for _, f := range job.inputs {
 		s, err := openSSTSource(e.fs, f, e.opts.Keyring, e.blockCache)
@@ -149,6 +350,14 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	var b *sstable.Builder
 	var meta *manifest.FileMeta
 	var written int64
+	// Semua output yang sempat dipesan dilindungi sweep obsolete sampai
+	// edit manifest terpasang atau output dibersihkan.
+	var reserved []uint64
+	reserveID := func() uint64 {
+		id := e.vs.ReserveFileID()
+		reserved = append(reserved, id)
+		return id
+	}
 	keepOutputs := false
 	// Output yang sudah dibuat atau sedang dibangun harus hilang bila job
 	// gagal non-ambigu sebelum edit manifest terpasang. Abort builder aktif
@@ -164,8 +373,11 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		for i := range metas {
 			_ = e.fs.Remove(sstName(metas[i].FileID))
 		}
+		for _, rid := range reserved {
+			e.vs.UnreserveFileID(rid)
+		}
 	}()
-	id := e.vs.NextFileID()
+	id := reserveID()
 	finish := func() error {
 		if b == nil {
 			return nil
@@ -179,6 +391,13 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		meta.SHA384, err = hashFile(e.fs, sstName(meta.FileID))
 		if err != nil {
 			return err
+		}
+		if budget > 0 {
+			cost := compactionOutputMetaBytes(meta.Smallest, meta.Largest)
+			if addBytesSat(used, cost) > budget {
+				return compactionBudgetError(addBytesSat(used, cost), budget)
+			}
+			used = addBytesSat(used, cost)
 		}
 		metas = append(metas, *meta)
 		b, meta, written = nil, nil, 0
@@ -211,7 +430,7 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 				FileID:   id,
 				Smallest: append([]byte(nil), ik.User...),
 			}
-			id = e.vs.NextFileID()
+			id = reserveID()
 		}
 		key := append(append([]byte(nil), ik.User...), 0, 0, 0, 0, 0, 0, 0, 0, 0)
 		binary.BigEndian.PutUint64(key[len(key)-9:len(key)-1], ik.Trailer)
@@ -261,6 +480,9 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	// Edit sudah durable: output kini dirujuk versi dan tidak boleh dihapus
 	// meskipun pembersihan file obsolet berikutnya gagal.
 	keepOutputs = true
+	for _, rid := range reserved {
+		e.vs.UnreserveFileID(rid)
+	}
 	// tanpa snapshot hidup → input sudah tidak dirujuk siapa pun
 	return e.vs.CleanObsolete()
 }
