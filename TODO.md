@@ -63,7 +63,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Value separation (blob log) + GC blob
 - [ ] Kompresi LZ4/zstd per level
 - [ ] Backpressure dan write stall terkontrol (cakupan antrean flush prototipe berbasis byte; observabilitas dan kebijakan timeout belum ada)
-- [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
+- [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT` (paket `internal/config`: deteksi RAM sadar cgroup v1/v2, profil S/M/L, dan helper `ApplyGOMEMLIMIT`; pemasangan ke startup server/engine menyusul)
 - [x] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi — smoke harness WAL replay/flush/manifest/compaction; `go test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$' -count=10000 -timeout=30m` lulus (367 detik).
 - [ ] Enkripsi at-rest **wajib default**: prototipe lokal AES-256-GCM SST v2 + Keyring/DEK tersedia; belum wajib/default dan master key belum dikelola di luar data dir. WAL, manifest, blob, spill, kebijakan start, serta migrasi operasional masih belum ada.
 - [ ] Enkripsi manifest, blob log, dan file spill (kunci efemeral)
