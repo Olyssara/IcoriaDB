@@ -7,6 +7,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Paket `internal/cache`: block cache W-TinyLFU ter-shard berbatas byte (window + SLRU, Count-Min Sketch 4-bit); integrasi ke `sstable.Reader` menyusul.
 - Limiter token-bucket opsional untuk byte write SST flush latar; konfigurasi `FlushRateBytesPerSecond` + `FlushBurstBytes`, default nonaktif.
 - Draf RFC anggaran memori kerja compaction; selector/job belum berubah sampai batas, accounting, dan kebijakan oversize disetujui.
 - Uji fault flush latar: kegagalan create/write/sync SST dan append/sync manifest; commit terdahulu harus pulih dari WAL setelah reopen.
