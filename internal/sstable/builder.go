@@ -32,6 +32,9 @@ type Options struct {
 	BitsPerKey int
 	// Keyring tidak nil = file terenkripsi (suite 1, DEK acak terbungkus).
 	Keyring *crypto.Keyring
+	// Compression jenis kompresi data block (default CompressionNone;
+	// CompressionZSTD mengompresi sebelum enkripsi).
+	Compression byte
 }
 
 // Builder menulis satu file SST dari entri terurut (internal key naik
@@ -78,6 +81,9 @@ func OpenBuilder(fs vfs.FS, name string, opts Options) (*Builder, error) {
 	}
 	if opts.BitsPerKey == 0 {
 		opts.BitsPerKey = defaultBitsPerKey
+	}
+	if !validCompression(opts.Compression) {
+		return nil, errs.New("IC1001", "kompresi tidak dikenal", nil)
 	}
 	if err := fs.MkdirAll(parentDir(name)); err != nil {
 		return nil, errs.Wrap(err, "IC1001", "mkdir sst")
@@ -257,8 +263,12 @@ func (b *Builder) flushDataBlock() error {
 		return nil
 	}
 	payload := b.data.finish()
-	full := appendBlock(payload)
-	full, err := b.seal(full, b.blockOff)
+	full, err := appendBlockWith(payload, b.opts.Compression)
+	if err != nil {
+		b.failed = true
+		return err
+	}
+	full, err = b.seal(full, b.blockOff)
 	if err != nil {
 		return errs.Wrap(err, "IC7001", "enkripsi blok data sst")
 	}

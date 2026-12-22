@@ -61,7 +61,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Pembatasan memori kerja compaction — desain menunggu review RFC [0002](docs/rfcs/0002-compaction-memory-budget.md) (#19)
 - [ ] Block cache W-TinyLFU
 - [ ] Value separation (blob log) + GC blob
-- [ ] Kompresi LZ4/zstd per level
+- [ ] Kompresi LZ4/zstd per level (zstd di `internal/sstable` via `klauspost/compress` tersedia: opt-in, kompres-sebelum-enkripsi, fallback none, batas dekompresi 64 MB; wiring per level di `Engine` & opsi LZ4 menyusul)
 - [ ] Backpressure dan write stall terkontrol (cakupan antrean flush prototipe berbasis byte; observabilitas dan kebijakan timeout belum ada)
 - [ ] Anggaran memori + auto-profil S/M/L + `GOMEMLIMIT`
 - [x] Crash test `kill -9` (≥ 10.000 iterasi) + verifikasi — smoke harness WAL replay/flush/manifest/compaction; `go test ./internal/engine -run '^TestCrashSIGKILL_acknowledgedCommitsSurvive$' -count=10000 -timeout=30m` lulus (367 detik).
