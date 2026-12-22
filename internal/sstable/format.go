@@ -32,11 +32,16 @@ var magicHeader = []byte{'I', 'C', 'D', 'B'}
 // FileTypeSST tipe file di header umum (ON_DISK_FORMAT §3).
 const FileTypeSST = 2
 
+// Jenis kompresi blok SST (ON_DISK_FORMAT §5).
 const (
-	compressionNone = 0
-	// compressionLZ4 dan compressionZSTD menyusul (klauspost/compress,
-	// butuh ADR dependensi — saat ini nol dependensi).
+	// CompressionNone tanpa kompresi.
+	CompressionNone byte = 0
+	// CompressionZSTD kompresi zstd (github.com/klauspost/compress/zstd).
+	CompressionZSTD byte = 2
+	// compressionLZ4 (1) menyusul bila library disetujui lewat ADR.
 )
+
+const compressionNone = CompressionNone
 
 // kind byte dalam internal key (ON_DISK_FORMAT §5).
 const (

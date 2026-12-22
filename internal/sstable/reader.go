@@ -552,13 +552,23 @@ func (r *Reader) readBlock(h BlockHandle) ([]byte, error) {
 		}
 		return nil, errs.New("IC1001", "CRC blok terenkripsi gagal", nil)
 	}
-	if comp != compressionNone {
+	if !validCompression(comp) {
 		for i := range plain {
 			plain[i] = 0
 		}
 		return nil, errs.New("IC1001", "kompresi tidak dikenal", nil)
 	}
-	return plain, nil
+	if comp == CompressionNone {
+		return plain, nil
+	}
+	out, err := decompressBlock(plain, comp)
+	for i := range plain {
+		plain[i] = 0
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *Reader) isFilterHandle(h BlockHandle) bool {
