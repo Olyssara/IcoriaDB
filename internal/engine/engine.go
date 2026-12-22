@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	blockcache "github.com/Olyssara/IcoriaDB/internal/cache"
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -37,6 +38,9 @@ type Options struct {
 	DBUUID [16]byte
 	// BitsPerKey bloom filter SST (0 = default 10; negatif = tanpa).
 	BitsPerKey int
+	// BlockCacheBytes anggaran payload blok SST; metadata cache menambah overhead.
+	// Nilai 0 menonaktifkan.
+	BlockCacheBytes int64
 	// L0Trigger jumlah file L0 sebelum compaction tiered (0 = default 4).
 	L0Trigger int
 	// TargetFileSize batas ukuran file output compaction (0 = default
@@ -77,12 +81,16 @@ type Engine struct {
 	flushErr   error // error persistensi flush; perlu reopen agar WAL direplay
 	worker     *flushWorker
 	flushLimit *flushWriteLimiter
+	blockCache *blockcache.Cache
 	compactErr error
 }
 
 // Open membuka database: manifest → sweep yatim → recovery WAL →
 // memtable aktif berisi replay.
 func Open(fs vfs.FS, opts Options) (*Engine, error) {
+	if opts.BlockCacheBytes < 0 {
+		return nil, errs.New("IC2004", "BlockCacheBytes tidak boleh negatif", nil)
+	}
 	if opts.FlushRateBytesPerSecond < 0 || opts.FlushBurstBytes < 0 {
 		return nil, errs.New("IC2004", "rate dan burst flush tidak boleh negatif", nil)
 	}
@@ -168,6 +176,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 		opts:   opts,
 		seq:    maxSeq(rec.LastSeq, lastSeq),
 		active: mt,
+	}
+	if opts.BlockCacheBytes > 0 {
+		e.blockCache = blockcache.New(opts.BlockCacheBytes)
 	}
 	if opts.Env != nil {
 		e.worker = newFlushWorker(opts.Env)
@@ -554,7 +565,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 		files := v.Files[lvl]
 		if lvl == 0 {
 			for i := len(files) - 1; i >= 0; i-- {
-				v2, tomb, found, err := getSST(e.fs, files[i], key, e.opts.Keyring)
+				v2, tomb, found, err := getSST(e.fs, files[i], key, e.opts.Keyring, e.blockCache)
 				if err != nil {
 					return nil, false, err
 				}
@@ -574,7 +585,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 			if bytes.Compare(key, f.Smallest) < 0 || bytes.Compare(key, f.Largest) > 0 {
 				continue
 			}
-			v2, tomb, found, err := getSST(e.fs, *f, key, e.opts.Keyring)
+			v2, tomb, found, err := getSST(e.fs, *f, key, e.opts.Keyring, e.blockCache)
 			if err != nil {
 				return nil, false, err
 			}
@@ -589,17 +600,31 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 	return nil, false, nil
 }
 
+// BlockCacheStats mengembalikan (hits, misses, bytes) cache blok; nol bila nonaktif.
+func (e *Engine) BlockCacheStats() (hits, misses, bytes int64) {
+	if e.blockCache == nil {
+		return 0, 0, 0
+	}
+	return e.blockCache.Hits(), e.blockCache.Misses(), e.blockCache.Bytes()
+}
+
 // getSST versi terbaru kunci (snap penuh) dari satu SST; bloom menyaring
 // sebelum blok. Tombstone dibedakan dari ketiadaan — pemanggil wajib
 // berhenti pada tombstone (menutup versi SST lebih tua).
 // ponytail: reader dibuka per panggilan — ceiling = I/O open per Get;
 // cache ber-refcount (terkait VersionSet) menyusul bersama compaction.
-func getSST(fs vfs.FS, meta manifest.FileMeta, key []byte, keyring *crypto.Keyring) (value []byte, tombstone, found bool, err error) {
+func getSST(fs vfs.FS, meta manifest.FileMeta, key []byte, keyring *crypto.Keyring, caches ...*blockcache.Cache) (value []byte, tombstone, found bool, err error) {
 	r, err := sstable.OpenReader(fs, sstName(meta.FileID), keyring)
 	if err != nil {
 		return nil, false, false, err
 	}
 	defer func() { _ = r.Close() }()
+	if len(caches) > 1 {
+		return nil, false, false, errs.New("IC1001", "maksimal satu block cache", nil)
+	}
+	if len(caches) == 1 {
+		r.SetBlockCache(caches[0], meta.FileID)
+	}
 	return r.GetVisible(key, SnapAll)
 }
 
@@ -647,7 +672,7 @@ func (s *Snapshot) Release() {
 // (setengah-terbuka: lower ≤ kunci < upper). Iterator belum terposisi —
 // panggil First() (kontrak EMBEDDED_API.md).
 func (s *Snapshot) NewIterator(lower, upper []byte) (*MergeIter, error) {
-	m, err := Merge(s.e.fs, s.version, s.mems, s.snapTs, true, s.e.opts.Keyring)
+	m, err := mergeWithCache(s.e.fs, s.version, s.mems, s.snapTs, true, s.e.opts.Keyring, s.e.blockCache)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 
+	blockcache "github.com/Olyssara/IcoriaDB/internal/cache"
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -23,10 +24,23 @@ type Reader struct {
 	filter        *Filter     // nil bila file tanpa filter
 	filterHandles []BlockHandle
 
-	enc bool             // file terenkripsi (flags bit0)
-	dek crypto.DEK       // kunci data file (dibungkus di header)
-	pfx uint64           // nonce_prefix header
-	hdr [headerSize]byte // salinan header (AAD setiap blok)
+	enc    bool             // file terenkripsi (flags bit0)
+	dek    crypto.DEK       // kunci data file (dibungkus di header)
+	pfx    uint64           // nonce_prefix header
+	hdr    [headerSize]byte // salinan header (AAD setiap blok)
+	cache  *blockcache.Cache
+	fileID uint64
+}
+
+// SetBlockCache mengaktifkan cache blok terdekompresi yang dibagikan antar reader.
+// Atur sebelum reader dipakai; jangan mengubah saat ada operasi konkuren.
+func (r *Reader) SetBlockCache(cache *blockcache.Cache, fileID uint64) {
+	r.cache = cache
+	r.fileID = fileID
+}
+
+func (r *Reader) blockCacheKey(h BlockHandle) blockcache.Key {
+	return blockcache.Key{FileID: r.fileID, Offset: h.Offset}
 }
 
 // OpenReader membuka file SST: validasi header, footer, file CRC, lalu
@@ -229,6 +243,7 @@ func (r *Reader) load(kr *crypto.Keyring) error {
 	}
 
 	r.meta, r.index = meta, index
+	r.fileID = binary.LittleEndian.Uint64(hdr[16:24])
 
 	// metaindex → properties
 	metaRaw, err := r.readBlock(r.meta)
@@ -428,6 +443,9 @@ func (r *Reader) validateIndexData() error {
 		if err := r.validateBlockNonce(h); err != nil {
 			return err
 		}
+		if err := r.validateBlockHandle(h); err != nil {
+			return err
+		}
 		for i := 0; i < len(seen); i++ {
 			if intervalsOverlap(off, size, seen[i].Offset, seen[i].Size) {
 				return errs.New("IC1001", "blok data bertumpang tindih", nil)
@@ -499,36 +517,59 @@ func sameHandle(a, b BlockHandle) bool { return a.Offset == b.Offset && a.Size =
 // readBlock membaca + memvalidasi satu blok pada handle; bila file
 // terenkripsi, dekripsi dulu (AEAD menutup sebelum CRC diperiksa).
 func (r *Reader) readBlock(h BlockHandle) ([]byte, error) {
-	raw, err := r.readAt(h.Offset, h.Size)
+	if err := r.validateBlockHandle(h); err != nil {
+		return nil, err
+	}
+	key := r.blockCacheKey(h)
+	cacheable := r.cache != nil && !sameHandle(h, r.meta) && !sameHandle(h, r.index) &&
+		!sameHandle(h, r.props) && !r.isFilterHandle(h)
+	if cacheable {
+		if payload, ok := r.cache.Get(key); ok {
+			return payload, nil
+		}
+	}
+	payload, err := r.readBlockUncached(h)
 	if err != nil {
 		return nil, err
 	}
-	if h.Size != uint64(len(raw)) || h.Offset > uint64(r.size) || h.Size > uint64(r.size)-h.Offset {
-		return nil, errs.New("IC1001", "handle blok di luar file", nil)
+	if cacheable {
+		r.cache.Set(key, payload)
 	}
-	if h.Size == 0 || !sameHandle(h, r.meta) && intervalsOverlap(h.Offset, h.Size, r.meta.Offset, r.meta.Size) ||
+	return payload, nil
+}
+
+func (r *Reader) validateBlockHandle(h BlockHandle) error {
+	if h.Size == 0 || h.Offset > uint64(r.size) || h.Size > uint64(r.size)-h.Offset {
+		return errs.New("IC1001", "handle blok di luar file", nil)
+	}
+	if !sameHandle(h, r.meta) && intervalsOverlap(h.Offset, h.Size, r.meta.Offset, r.meta.Size) ||
 		!sameHandle(h, r.index) && intervalsOverlap(h.Offset, h.Size, r.index.Offset, r.index.Size) ||
 		!sameHandle(h, r.props) && intervalsOverlap(h.Offset, h.Size, r.props.Offset, r.props.Size) {
-		return nil, errs.New("IC1001", "handle blok bertumpang tindih", nil)
+		return errs.New("IC1001", "handle blok bertumpang tindih", nil)
 	}
 	if !sameHandle(h, r.meta) && !sameHandle(h, r.index) && !sameHandle(h, r.props) && !r.isFilterHandle(h) {
 		for _, reserved := range r.filterHandles {
 			if intervalsOverlap(h.Offset, h.Size, reserved.Offset, reserved.Size) {
-				return nil, errs.New("IC1001", "blok bertumpang tindih dengan filter", nil)
+				return errs.New("IC1001", "blok bertumpang tindih dengan filter", nil)
 			}
 		}
 	}
 	if r.enc && h.Offset < headerPad || !r.enc && h.Offset < headerSize {
-		return nil, errs.New("IC1001", "blok melewati header", nil)
+		return errs.New("IC1001", "blok melewati header", nil)
+	}
+	if r.enc && (h.Offset >= 1<<32 || h.Offset > (1<<32)-12 || h.Size > (1<<32)-12-h.Offset) {
+		return errs.New("IC1001", "blok terenkripsi melewati batas counter nonce", nil)
+	}
+	return nil
+}
+
+func (r *Reader) readBlockUncached(h BlockHandle) ([]byte, error) {
+	raw, err := r.readAt(h.Offset, h.Size)
+	if err != nil {
+		return nil, err
 	}
 	if !r.enc {
 		return decodeBlock(raw)
-	}
-	if r.enc && (h.Offset >= 1<<32 || h.Offset > (1<<32)-12) {
-		return nil, errs.New("IC1001", "offset blok terenkripsi di luar rentang nonce", nil)
-	}
-	if r.enc && h.Size > (1<<32)-12-h.Offset {
-		return nil, errs.New("IC1001", "blok terenkripsi melewati batas counter nonce", nil)
 	}
 	// Format: ciphertext(payload) | compression | CRC32C(ciphertext‖compression) | tag.
 	if len(raw) < 1+4+16 {

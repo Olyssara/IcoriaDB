@@ -20,6 +20,32 @@ func openDB(t *testing.T) (*DB, *vfs.MemFS) {
 	return db, fs
 }
 
+func TestDB_blockCacheConfiguredAndNegativeRejected(t *testing.T) {
+	fs := vfs.NewMem()
+	db, err := Open("data", &Options{FS: fs, MemTableSize: 1, BlockCacheBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put([]byte("cache"), bytes.Repeat([]byte("value"), 32)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := db.Get([]byte("cache")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hits, _, _ := db.e.BlockCacheStats()
+	if hits == 0 {
+		t.Fatal("KV reads did not use configured block cache")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open("bad", &Options{FS: vfs.NewMem(), BlockCacheBytes: -1}); err == nil {
+		t.Fatal("negative cache capacity must fail")
+	}
+}
+
 func TestDB_putGetDelete_roundtrip(t *testing.T) {
 	db, _ := openDB(t)
 	defer func() { _ = db.Close() }()

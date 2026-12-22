@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/heap"
 
+	blockcache "github.com/Olyssara/IcoriaDB/internal/cache"
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
@@ -84,10 +85,17 @@ type sstSource struct {
 	it *sstable.TableIter
 }
 
-func openSSTSource(fs vfs.FS, meta manifest.FileMeta, keyring *crypto.Keyring) (*sstSource, error) {
+func openSSTSource(fs vfs.FS, meta manifest.FileMeta, keyring *crypto.Keyring, caches ...*blockcache.Cache) (*sstSource, error) {
 	r, err := sstable.OpenReader(fs, sstName(meta.FileID), keyring)
 	if err != nil {
 		return nil, err
+	}
+	if len(caches) > 1 {
+		_ = r.Close()
+		return nil, errs.New("IC1001", "maksimal satu block cache", nil)
+	}
+	if len(caches) == 1 {
+		r.SetBlockCache(caches[0], meta.FileID)
 	}
 	it, err := r.Iter()
 	if err != nil {
@@ -179,6 +187,10 @@ func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint
 	if len(keyrings) == 1 {
 		keyring = keyrings[0]
 	}
+	return mergeWithCache(fs, v, mts, snapTs, hideTombstones, keyring, nil)
+}
+
+func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool, keyring *crypto.Keyring, cache *blockcache.Cache) (*MergeIter, error) {
 	var srcs []mergeSource
 	for _, mt := range mts {
 		if mt != nil && !mt.Empty() {
@@ -187,7 +199,7 @@ func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint
 	}
 	for lvl := range v.Files {
 		for i := range v.Files[lvl] {
-			s, err := openSSTSource(fs, v.Files[lvl][i], keyring)
+			s, err := openSSTSource(fs, v.Files[lvl][i], keyring, cache)
 			if err != nil {
 				for _, x := range srcs {
 					x.Close()

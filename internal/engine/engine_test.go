@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
@@ -25,6 +26,45 @@ func TestEngine_estimatedBatchBytes_matchesMemtableDelta(t *testing.T) {
 	applyBatch(mt, b)
 	if got, want := estimatedBatchBytes(b), mt.Size(); got != want {
 		t.Fatalf("estimatedBatchBytes=%d, memtable delta=%d", got, want)
+	}
+}
+
+func TestEngine_blockCacheUsedByGetAndIterator(t *testing.T) {
+	fs := vfs.NewMem()
+	e, err := Open(fs, Options{MemTableSize: 1, BlockCacheBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = e.Close() }()
+	value := bytes.Repeat([]byte("cache-me-"), 32)
+	if err := e.Commit(&wal.Batch{Ops: []wal.Op{wal.OpPut(1, []byte("cache-key"), value)}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		got, found, err := e.Get([]byte("cache-key"))
+		if err != nil || !found || !bytes.Equal(got, value) {
+			t.Fatalf("Get = (%d bytes, %v, %v)", len(got), found, err)
+		}
+	}
+	if e.blockCache == nil || e.blockCache.Hits() == 0 {
+		t.Fatalf("engine cache not used: %#v", e.blockCache)
+	}
+	snapshot, err := e.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeIteratorHits, _, _ := e.BlockCacheStats()
+	iter, err := snapshot.NewIterator(nil, nil)
+	if err != nil {
+		snapshot.Release()
+		t.Fatal(err)
+	}
+	iter.First()
+	iter.Close()
+	snapshot.Release()
+	afterIteratorHits, _, _ := e.BlockCacheStats()
+	if afterIteratorHits <= beforeIteratorHits {
+		t.Fatal("iterator path did not reuse cached blocks")
 	}
 }
 
