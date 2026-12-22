@@ -26,6 +26,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - `docs/ENCRYPTION.md`: enkripsi data wajib default, cakupan, batas, hirarki kunci, dan rencana pengujian kebocoran plaintext.
 - Dokumen perencanaan lengkap: arsitektur, storage engine, MVCC, SQL, protokol, keamanan, PQC, format on-disk, encoding data, batasan, kode error, planner, operasional, kepatuhan, SLO, threat model, aturan git.
 - Kerangka repo: CI GitHub Actions, template PR/issue, CODEOWNERS, git hooks, Makefile, stub `cmd/icoriadb`.
+- Paket `internal/config`: anggaran memori, auto-profil S/M/L (deteksi RAM sadar cgroup), dan helper `GOMEMLIMIT` (~85% batas).
 
 ### Fixed
 
