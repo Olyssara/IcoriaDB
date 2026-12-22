@@ -272,6 +272,7 @@ func (l *Log) rotate() error {
 	l.segFile = f
 	l.rw = NewRecordWriter(f)
 	l.segNum = num
+	l.syncedOff = 0
 	return nil
 }
 
@@ -336,17 +337,28 @@ func nextSegmentNum(fs vfs.FS) (uint64, error) {
 // menyeberang segmen.
 func (l *Log) Append(b *Batch) error {
 	l.writeMu.Lock()
-	defer l.writeMu.Unlock()
 	if l.closed {
+		l.writeMu.Unlock()
 		return errs.New("IC4002", "wal sudah ditutup", nil)
 	}
 	l.seq++
 	b.Seq = l.seq
 	if err := l.rw.Append(encodeRecord(b)); err != nil {
+		l.writeMu.Unlock()
 		return err
 	}
-	if l.opts.MaxSegmentSize > 0 && l.rw.Offset() >= l.opts.MaxSegmentSize {
-		return l.rotate()
+	needRotate := l.opts.MaxSegmentSize > 0 && l.rw.Offset() >= l.opts.MaxSegmentSize
+	l.writeMu.Unlock()
+	if needRotate {
+		l.syncMu.Lock()
+		l.writeMu.Lock()
+		var err error
+		if !l.closed && l.opts.MaxSegmentSize > 0 && l.rw.Offset() >= l.opts.MaxSegmentSize {
+			err = l.rotate()
+		}
+		l.writeMu.Unlock()
+		l.syncMu.Unlock()
+		return err
 	}
 	return nil
 }
@@ -358,15 +370,16 @@ func (l *Log) Sync() error {
 	l.syncMu.Lock()
 	defer l.syncMu.Unlock()
 	l.writeMu.Lock()
-	target := l.rw.Offset()
+	f := l.segFile
+	var target int64
+	if f != nil {
+		target = l.rw.Offset()
+	}
 	l.writeMu.Unlock()
-	if target <= l.syncedOff {
+	if f == nil || target <= l.syncedOff {
 		return nil // sudah tercakup fsync sebelumnya
 	}
-	if l.segFile == nil {
-		return nil
-	}
-	if err := l.segFile.Sync(); err != nil {
+	if err := f.Sync(); err != nil {
 		return errs.Wrap(err, "IC1001", "fsync wal")
 	}
 	l.syncedOff = target
@@ -398,6 +411,8 @@ func (l *Log) SegmentNum() uint64 {
 
 // Close men-sync lalu menutup segmen.
 func (l *Log) Close() error {
+	l.syncMu.Lock()
+	defer l.syncMu.Unlock()
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
 	if l.closed {

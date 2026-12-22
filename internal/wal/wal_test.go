@@ -424,3 +424,59 @@ func (r *testRand) Intn(n int) int {
 }
 
 var _ = errors.New
+
+type syncCountFS struct {
+	vfs.FS
+	syncs map[string]int
+}
+
+type syncCountFile struct {
+	vfs.File
+	name  string
+	syncs map[string]int
+}
+
+func (f *syncCountFile) Sync() error {
+	f.syncs[f.name]++
+	return f.File.Sync()
+}
+
+func (fs *syncCountFS) Create(name string) (vfs.File, error) {
+	f, err := fs.FS.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	return &syncCountFile{File: f, name: name, syncs: fs.syncs}, nil
+}
+
+func TestWal_rotate_syncsNewSegmentBelowOldOffset(t *testing.T) {
+	fs := &syncCountFS{FS: vfs.NewMem(), syncs: map[string]int{}}
+	l, err := Open("data", fs, Options{MaxSegmentSize: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+
+	if err := l.AppendSync(&Batch{Ops: []Op{OpPut(1, []byte("k0"), make([]byte, 60))}}); err != nil {
+		t.Fatal(err)
+	}
+	seg1Off := l.syncedOff
+	if seg1Off == 0 {
+		t.Fatal("offset segmen pertama harus > 0 sesudah sync")
+	}
+	if err := l.AppendSync(&Batch{Ops: []Op{OpPut(1, []byte("k1"), make([]byte, 60))}}); err != nil {
+		t.Fatal(err)
+	}
+	if l.SegmentNum() != 2 {
+		t.Fatalf("segNum = %d, want 2", l.SegmentNum())
+	}
+	if err := l.AppendSync(&Batch{Ops: []Op{OpPut(1, []byte("k2"), []byte("v2"))}}); err != nil {
+		t.Fatal(err)
+	}
+	if l.rw.Offset() >= seg1Off {
+		t.Fatalf("offset segmen baru %d harus lebih kecil dari segmen lama %d", l.rw.Offset(), seg1Off)
+	}
+	if got := fs.syncs["wal/000002.wal"]; got != 1 {
+		t.Fatalf("wal/000002.wal sync count = %d, want 1", got)
+	}
+}
