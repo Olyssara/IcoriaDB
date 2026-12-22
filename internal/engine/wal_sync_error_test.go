@@ -3,6 +3,8 @@ package engine
 import (
 	"testing"
 
+	"github.com/Olyssara/IcoriaDB/internal/env"
+	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 	"github.com/Olyssara/IcoriaDB/internal/wal"
 )
@@ -22,6 +24,26 @@ func (r *syncFaultRand) Float64() float64 {
 }
 
 func (*syncFaultRand) Intn(int) int { return 0 }
+
+func TestEngine_maxFlushBytesNegatif_ditolak(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{"mode sinkron", Options{MaxFlushBytes: -1}},
+		{"mode worker latar", Options{MaxFlushBytes: -1, Env: env.NewSim(1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := vfs.NewMem()
+			if _, err := Open(fs, tc.opts); !errs.Is(err, "IC2004") {
+				t.Fatalf("Open harus menolak MaxFlushBytes negatif dengan IC2004, dapat %v", err)
+			}
+			if names, err := fs.List("."); err != nil || len(names) != 0 {
+				t.Fatalf("Open gagal meninggalkan file: %v (err=%v)", names, err)
+			}
+		})
+	}
+}
 
 func TestEngine_walSyncFailureRejectsFurtherCommits(t *testing.T) {
 	mem := vfs.NewMem()

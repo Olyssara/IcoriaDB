@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -347,6 +348,125 @@ func TestCompaction_outputTerbagi_targetKecil(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestFlush_gagalAppend_outputDibersihkan(t *testing.T) {
+	fs := vfs.NewMem()
+	log, _, err := manifest.Open(fs, manifest.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs := NewVersionSet(fs, log)
+	// Tutup manifest agar Append gagal setelah SST selesai ditulis.
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mt := memtable.New(nil)
+	if err := mt.Add([]byte("k"), ^uint64(1), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FlushSSTable(mt, vs, FlushOptions{}); err == nil {
+		t.Fatal("Append harus gagal — manifest sudah ditutup")
+	}
+	names, err := fs.List("sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 0 {
+		t.Fatalf("disk berisi %d SST yatim setelah Append gagal: %v", len(names), names)
+	}
+}
+
+func TestCompaction_gagalFinish_outputSebelumnyaDibersihkan(t *testing.T) {
+	fs := vfs.NewMem()
+	vs, model := buildFlushed(t, fs, 2, 0, func(i int) map[string][]byte {
+		m := map[string][]byte{}
+		for j := 0; j < 100; j++ {
+			m[fmt.Sprintf("k%02d-%02d", i, j)] = bytes.Repeat([]byte("x"), 512)
+		}
+		return m
+	})
+	job := pickCompaction(vs.Current(), 1, 4096) // target 4 KB → banyak output
+	if job == nil {
+		t.Fatal("job tidak terpilih")
+	}
+	// Output pertama selesai (fsync lolos), output kedua gagal fsync.
+	// Deferred cleanup harus menghapus output pertama yang sudah masuk metas
+	// sekaligus membatalkan builder output kedua.
+	faulty := vfs.NewFaulty(fs, vfs.Config{FsyncFail: 0.5}, &syncFaultRand{
+		values: []float64{0.9, 0.1},
+	})
+	e := &Engine{fs: faulty, vs: vs, opts: Options{TargetFileSize: 4096}}
+	if err := e.runCompaction(job); err == nil {
+		t.Fatal("fsync output kedua harus gagal")
+	}
+	assertModel(t, fs, vs.Current(), model)
+	names, _ := fs.List("sst")
+	want := 0
+	for lvl := range vs.Current().Files {
+		want += len(vs.Current().Files[lvl])
+	}
+	if len(names) != want {
+		t.Fatalf("disk %d file, versi %d — output gagal meninggalkan yatim", len(names), want)
+	}
+}
+
+func TestCompaction_gagalSyncManifest_outputDipertahankanUntukReopen(t *testing.T) {
+	base := vfs.NewMem()
+	fs := &flushFaultFS{
+		FS:      base,
+		point:   "manifest-sync",
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	fs.releaseFlush()
+	log, _, err := manifest.Open(fs, manifest.Options{SyncAlways: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs := NewVersionSet(fs, log)
+	model := map[string][]byte{}
+	for i := 0; i < 5; i++ {
+		mt := memtable.New(nil)
+		key := fmt.Sprintf("k%d", i)
+		val := []byte(fmt.Sprintf("v%d", i))
+		if err := mt.Add([]byte(key), ^uint64(i+1), val); err != nil {
+			t.Fatal(err)
+		}
+		model[key] = val
+		if _, err := FlushSSTable(mt, vs, FlushOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs.arm()
+	job := pickCompaction(vs.Current(), 4, 2<<20)
+	if job == nil {
+		t.Fatal("job L0 tidak terpilih")
+	}
+	e := &Engine{fs: fs, vs: vs}
+	err = e.runCompaction(job)
+	if err == nil {
+		t.Fatal("fsync manifest harus gagal")
+	}
+	if !errors.Is(err, manifest.ErrAppendAmbiguous) {
+		t.Fatalf("error Append harus ditandai ambigu, dapat %v", err)
+	}
+	if len(vs.Current().Files[0]) != 5 {
+		t.Fatalf("versi memori berubah padahal Append gagal: L0=%d", len(vs.Current().Files[0]))
+	}
+	// Record edit sudah masuk file underlying meski fsync dilaporkan gagal;
+	// reopen melihat versi baru yang merujuk output. Output tidak boleh
+	// dihapus oleh jalur gagal.
+	log2, version, err := manifest.Open(base, manifest.Options{})
+	if err != nil {
+		t.Fatalf("reopen setelah sync manifest gagal: %v", err)
+	}
+	defer func() { _ = log2.Close() }()
+	if len(version.Files[0]) != 0 || len(version.Files[1]) == 0 {
+		t.Fatalf("versi recovered tidak memuat output compaction: L0=%d L1=%d",
+			len(version.Files[0]), len(version.Files[1]))
+	}
+	assertModel(t, base, version, model)
 }
 
 func TestCompaction_gagalAppend_versiLamaTetap_outputDibersihkan(t *testing.T) {

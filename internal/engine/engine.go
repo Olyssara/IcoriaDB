@@ -125,7 +125,7 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	if opts.MemTableSize <= 0 {
 		opts.MemTableSize = 16 << 20
 	}
-	if opts.Env != nil && opts.MaxFlushBytes < 0 {
+	if opts.MaxFlushBytes < 0 {
 		return nil, errs.New("IC2004", "MaxFlushBytes tidak boleh negatif", nil)
 	}
 	if opts.Env != nil && opts.MaxFlushBytes == 0 {
