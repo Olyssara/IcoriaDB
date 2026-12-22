@@ -89,13 +89,14 @@ func FlushSSTable(mt *memtable.Memtable, vs *VersionSet, opts FlushOptions) (*ma
 	if mt.Empty() {
 		return nil, nil // no-op: tidak ada file, tidak ada edit
 	}
-	id := vs.NextFileID()
+	id := vs.ReserveFileID()
 	name := sstName(id)
 
 	meta, err := writeSST(mt, vs, name, id, opts)
 	if err != nil {
 		// bersihkan file sebagian agar tidak jadi yatim
 		_ = vs.fs.Remove(name)
+		vs.UnreserveFileID(id)
 		return nil, err
 	}
 	if meta == nil { // tak terjangkau bila kontrak immutable dipatuhi
@@ -115,9 +116,11 @@ func FlushSSTable(mt *memtable.Memtable, vs *VersionSet, opts FlushOptions) (*ma
 		// tersimpan, sweep saat Open yang membersihkannya.
 		if !errors.Is(err, manifest.ErrAppendAmbiguous) {
 			_ = vs.fs.Remove(name)
+			vs.UnreserveFileID(id)
 		}
 		return nil, err
 	}
+	vs.UnreserveFileID(id)
 	return meta, nil
 }
 
