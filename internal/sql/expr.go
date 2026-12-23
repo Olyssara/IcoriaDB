@@ -875,6 +875,9 @@ func evalScalarFunc(f *FuncCall, env *rowEnv, ec *evalCtx) (Value, error) {
 			if digits < -18 {
 				return NewNumericValue(newDecimal(big.NewInt(0), 0)), nil
 			}
+			if digits < math.MinInt32 || digits > math.MaxInt32 {
+				return Value{}, errs.New("IC3011", "argumen digit round di luar rentang", nil)
+			}
 			return NewNumericValue(v.Num.Rescale(int32(digits))), nil
 		default:
 			return Value{}, errs.New("IC3010", "round memerlukan nilai numerik", nil)
