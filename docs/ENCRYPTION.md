@@ -76,7 +76,7 @@ Master Key (256-bit, di LUAR data dir)
 ## 6. Aturan kriptografi implementasi
 
 1. Nonce AEAD **tidak pernah berulang**: `nonce_prefix(8 acak per file)‖counter(4)`; DEK dirotasi sebelum 2^32 blok/record.
-2. Pada SST v2, AAD mengikat `header‖file_id‖offset‖compression` sehingga blok tidak bisa dipindah/ditukar. Compression disimpan jelas, ditambahkan ke AAD; CRC32C melindungi `ciphertext‖compression`, tag AEAD melindungi payload.
+2. Pada SST v2, AAD mengikat `header‖file_id‖offset‖compression` sehingga blok tidak bisa dipindah/ditukar. Compression disimpan jelas, ditambahkan ke AAD; CRC32C melindungi `ciphertext‖compression`, tag AEAD melindungi payload. Compression yang didukung: `0=none`, `1=lz4`, `2=zstd`.
 3. Kompresi dilakukan **sebelum** enkripsi (kompresi hanya pada data tersimpan, bukan kanal interaktif berkontrol penyerang).
 4. Verifikasi tag **sebelum** memakai data. Kegagalan = `IC7001`, bukan data parsial.
 5. Kunci di memori: `mlock`, zeroize setelah dipakai, tidak di-log, dikecualikan dari core dump.

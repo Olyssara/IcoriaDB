@@ -68,6 +68,7 @@ const (
 // Jenis kompresi data block SST untuk Options.CompressionByLevel.
 const (
 	CompressionNone = byte(0)
+	CompressionLZ4  = byte(1)
 	CompressionZSTD = byte(2)
 )
 
@@ -97,7 +98,7 @@ type Options struct {
 	// Cache berbagi blok data plaintext terdekompresi antar Get/iterator.
 	BlockCacheBytes int64
 	// CompressionByLevel memilih kompresi data block SST per level.
-	// Gunakan CompressionNone atau CompressionZSTD; default seluruh level none.
+	// Gunakan CompressionNone, CompressionLZ4, atau CompressionZSTD; default seluruh level none.
 	CompressionByLevel [engine.NumLevels]byte
 	// CompactionMemoryBytes batas logis memori kerja satu job compaction
 	// (estimasi akuntansi engine, bukan batas RSS). 0 = tanpa batas lama.

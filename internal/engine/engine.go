@@ -118,7 +118,7 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 		return nil, errs.New("IC2004", "WriteStallTimeout memerlukan Env dan worker latar", nil)
 	}
 	for _, compression := range opts.CompressionByLevel {
-		if compression != sstable.CompressionNone && compression != sstable.CompressionZSTD {
+		if !sstable.ValidCompression(compression) {
 			return nil, errs.New("IC2004", "kompresi SST tidak valid pada level", nil)
 		}
 	}
