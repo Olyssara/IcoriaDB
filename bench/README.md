@@ -70,7 +70,7 @@ Workload E memindai 100 entri mulai dari lower bound memakai `SeekGE`.
 | `BenchmarkMicro_BatchApply/size=1,16,64` | latensi batch per commit (ns/op = batch) |
 | `BenchmarkMicro_PutSyncAlways` | Put durable dengan fsync WAL pada OSFS |
 
-## Hasil baseline
+## Hasil baseline awal (sebelum reader cache)
 
 Diambil 2026-12-23 pada Linux amd64 (container), Intel Xeon Gold 6252
 2.10 GHz, `GOMAXPROCS=4`, Go 1.26.0, `-benchtime=1000x -count=3 -benchmem`.
@@ -99,17 +99,49 @@ OSFS temp dir. Angka adalah median 3 run; format `ns/op` lalu `B/op` dan
 Metrik tambahan YCSB: D ±0.046 insert/op; E ±0.949 scan/op,
 ±94.82 entries/op, ±0.051 insert/op (ternormalisasi per operasi).
 
-Pembacaan awal:
+## Hasil terkini (dengan reader cache)
 
-- Baseline ini sengaja merekam kondisi sebelum optimasi lanjutan. Get/scan
-  dari SST masih membuka `Reader` per panggilan dan memvalidasi CRC seluruh
-  file, sehingga `GetSST`, `ScanSeek`, dan YCSB didominasi biaya buka
-  reader + validasi, bukan hanya lookup blok. Block cache baru terlihat
-  kecil pengaruhnya sampai reader dapat dipakai ulang.
-- Workload E ±0.95 ms/op untuk scan 100 entri (termasuk buka snapshot dan
-  iterator); ini kandidat utama optimasi reader/iterator.
-- `PutSyncAlways` menunjukkan batas satu commit durable (fsync WAL) pada
-  filesystem container ini; nilainya bergantung kuat pada storage.
+Diambil 2026-12-23 dengan mesin, `GOMAXPROCS=4`, perintah, dan
+`-benchtime=1000x -count=3 -benchmem` yang sama setelah cache reader SST
+ber-refcount aktif. Reader tidak lagi dibuka ulang dan CRC seluruh file
+tidak lagi divalidasi pada setiap Get/scan; block cache tetap nonaktif
+pada YCSB baseline.
+
+| Benchmark | ns/op | B/op | allocs/op |
+|---|---:|---:|---:|
+| `Micro_PutMemtable` | 2199 | 1118 | 8 |
+| `Micro_GetMemtable` | 709 | 112 | 1 |
+| `Micro_GetSST/cache-off` | 10577 | 6229 | 3 |
+| `Micro_GetSST/cache-on` | 6350 | 1928 | 2 |
+| `Micro_ScanSeek` | 65081 | 46287 | 318 |
+| `Micro_BatchApply/size=1` | 1827 | 1222 | 9 |
+| `Micro_BatchApply/size=16` | 33960 | 32790 | 56 |
+| `Micro_BatchApply/size=64` | 143502 | 148820 | 163 |
+| `Micro_PutSyncAlways` | 684471 | 826 | 8 |
+| `YCSB_WorkloadA` | 377773 | 3180 | 8 |
+| `YCSB_WorkloadB` | 42178 | 5013 | 4 |
+| `YCSB_WorkloadC` | 10986 | 6553 | 5 |
+| `YCSB_WorkloadD` | 44874 | 5244 | 3 |
+| `YCSB_WorkloadE` | 204819 | 92311 | 517 |
+| `YCSB_WorkloadF` | 359320 | 5022 | 10 |
+
+Metrik tambahan YCSB: D ±0.046 insert/op; E ±0.949 scan/op,
+±94.82 entries/op, ±0.051 insert/op (ternormalisasi per operasi).
+
+Perbandingan utama:
+
+- `Micro_GetSST/cache-off` turun dari ~299 µs menjadi ~10.6 µs (~28x),
+  dan alokasi per operasi dari 77 menjadi 3; `cache-on` ~6.4 µs.
+  Selisih cache-on vs off kini terlihat jelas karena biaya buka reader
+  sudah hilang.
+- `Micro_ScanSeek` turun dari ~365 µs menjadi ~65 µs (~5.6x), dan
+  `YCSB_WorkloadC` (baca murni) dari ~490 µs menjadi ~11 µs.
+- Workload tulis/campuran (A, F) dan `PutMemtable` tetap didominasi
+  WAL/memtable/flush; `PutSyncAlways` bergantung pada fsync storage.
+- Angka B/op dan allocs/op hanya mencakup heap Go yang dilaporkan
+  `testing`; ini bukan pengukuran RSS proses atau overhead metadata
+  block cache. Evaluasi RSS block cache dan tuning default tetap
+  pekerjaan terpisah sebelum mengubah default `BlockCacheBytes`.
 
 ## Catatan metodologi
 
