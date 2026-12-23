@@ -54,7 +54,7 @@ func applyBudgetModel(model map[string][]byte, kvs map[string][]byte) {
 }
 
 func TestCompactionBudget_negativeRejectedAndZeroLegacy(t *testing.T) {
-	if _, err := Open(vfs.NewMem(), Options{CompactionMemoryBytes: -1}); !errs.Is(err, "IC2004") {
+	if _, err := Open(vfs.NewMem(), Options{InsecureNoEncryption: true, CompactionMemoryBytes: -1}); !errs.Is(err, "IC2004") {
 		t.Fatalf("Open harus menolak CompactionMemoryBytes negatif dengan IC2004, dapat %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestCompactionBudget_tinyL0PrefixMakesProgress(t *testing.T) {
 	if estimateCompactionJobBytes(prefix3, target) <= budget {
 		t.Fatal("fixture harus memaksa prefix maksimal 2 file L0")
 	}
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 
 	steps := 0
 	for len(vs.Current().Files[0]) >= trigger {
@@ -224,7 +224,7 @@ func TestCompactionBudget_L0OverlapSnapshotTombstoneAndShadowing(t *testing.T) {
 	}
 	e := &Engine{
 		fs: fs, vs: vs, active: memtable.New(nil),
-		opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget},
+		opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget},
 	}
 
 	pinned := vs.Acquire()
@@ -279,7 +279,7 @@ func TestCompactionBudget_tombstoneBottomDroppedAndNonBottomKept(t *testing.T) {
 	// Non-bottom: tombstone harus dipertahankan di L1.
 	nonBottom := append(append([]manifest.FileMeta{}, v.Files[0]...), v.Files[1]...)
 	budget := estimateCompactionJobBytes(nonBottom, target)
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 	if err := e.runCompaction(&compactionJob{inputs: nonBottom, outLvl: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestCompactionBudget_oversizeDueJob_returnsIC6002WithoutMutation(t *testing
 		t.Fatalf("estimasi terlalu kecil: %d", want)
 	}
 	budget := want - 1
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 	for attempt := 0; attempt < 2; attempt++ {
 		err := e.maybeCompact()
 		if !errs.Is(err, "IC6002") {
@@ -427,7 +427,7 @@ func TestCompactionBudget_runtimeOutputMeta_oversizeCleansOutputs(t *testing.T) 
 		t.Fatal("job L0 tidak terpilih")
 	}
 	budget := estimateCompactionJobBytes(job.inputs, target)
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 	err = e.runCompaction(job)
 	if !errs.Is(err, "IC6002") {
 		t.Fatalf("output aktual melebihi estimate harus IC6002, dapat %v", err)
@@ -458,7 +458,7 @@ func TestCompactionBudget_appendFailure_cleansOutputsAndReopenModel(t *testing.T
 	if err := vs.log.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 	if err := e.runCompaction(job); err == nil {
 		t.Fatal("append manifest yang sudah ditutup harus gagal")
 	}
@@ -507,7 +507,7 @@ func TestCompactionBudget_outputSyncFailure_cleansOutputsAndReopenModel(t *testi
 	}
 	budget := estimateCompactionJobBytes(job.inputs, target)
 	faulty := vfs.NewFaulty(base, vfs.Config{FsyncFail: 0.5}, &syncFaultRand{values: []float64{0.9, 0.1}})
-	e := &Engine{fs: faulty, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: faulty, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 	err = e.runCompaction(job)
 	if err == nil {
 		t.Fatal("fsync output kedua harus gagal")
@@ -555,7 +555,7 @@ func TestCompactionBudget_manifestSyncAmbiguous_retainsOutputForReopen(t *testin
 	}
 	const target = int64(4096)
 	budget := estimateCompactionJobBytes(vs.Current().Files[0][:2], target)
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: target, CompactionMemoryBytes: budget}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget}}
 	job, err := pickCompactionBudgeted(vs.Current(), 4, target, budget)
 	if err != nil || job == nil {
 		t.Fatalf("job budget tidak terpilih: job=%v err=%v", job, err)
@@ -615,7 +615,7 @@ func TestCompactionBudget_pendingOutputProtectedFromObsoleteSweep(t *testing.T) 
 
 func TestCompactionBudget_engineTinyBudgetReopenModel(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize: 128, L0Trigger: 2, TargetFileSize: 1024,
 		CompactionMemoryBytes: 256 << 10, SyncAlways: true,
 	})
@@ -641,7 +641,7 @@ func TestCompactionBudget_engineTinyBudgetReopenModel(t *testing.T) {
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := Open(fs, Options{})
+	reopened, err := Open(fs, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestCompactionBudget_engineTinyBudgetReopenModel(t *testing.T) {
 
 func TestCompactionBudget_engineOversizeRejectsWritesUntilReopen(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize: 1, L0Trigger: 2, SyncAlways: true,
 		CompactionMemoryBytes: 1,
 	})
@@ -694,7 +694,7 @@ func TestCompactionBudget_engineOversizeRejectsWritesUntilReopen(t *testing.T) {
 		t.Fatalf("Close harus melaporkan IC6002 yang tertunda, dapat %v", err)
 	}
 
-	reopened, err := Open(fs, Options{
+	reopened, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize: 1, L0Trigger: 2, CompactionMemoryBytes: 1 << 20,
 	})
 	if err != nil {
@@ -751,7 +751,7 @@ func TestCompactionBudget_getPinsVersionAgainstCompactionCleanup(t *testing.T) {
 	defer func() { _ = vs.log.Close() }()
 	fs := &gateSSTOpenFS{FS: base, entered: make(chan struct{}), release: make(chan struct{})}
 	fs.armed = true
-	e := &Engine{fs: fs, vs: vs, active: memtable.New(nil), opts: Options{TargetFileSize: 4096}}
+	e := &Engine{fs: fs, vs: vs, active: memtable.New(nil), opts: Options{InsecureNoEncryption: true, TargetFileSize: 4096}}
 	type getResult struct {
 		val   []byte
 		found bool
@@ -785,7 +785,7 @@ func TestCompactionBudget_getPinsVersionAgainstCompactionCleanup(t *testing.T) {
 
 func TestCompactionBudget_concurrentCommitsSnapshotsAndReads(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize: 96, L0Trigger: 2, TargetFileSize: 1024,
 		CompactionMemoryBytes: 256 << 10, SyncAlways: true,
 	})

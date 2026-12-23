@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Olyssara/IcoriaDB/internal/crc32c"
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
@@ -17,16 +16,14 @@ import (
 )
 
 // FileTypeManifest tipe file di header umum (ON_DISK_FORMAT §3).
-const FileTypeManifest = 3
+const FileTypeManifest = crypto.FileTypeMan
 
 // FormatVersion versi format manifest yang ditulis.
-const FormatVersion = 1
-
-// magicHeader 4 byte pertama header file: "ICDB".
-var magicHeader = []byte{'I', 'C', 'D', 'B'}
+const FormatVersion = 2
 
 const (
-	headerSize     = 64
+	headerSize     = crypto.HeaderSize
+	headerPad      = crypto.HeaderPad
 	manifestPrefix = "MANIFEST-"
 	// DefaultCheckpointSize batas ukuran manifest sebelum rotasi
 	// checkpoint (ON_DISK_FORMAT §6: 64 MB).
@@ -40,7 +37,7 @@ type Options struct {
 	DBUUID [16]byte
 	// HLC created_hlc untuk header file baru.
 	HLC uint64
-	// Rnd untuk nonce_prefix header (deterministik pada simulasi).
+	// Rnd untuk nonce/dek header (deterministik pada simulasi).
 	Rnd env.Rand
 	// Comparator nama comparator yang dicantumkan pada checkpoint
 	// database baru (default "icoria").
@@ -52,6 +49,17 @@ type Options struct {
 	// CheckpointSize batas ukuran sebelum rotasi checkpoint
 	// (default DefaultCheckpointSize).
 	CheckpointSize int64
+	// Keyring tidak nil = manifest ditulis terenkripsi (DEK per manifest).
+	// nil = plaintext kompatibel lama (paket rendah/uji; engine menegakkan
+	// kebijakan wajib-enkripsi).
+	Keyring *crypto.Keyring
+	// AllowPlaintext mengizinkan membaca manifest plaintext lama walaupun
+	// Keyring tersedia (jalur migrasi eksplisit). Engine mode required
+	// tidak mengaktifkan ini.
+	AllowPlaintext bool
+	// Strict memakai toleransi ekor rusak dimatikan (dipakai verifikasi
+	// read-only: ekor yang rusak/tag gagal dilaporkan sebagai error).
+	Strict bool
 }
 
 // Log manifest writer: satu pemilik (dipanggil dari jalur yang
@@ -81,6 +89,13 @@ func Open(fs vfs.FS, opts Options) (*Log, *Version, error) {
 	}
 	if opts.CheckpointSize <= 0 {
 		opts.CheckpointSize = DefaultCheckpointSize
+	}
+	if opts.Keyring != nil && opts.Rnd == nil {
+		rnd, err := env.NewCryptoRand()
+		if err != nil {
+			return nil, nil, errs.Wrap(err, "IC7002", "buat sumber acak manifest")
+		}
+		opts.Rnd = rnd
 	}
 
 	version, err := recoverVersion(fs, opts)
@@ -119,15 +134,25 @@ func recoverVersion(fs vfs.FS, opts Options) (*Version, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	hdr, err := decodeHeader(f, name)
+	hdr, err := decodeHeader(f, name, opts)
 	if err != nil {
 		return nil, err
 	}
+	defer hdr.DEK.Zero()
 	if opts.DBUUID != ([16]byte{}) && hdr.DBUUID != opts.DBUUID {
 		return nil, errs.New("IC1003", "db_uuid manifest tidak cocok dengan IDENTITY", nil)
 	}
 
-	rr := wal.NewRecordReaderAt(f, name, headerSize)
+	rr := wal.NewRecordReaderAt(f, name, hdr.DataStart)
+	if hdr.Encrypted {
+		rr.EnableEncryption(wal.Crypt{
+			Header: hdr.Raw,
+			FileID: hdr.FileID,
+			Prefix: hdr.Prefix,
+			DEK:    hdr.DEK,
+		})
+		defer rr.ClearEncryption()
+	}
 	version := NewVersion()
 	for {
 		payload, err := rr.Next()
@@ -135,6 +160,9 @@ func recoverVersion(fs vfs.FS, opts Options) (*Version, error) {
 			break
 		}
 		if err != nil {
+			if errs.Is(err, "IC7001") || errs.Is(err, "IC7002") {
+				return nil, err
+			}
 			return nil, errs.Wrap(err, "IC1003", "replay "+name)
 		}
 		e, err := decodeEdit(payload)
@@ -146,7 +174,12 @@ func recoverVersion(fs vfs.FS, opts Options) (*Version, error) {
 			return nil, errs.Wrap(err, "IC1003", "terapkan edit "+name)
 		}
 	}
-	_ = hdr // uuid sudah dicek di atas
+	if rr.Torn && opts.Strict {
+		if hdr.Encrypted {
+			return nil, errs.New("IC7001", "ekor manifest rusak/tag AEAD tidak valid: "+name, nil)
+		}
+		return nil, errs.New("IC1003", "ekor manifest rusak: "+name, nil)
+	}
 	return version, nil
 }
 
@@ -225,6 +258,9 @@ func (l *Log) Close() error {
 		_ = l.f.Close()
 		l.f = nil
 	}
+	if l.rw != nil {
+		l.rw.ClearEncryption()
+	}
 	return nil
 }
 
@@ -244,30 +280,61 @@ func (l *Log) rotateTo(v *Version) error {
 	if err != nil {
 		return errs.Wrap(err, "IC1003", "buat "+name)
 	}
-	hdr := l.buildHeader(num)
-	if _, err := f.WriteAt(hdr[:], 0); err != nil {
+	cleanup := func() {
 		_ = f.Close()
+		_ = l.fs.Remove(name)
+	}
+
+	hdr, wrapped, crypt, herr := l.buildHeader(num)
+	if herr != nil {
+		_ = f.Close()
+		_ = l.fs.Remove(name)
+		return herr
+	}
+	if crypt != nil {
+		defer crypt.DEK.Zero()
+	}
+	dataStart := int64(headerSize)
+	prefix := hdr[:]
+	if wrapped != nil {
+		prefix = make([]byte, headerPad)
+		copy(prefix, hdr[:])
+		copy(prefix[headerSize:], wrapped)
+		dataStart = headerPad
+	}
+	if _, err := f.WriteAt(prefix, 0); err != nil {
+		cleanup()
 		return errs.Wrap(err, "IC1003", "header "+name)
 	}
-	rw := wal.NewRecordWriterAt(f, headerSize)
+	rw := wal.NewRecordWriterAt(f, dataStart)
+	if crypt != nil {
+		rw.EnableEncryption(*crypt)
+	}
 	if err := rw.Append(encodeEdit(v.CheckpointEdit())); err != nil {
-		_ = f.Close()
+		rw.ClearEncryption()
+		cleanup()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
+		rw.ClearEncryption()
+		cleanup()
 		return errs.Wrap(err, "IC1003", "fsync "+name)
 	}
 
 	oldFile := l.f
+	oldRW := l.rw
 	if err := writeCurrent(l.fs, name); err != nil {
-		_ = f.Close()
+		rw.ClearEncryption()
+		cleanup()
 		return err
 	}
 
 	l.f, l.rw, l.name, l.cur = f, rw, name, v
 	if oldFile != nil {
 		_ = oldFile.Close()
+	}
+	if oldRW != nil {
+		oldRW.ClearEncryption()
 	}
 	return l.removeStale(name)
 }
@@ -379,29 +446,40 @@ func isEmpty(e *Edit) bool {
 		!e.HasGCWatermark && !e.HasFormatUpgrade
 }
 
-// buildHeader menyusun 64 byte header umum (ON_DISK_FORMAT §3), mode
-// tanpa enkripsi (suite_id=0).
-// ponytail: duplikat buildHeader sstable — format terkunci §3; satukan
-// saat enkripsi header dibangun (internal/crypto).
-func (l *Log) buildHeader(num uint64) [headerSize]byte {
-	var h [headerSize]byte
-	copy(h[0:4], magicHeader)
-	h[4] = FileTypeManifest
-	h[5] = 0 // flags
-	binary.LittleEndian.PutUint16(h[6:8], FormatVersion)
-	// suite_id=0, kek_ver=0 (byte 8..15)
-	binary.LittleEndian.PutUint64(h[16:24], num)
-	binary.LittleEndian.PutUint64(h[24:32], l.opts.HLC)
-	// nonce_prefix (8): deterministik dari nomor bila rnd nil
-	if l.opts.Rnd != nil {
-		binary.LittleEndian.PutUint64(h[32:40], l.opts.Rnd.Uint64())
-	} else {
-		binary.LittleEndian.PutUint64(h[32:40], num*0x9E3779B97F4A7C15)
+// buildHeader menyusun header umum 64 byte (ON_DISK_FORMAT §3) dan,
+// bila Keyring aktif, DEK + wrapped_dek manifest baru.
+func (l *Log) buildHeader(num uint64) ([headerSize]byte, []byte, *wal.Crypt, error) {
+	fh := crypto.FileHeader{
+		FileType:  FileTypeManifest,
+		FormatVer: FormatVersion,
+		FileID:    num,
+		HLC:       l.opts.HLC,
+		DBUUID:    l.opts.DBUUID,
 	}
-	// wrapped_dek_len=0 (byte 40..44)
-	copy(h[44:60], l.opts.DBUUID[:])
-	binary.LittleEndian.PutUint32(h[60:64], crc32c.Checksum(h[:60]))
-	return h
+	if l.opts.Keyring == nil {
+		return crypto.BuildHeader(fh), nil, nil, nil
+	}
+	pfx, err := crypto.NewNoncePrefix(l.opts.Rnd)
+	if err != nil {
+		return [headerSize]byte{}, nil, nil, err
+	}
+	dek, err := crypto.NewDEK(l.opts.Rnd)
+	if err != nil {
+		return [headerSize]byte{}, nil, nil, err
+	}
+	wrapped, err := l.opts.Keyring.WrapDEK(&dek, num)
+	if err != nil {
+		dek.Zero()
+		return [headerSize]byte{}, nil, nil, err
+	}
+	fh.Flags = crypto.FlagEncrypted
+	fh.SuiteID = crypto.SuiteAESGCM
+	fh.KekVer = l.opts.Keyring.KekVer()
+	fh.NoncePrefix = pfx
+	fh.WrappedDEKLen = uint32(len(wrapped))
+	hdr := crypto.BuildHeader(fh)
+	crypt := &wal.Crypt{Header: hdr, FileID: num, Prefix: pfx, DEK: dek}
+	return hdr, wrapped, crypt, nil
 }
 
 // manifestHeader hasil dekode header manifest.
@@ -409,36 +487,94 @@ type manifestHeader struct {
 	FileID     uint64
 	CreatedHLC uint64
 	DBUUID     [16]byte
+	Encrypted  bool
+	Prefix     uint64
+	DEK        crypto.DEK
+	Raw        [headerSize]byte
+	DataStart  int64
 }
 
 // decodeHeader memvalidasi header file manifest (magic, tipe, versi,
-// CRC). Posisi baca file tidak berubah (ReadAt).
-func decodeHeader(f vfs.File, name string) (manifestHeader, error) {
-	var raw [headerSize]byte
-	if _, err := f.ReadAt(raw[:], 0); err != nil && !errors.Is(err, io.EOF) {
-		return manifestHeader{}, errs.Wrap(err, "IC1003", "baca header "+name)
-	}
-	if string(raw[0:4]) != string(magicHeader) {
-		return manifestHeader{}, errs.New("IC1003", "magic manifest salah", nil)
-	}
-	if raw[4] != FileTypeManifest {
-		return manifestHeader{}, errs.New("IC1003", "file_type bukan manifest", nil)
-	}
-	if raw[5]&0x01 != 0 {
-		return manifestHeader{}, errs.New("IC1003", "manifest terenkripsi belum didukung", nil)
-	}
-	if ver := binary.LittleEndian.Uint16(raw[6:8]); ver > FormatVersion {
-		return manifestHeader{}, errs.New("IC1003", "format manifest lebih baru dari binary", nil)
-	}
-	if suite := binary.LittleEndian.Uint16(raw[8:10]); suite != 0 {
-		return manifestHeader{}, errs.New("IC1003", "suite enkripsi tidak dikenal", nil)
-	}
-	if want := crc32c.Checksum(raw[:60]); binary.LittleEndian.Uint32(raw[60:64]) != want {
-		return manifestHeader{}, errs.New("IC1003", "header_crc manifest salah", nil)
-	}
+// CRC) dan membuka DEK bila terenkripsi.
+func decodeHeader(f vfs.File, name string, opts Options) (manifestHeader, error) {
 	var h manifestHeader
-	h.FileID = binary.LittleEndian.Uint64(raw[16:24])
-	h.CreatedHLC = binary.LittleEndian.Uint64(raw[24:32])
-	copy(h.DBUUID[:], raw[44:60])
+	var raw [headerSize]byte
+	n, err := f.ReadAt(raw[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return h, errs.Wrap(err, "IC1003", "baca header "+name)
+	}
+	if n < headerSize {
+		return h, errs.New("IC1003", "header manifest terpendek 64 byte", nil)
+	}
+	fh, err := crypto.ParseHeader(raw[:], "IC1003")
+	if err != nil {
+		return h, err
+	}
+	if fh.FileType != FileTypeManifest {
+		return h, errs.New("IC1003", "file_type bukan manifest", nil)
+	}
+	if fh.FormatVer == 0 || fh.FormatVer > FormatVersion {
+		return h, errs.New("IC1003", "format manifest tidak didukung", nil)
+	}
+	h.FileID = fh.FileID
+	h.CreatedHLC = fh.HLC
+	h.DBUUID = fh.DBUUID
+	h.Raw = raw
+	h.DataStart = headerSize
+	if fh.Encrypted() {
+		if fh.Flags&^byte(crypto.FlagEncrypted) != 0 {
+			return h, errs.New("IC1003", "flags header manifest tidak dikenal", nil)
+		}
+		if fh.SuiteID != crypto.SuiteAESGCM {
+			return h, errs.New("IC7001", "suite enkripsi manifest tidak dikenal", nil)
+		}
+		if fh.WrappedDEKLen != crypto.WrappedDEKLen {
+			return h, errs.New("IC7001", "wrapped_dek manifest harus 60 byte", nil)
+		}
+		if fh.NoncePrefix == 0 {
+			return h, errs.New("IC7001", "nonce_prefix manifest nol tidak sah", nil)
+		}
+		if fh.FileID == 0 {
+			return h, errs.New("IC1003", "file_id manifest 0", nil)
+		}
+		st, serr := f.Stat()
+		if serr != nil {
+			return h, errs.Wrap(serr, "IC1003", "stat "+name)
+		}
+		if st.Size < headerPad {
+			return h, errs.New("IC1003", "manifest terenkripsi terlalu pendek", nil)
+		}
+		pad := make([]byte, headerPad-headerSize-crypto.WrappedDEKLen)
+		if _, perr := f.ReadAt(pad, headerSize+crypto.WrappedDEKLen); perr != nil {
+			return h, errs.Wrap(perr, "IC1003", "baca padding header "+name)
+		}
+		for _, b := range pad {
+			if b != 0 {
+				return h, errs.New("IC7001", "padding header manifest tidak nol", nil)
+			}
+		}
+		if opts.Keyring == nil {
+			return h, errs.New("IC7002", "manifest terenkripsi tanpa keyring", nil)
+		}
+		wrapped := make([]byte, crypto.WrappedDEKLen)
+		if _, werr := f.ReadAt(wrapped, headerSize); werr != nil {
+			return h, errs.Wrap(werr, "IC1003", "baca wrapped_dek "+name)
+		}
+		dek, uerr := opts.Keyring.UnwrapDEK(wrapped, fh.FileID, fh.KekVer)
+		if uerr != nil {
+			return h, uerr
+		}
+		h.Encrypted = true
+		h.Prefix = fh.NoncePrefix
+		h.DEK = dek
+		h.DataStart = headerPad
+		return h, nil
+	}
+	if fh.Flags != 0 || fh.SuiteID != 0 || fh.KekVer != 0 || fh.WrappedDEKLen != 0 {
+		return h, errs.New("IC1003", "metadata enkripsi manifest ada tanpa flag", nil)
+	}
+	if opts.Keyring != nil && !opts.AllowPlaintext {
+		return h, errs.New("IC7002", "manifest plaintext ditolak pada mode wajib-enkripsi", nil)
+	}
 	return h, nil
 }

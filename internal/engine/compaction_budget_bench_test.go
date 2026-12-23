@@ -48,7 +48,7 @@ func benchmarkCompactionRun(b *testing.B, bounded bool) {
 		if bounded {
 			budget = estimateCompactionJobBytes(job.inputs, target)
 		}
-		e := &Engine{fs: fs, vs: vs, opts: Options{
+		e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true,
 			TargetFileSize: target, CompactionMemoryBytes: budget,
 		}}
 		b.StartTimer()

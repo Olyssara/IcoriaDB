@@ -18,7 +18,7 @@ func TestDB_autoMemoryProfile_appliesBudgetAndGOMEMLIMIT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := Open("auto", &Options{
+	db, err := Open("auto", &Options{InsecureNoEncryption: true,
 		FS:                vfs.NewMem(),
 		AutoMemoryProfile: true,
 		TotalRAMBytes:     ram,
@@ -43,7 +43,7 @@ func TestDB_autoMemoryProfile_explicitValuesWin(t *testing.T) {
 	orig := debug.SetMemoryLimit(-1)
 	defer debug.SetMemoryLimit(orig)
 
-	db, err := Open("override", &Options{
+	db, err := Open("override", &Options{InsecureNoEncryption: true,
 		FS:                vfs.NewMem(),
 		AutoMemoryProfile: true,
 		TotalRAMBytes:     1 << 30,
@@ -63,14 +63,14 @@ func TestDB_autoMemoryProfile_validation(t *testing.T) {
 	orig := debug.SetMemoryLimit(-1)
 	defer debug.SetMemoryLimit(orig)
 
-	if _, err := Open("negatif", &Options{
+	if _, err := Open("negatif", &Options{InsecureNoEncryption: true,
 		FS:                vfs.NewMem(),
 		AutoMemoryProfile: true,
 		TotalRAMBytes:     -1,
 	}); !errs.Is(err, "IC6002") {
 		t.Fatalf("TotalRAMBytes negatif harus IC6002, dapat %v", err)
 	}
-	if _, err := Open("tanpa-auto", &Options{
+	if _, err := Open("tanpa-auto", &Options{InsecureNoEncryption: true,
 		FS:            vfs.NewMem(),
 		TotalRAMBytes: 1 << 30,
 	}); !errs.Is(err, "IC2004") {

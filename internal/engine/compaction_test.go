@@ -333,7 +333,7 @@ func TestCompaction_outputTerbagi_targetKecil(t *testing.T) {
 	if job == nil {
 		t.Fatal("job tidak terpilih")
 	}
-	e := &Engine{fs: fs, vs: vs, opts: Options{TargetFileSize: 4096}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: 4096}}
 	if err := e.runCompaction(job); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestCompaction_gagalFinish_outputSebelumnyaDibersihkan(t *testing.T) {
 	faulty := vfs.NewFaulty(fs, vfs.Config{FsyncFail: 0.5}, &syncFaultRand{
 		values: []float64{0.9, 0.1},
 	})
-	e := &Engine{fs: faulty, vs: vs, opts: Options{TargetFileSize: 4096}}
+	e := &Engine{fs: faulty, vs: vs, opts: Options{InsecureNoEncryption: true, TargetFileSize: 4096}}
 	if err := e.runCompaction(job); err == nil {
 		t.Fatal("fsync output kedua harus gagal")
 	}
@@ -499,7 +499,7 @@ func TestCompaction_gagalAppend_versiLamaTetap_outputDibersihkan(t *testing.T) {
 
 func TestCompaction_engine_endToEnd_model(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{MemTableSize: 1, L0Trigger: 3, TargetFileSize: 8 << 10, SyncAlways: true})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1, L0Trigger: 3, TargetFileSize: 8 << 10, SyncAlways: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +523,7 @@ func TestCompaction_engine_endToEnd_model(t *testing.T) {
 		t.Fatal(err)
 	}
 	// buka ulang: verifikasi seluruh model
-	e2, err := Open(fs, Options{})
+	e2, err := Open(fs, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}

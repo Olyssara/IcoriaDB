@@ -64,8 +64,16 @@ type Options struct {
 	// BlobThresholdBytes > 0 memisahkan nilai >= ambang ke blob log
 	// (kind BLOB_PTR di SST); 0 = semua nilai inline (default). Negatif ditolak.
 	BlobThresholdBytes int
-	// Keyring mengenkripsi SST; nil mempertahankan mode plaintext lama.
+	// Keyring mengenkripsi semua file data (WAL, manifest, SST, blob);
+	// nil hanya sah dengan InsecureNoEncryption (mode plaintext eksplisit).
 	Keyring *crypto.Keyring
+	// InsecureNoEncryption mengaktifkan mode plaintext eksplisit (uji/
+	// pengembangan/migrasi). Default false = wajib enkripsi at-rest.
+	InsecureNoEncryption bool
+	// AllowPlaintextMigration mengizinkan Open dengan Keyring membaca
+	// manifest/WAL plaintext lama lalu menulis file baru terenkripsi
+	// (jalur migrasi eksplisit `icoriadb encrypt`).
+	AllowPlaintextMigration bool
 	// Rnd sumber nonce/DEK, replayable di simulasi; produksi harus CSPRNG.
 	Rnd env.Rand
 }
@@ -115,6 +123,12 @@ type Engine struct {
 // Open membuka database: manifest → sweep yatim → recovery WAL →
 // memtable aktif berisi replay.
 func Open(fs vfs.FS, opts Options) (*Engine, error) {
+	if opts.Keyring == nil && !opts.InsecureNoEncryption {
+		return nil, errs.New("IC7002", "enkripsi at-rest wajib: sediakan MasterKey/Keyring atau opsi eksplisit InsecureNoEncryption", nil)
+	}
+	if opts.Keyring != nil && opts.InsecureNoEncryption {
+		return nil, errs.New("IC2004", "Keyring dan InsecureNoEncryption tidak boleh dipakai bersamaan", nil)
+	}
 	if opts.BlockCacheBytes < 0 {
 		return nil, errs.New("IC2004", "BlockCacheBytes tidak boleh negatif", nil)
 	}
@@ -178,9 +192,12 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 		opts.MaxFlushBytes = 0
 	}
 	log, version, err := manifest.Open(fs, manifest.Options{
-		DBUUID:     opts.DBUUID,
-		Comparator: "icoria",
-		SyncAlways: true,
+		DBUUID:         opts.DBUUID,
+		Comparator:     "icoria",
+		SyncAlways:     true,
+		Rnd:            opts.Rnd,
+		Keyring:        opts.Keyring,
+		AllowPlaintext: opts.AllowPlaintextMigration,
 	})
 	if err != nil {
 		return nil, err
@@ -192,7 +209,11 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 
 	// recovery WAL: replay batch dengan seq > manifest.LastSeq
-	rec, err := wal.OpenReader("", fs).Recover()
+	rec, err := wal.OpenReaderWithOptions("", fs, wal.ReaderOptions{
+		Keyring:           opts.Keyring,
+		DBUUID:            opts.DBUUID,
+		RequireEncryption: opts.Keyring != nil && !opts.AllowPlaintextMigration,
+	}).Recover()
 	if err != nil {
 		_ = log.Close()
 		return nil, err
@@ -210,6 +231,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	w, err := wal.Open("", fs, wal.Options{
 		SyncAlways: opts.SyncAlways,
 		StartSeq:   maxSeq(rec.LastSeq, lastSeq),
+		Keyring:    opts.Keyring,
+		Rnd:        opts.Rnd,
+		DBUUID:     opts.DBUUID,
 	})
 	if err != nil {
 		_ = log.Close()

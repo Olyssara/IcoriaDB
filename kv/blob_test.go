@@ -8,7 +8,7 @@ import (
 
 func TestDB_blobValueSeparationReopenAndGC(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Open(dir, &Options{
+	db, err := Open(dir, &Options{InsecureNoEncryption: true,
 		MemTableSize:       1,
 		BlobThresholdBytes: 64,
 		SyncAlways:         true,
@@ -41,7 +41,7 @@ func TestDB_blobValueSeparationReopenAndGC(t *testing.T) {
 		t.Fatalf("blob dir = %v, err=%v", entries, err)
 	}
 	// Reopen tanpa opsi blob tetap bisa membaca pointer blob yang ada.
-	db2, err := Open(dir, &Options{})
+	db2, err := Open(dir, &Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
