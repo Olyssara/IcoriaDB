@@ -5,6 +5,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 ### Added
 
 - Enkripsi at-rest wajib default untuk semua jalur data: WAL dan manifest (`format_ver=2`) memakai header umum 64 B + `wrapped_dek` + padding nol 4 KB dan record fisik AEAD dengan AAD `header‖file_id‖offset`; blob log dan SST tetap terenkripsi per record/blok; paket baru `internal/spill` menyediakan file spill sementara terenkripsi dengan DEK efemeral sesi di RAM (`kek_ver=0`, zeroize saat `Close`). `kv.Open`/`engine.Open` menolak database tanpa `Keyring` (`IC7002`); mode plaintext hanya lewat `InsecureNoEncryption` eksplisit dan ditolak bila digabung `MasterKey` (`IC2004`).
@@ -61,4 +63,5 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - Manifest menandai kegagalan append pasca-tulis yang ambigu (`ErrAppendAmbiguous`) agar pemanggil tidak menghapus file yang mungkin sudah dirujuk edit.
 - `MaxFlushBytes` negatif ditolak dengan `IC2004` pada mode flush sinkron maupun worker latar; sebelumnya nilai negatif diabaikan diam-diam tanpa `Env`.
 
-[Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/main...HEAD
+[Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Olyssara/IcoriaDB/releases/tag/v0.1.0

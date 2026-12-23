@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml)
-![Status](https://img.shields.io/badge/status-pre--alpha%20(design)-orange)
+![Status](https://img.shields.io/badge/status-v0.1%20(pre--alpha)-orange)
 ![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8)
 
 > Database relasional **buatan sendiri dari nol dengan Go**: satu binary, ringan, tahan banting, bisa diakses driver **PostgreSQL maupun MySQL**, dengan keamanan **post-quantum (PQC)** sejak awal.
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha (fase desain).** Dokumen menjelaskan visi versi penuh. Yang sudah ada saat ini adalah dokumentasi dan kerangka repo. Server belum berjalan. Status per fitur: ROADMAP dan [TODO](TODO.md).
+**Status: pre-alpha — rilis 0.1 (engine KV embedded).** Engine LSM key-value di paket `kv/` sudah dapat dipakai sebagai library Go dengan WAL, SSTable, compaction latar default, enkripsi at-rest wajib, dan CLI `icoriadb` untuk manajemen kunci/verifikasi. Server SQL dan protokol PostgreSQL/MySQL belum tersedia. Status per fitur: [TODO](TODO.md).
 
 ## Mengapa IcoriaDB
 
