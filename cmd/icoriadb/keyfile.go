@@ -187,7 +187,7 @@ func runKeys(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "error:", errs.Wrap(err, "IC7002", "pasang master key"))
 		return 1
 	}
-	if d, derr := os.Open(dir); derr == nil {
+	if d, derr := os.Open(dir); derr == nil { // #nosec G304 -- dir dari filepath.Dir path master key yang sudah divalidasi.
 		_ = d.Sync()
 		_ = d.Close()
 	}

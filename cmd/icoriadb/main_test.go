@@ -60,7 +60,7 @@ func scanFor(t *testing.T, root string, needles ...[]byte) {
 		if d.IsDir() {
 			return nil
 		}
-		raw, err := os.ReadFile(path) // #nosec G304 -- path hasil WalkDir dalam t.TempDir().
+		raw, err := os.ReadFile(path) // #nosec G122,G304 -- path hasil WalkDir dalam t.TempDir().
 		if err != nil {
 			return err
 		}
@@ -135,7 +135,7 @@ func TestCLI_encryptStatusCheck_danCanaryScan(t *testing.T) {
 	writePlaintextDB(t, dataDir)
 	if err := filepath.WalkDir(dataDir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
-			raw, _ := os.ReadFile(path) // #nosec G304 -- path hasil WalkDir dalam t.TempDir().
+			raw, _ := os.ReadFile(path) // #nosec G122,G304 -- path hasil WalkDir dalam t.TempDir().
 			if bytes.Contains(raw, []byte(cliCanary)) {
 				return nil
 			}
@@ -300,7 +300,7 @@ func TestCLI_startPolicy(t *testing.T) {
 
 func mustReadKey(t *testing.T, path string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(path) // #nosec G304 -- path hasil WalkDir dalam t.TempDir().
+	raw, err := os.ReadFile(path) // #nosec G122,G304 -- path hasil WalkDir dalam t.TempDir().
 	if err != nil {
 		t.Fatal(err)
 	}
