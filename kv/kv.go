@@ -8,6 +8,7 @@ package kv
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -251,16 +252,26 @@ func Open(dir string, opts *Options) (*DB, error) {
 
 // Put tulis satu kunci (atomik, tahan crash).
 func (db *DB) Put(key, value []byte) error {
+	return db.PutContext(context.Background(), key, value)
+}
+
+// PutContext seperti Put, tetapi dapat dibatalkan saat menunggu write stall.
+func (db *DB) PutContext(ctx context.Context, key, value []byte) error {
 	b := db.NewBatch()
 	b.Put(key, value)
-	return db.Apply(b)
+	return db.ApplyContext(ctx, b)
 }
 
 // Delete hapus satu kunci.
 func (db *DB) Delete(key []byte) error {
+	return db.DeleteContext(context.Background(), key)
+}
+
+// DeleteContext seperti Delete, tetapi dapat dibatalkan saat write stall.
+func (db *DB) DeleteContext(ctx context.Context, key []byte) error {
 	b := db.NewBatch()
 	b.Delete(key)
-	return db.Apply(b)
+	return db.ApplyContext(ctx, b)
 }
 
 // Get nilai kunci; ErrNotFound bila tidak ada.
@@ -302,7 +313,14 @@ func (b *Batch) Reset() { b.ops = b.ops[:0] }
 // Apply commit batch: semua atau tidak sama sekali. Nilai kembali nil =
 // dijamin bertahan crash.
 func (db *DB) Apply(b *Batch) error {
-	return mapErr(db.e.Commit(&wal.Batch{Ops: b.ops}))
+	return db.ApplyContext(context.Background(), b)
+}
+
+// ApplyContext seperti Apply, tetapi pembatalan context menghentikan
+// tunggu write stall tanpa menandai database gagal. errors.Is(err,
+// context.Canceled/DeadlineExceeded) tetap dapat diperiksa pemanggil.
+func (db *DB) ApplyContext(ctx context.Context, b *Batch) error {
+	return mapErr(db.e.CommitContext(ctx, &wal.Batch{Ops: b.ops}))
 }
 
 // Snapshot tampilan konsisten pada satu titik.
@@ -391,6 +409,7 @@ type Stats struct {
 	WriteStallCount    uint64
 	WriteStallDuration time.Duration
 	WriteStallTimeouts uint64
+	WriteStallCanceled uint64
 	FlushBufferedBytes int64
 	FlushInProgress    bool
 }
@@ -402,6 +421,7 @@ func (db *DB) Stats() Stats {
 		WriteStallCount:    s.WriteStallCount,
 		WriteStallDuration: s.WriteStallDuration,
 		WriteStallTimeouts: s.WriteStallTimeouts,
+		WriteStallCanceled: s.WriteStallCanceled,
 		FlushBufferedBytes: s.FlushBufferedBytes,
 		FlushInProgress:    s.FlushInProgress,
 	}

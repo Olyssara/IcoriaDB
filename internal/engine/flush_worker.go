@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -75,34 +76,6 @@ func (w *flushWorker) wait() error {
 	return w.err
 }
 
-// waitTimeout seperti wait, tetapi berhenti menunggu setelah timeout.
-// timedOut=false saat pekerjaan selesai (termasuk bersamaan dengan timer)
-// agar commit yang sudah aman dipublikasikan tidak dilaporkan timeout.
-func (w *flushWorker) waitTimeout(timeout time.Duration) (timedOut bool, err error) {
-	w.mu.Lock()
-	done := w.done
-	running := w.active
-	w.mu.Unlock()
-	if running && done != nil {
-		select {
-		case <-done:
-		default:
-			select {
-			case <-done:
-			case <-w.env.Clock().After(timeout):
-				select {
-				case <-done:
-				default:
-					return true, nil
-				}
-			}
-		}
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return false, w.err
-}
-
 func (w *flushWorker) takeResult() (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -121,4 +94,41 @@ func (w *flushWorker) takeResult() (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// waitContext menunggu pekerjaan selesai, timeout opsional, atau context
+// dibatalkan. Hasil kerja tetap diambil pemanggil lewat takeResult agar
+// pembatalan tidak menghilangkan error flush yang sebenarnya.
+func (w *flushWorker) waitContext(ctx context.Context, timeout time.Duration) (timedOut, canceled bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	w.mu.Lock()
+	done := w.done
+	running := w.active
+	w.mu.Unlock()
+	if running && done != nil {
+		var timer <-chan time.Time
+		if timeout > 0 {
+			timer = w.env.Clock().After(timeout)
+		}
+		select {
+		case <-done:
+		case <-timer:
+			select {
+			case <-done:
+			default:
+				return true, false, nil
+			}
+		case <-ctx.Done():
+			select {
+			case <-done:
+			default:
+				return false, true, ctx.Err()
+			}
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return false, false, w.err
 }

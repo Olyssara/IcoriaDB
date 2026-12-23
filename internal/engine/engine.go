@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"math"
 	"sync"
 	"time"
@@ -100,6 +101,7 @@ type Engine struct {
 	stallCount    uint64
 	stallDuration time.Duration
 	stallTimeouts uint64
+	stallCanceled uint64
 }
 
 // Open membuka database: manifest → sweep yatim → recovery WAL →
@@ -285,7 +287,13 @@ func (e *Engine) bufferedBytes() int64 {
 // Waktu tunggu dicatat sebagai write stall pada Stats dan dibatasi
 // WriteStallTimeout bila diopt-in; timeout tidak memasang flushErr sehingga
 // commit dapat diulang setelah flush selesai.
-func (e *Engine) waitFlushLocked() error {
+func (e *Engine) waitFlushLocked(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var started time.Time
 	stalled := e.worker.isRunning()
 	if stalled {
@@ -293,10 +301,10 @@ func (e *Engine) waitFlushLocked() error {
 		e.stallCount++
 	}
 	e.mu.Unlock()
-	timedOut := false
+	timedOut, canceled := false, false
 	var err error
-	if e.opts.WriteStallTimeout > 0 {
-		timedOut, err = e.worker.waitTimeout(e.opts.WriteStallTimeout)
+	if e.opts.WriteStallTimeout > 0 || ctx.Done() != nil {
+		timedOut, canceled, err = e.worker.waitContext(ctx, e.opts.WriteStallTimeout)
 	} else {
 		err = e.worker.wait()
 	}
@@ -307,6 +315,10 @@ func (e *Engine) waitFlushLocked() error {
 	if timedOut {
 		e.stallTimeouts++
 		return errs.New("IC6003", "commit menunggu flush melampaui batas", nil)
+	}
+	if canceled {
+		e.stallCanceled++
+		return err
 	}
 	if err != nil {
 		e.flushErr = err
@@ -336,8 +348,21 @@ func wrapCompactionError(err error) error {
 // memtable. Batch kosong = no-op. Batch yang lulus (nilai kembali nil)
 // dijamin bertahan crash.
 func (e *Engine) Commit(b *wal.Batch) error {
+	return e.CommitContext(context.Background(), b)
+}
+
+// CommitContext seperti Commit, tetapi pembatalan/deadline context
+// menghentikan tunggu kapasitas flush tanpa menandai engine gagal.
+// Commit yang sudah append+fsync WAL sebelum context batal tetap berhasil.
+func (e *Engine) CommitContext(ctx context.Context, b *wal.Batch) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if len(b.Ops) == 0 {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	batchBytes := estimatedBatchBytes(b)
 	for {
@@ -385,7 +410,7 @@ func (e *Engine) Commit(b *wal.Batch) error {
 			needsCapacity := buffered > e.opts.MaxFlushBytes-batchBytes
 			if batchBytes > e.opts.MemTableSize {
 				if len(e.imm) > 0 {
-					if err := e.waitFlushLocked(); err != nil {
+					if err := e.waitFlushLocked(ctx); err != nil {
 						e.mu.Unlock()
 						return err
 					}
@@ -401,7 +426,7 @@ func (e *Engine) Commit(b *wal.Batch) error {
 						e.mu.Unlock()
 						return err
 					}
-					if err := e.waitFlushLocked(); err != nil {
+					if err := e.waitFlushLocked(ctx); err != nil {
 						e.mu.Unlock()
 						return err
 					}
@@ -410,7 +435,7 @@ func (e *Engine) Commit(b *wal.Batch) error {
 				}
 			}
 			if batchBytes <= e.opts.MemTableSize && (needsRotate || needsCapacity) && len(e.imm) > 0 {
-				if err := e.waitFlushLocked(); err != nil {
+				if err := e.waitFlushLocked(ctx); err != nil {
 					e.mu.Unlock()
 					return err
 				}
@@ -427,7 +452,7 @@ func (e *Engine) Commit(b *wal.Batch) error {
 					return err
 				}
 				if needsCapacity {
-					if err := e.waitFlushLocked(); err != nil {
+					if err := e.waitFlushLocked(ctx); err != nil {
 						e.mu.Unlock()
 						return err
 					}
@@ -706,6 +731,8 @@ type Stats struct {
 	WriteStallDuration time.Duration
 	// WriteStallTimeouts jumlah tunggu yang melewati WriteStallTimeout.
 	WriteStallTimeouts uint64
+	// WriteStallCanceled jumlah tunggu yang dibatalkan context pemanggil.
+	WriteStallCanceled uint64
 	// FlushBufferedBytes ukuran logis active + immutable saat snapshot.
 	FlushBufferedBytes int64
 	// FlushInProgress true bila worker flush latar sedang berjalan.
@@ -720,6 +747,7 @@ func (e *Engine) Stats() Stats {
 		WriteStallCount:    e.stallCount,
 		WriteStallDuration: e.stallDuration,
 		WriteStallTimeouts: e.stallTimeouts,
+		WriteStallCanceled: e.stallCanceled,
 	}
 	if !e.closed {
 		s.FlushBufferedBytes = e.bufferedBytes()
