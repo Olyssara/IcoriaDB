@@ -100,6 +100,7 @@ Indeks lengkap: **docs/README.md** · English: docs/en/
 | DATA_ENCODING | Encoding key/baris/tipe, skema, collation |
 | TRANSACTIONS_MVCC | Transaksi, isolasi, GC |
 | QUERY_PLANNER | Planner, statistik, executor |
+| PREPARED_STATEMENTS | Prepared statement API dan SQL-level |
 | CONCURRENCY_MODEL | Model konkurensi dan hirarki kunci |
 | PERFORMANCE_MEMORY | Anggaran memori |
 | REPLICATION_HA | Replikasi dan HA |

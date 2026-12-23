@@ -275,3 +275,29 @@ type DropIndexStmt struct {
 }
 
 func (*DropIndexStmt) stmtNode() {}
+
+// PrepareStmt pernyataan PREPARE name [(tipe, ...)] AS pernyataan.
+// Hanya SELECT/INSERT/UPDATE/DELETE yang dapat dipersiapkan.
+type PrepareStmt struct {
+	Name       string
+	ParamTypes []TypeName
+	Stmt       Statement
+}
+
+func (*PrepareStmt) stmtNode() {}
+
+// ExecuteStmt pernyataan EXECUTE name [(argumen, ...)].
+type ExecuteStmt struct {
+	Name string
+	Args []Expr
+}
+
+func (*ExecuteStmt) stmtNode() {}
+
+// DeallocateStmt pernyataan DEALLOCATE [PREPARE] name|ALL.
+type DeallocateStmt struct {
+	Name string
+	All  bool
+}
+
+func (*DeallocateStmt) stmtNode() {}
