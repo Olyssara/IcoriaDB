@@ -25,6 +25,10 @@ type Options struct {
 	// MaxFlushBytes batas total ukuran logis active + immutable selama
 	// flush latar. 0 = dua kali MemTableSize.
 	MaxFlushBytes int64
+	// WriteStallTimeout batas tunggu commit saat antrean flush latar penuh.
+	// 0 = tunggu tanpa batas (perilaku lama). Negatif ditolak; nilai positif
+	// memerlukan Env/worker latar dan mengembalikan IC6003 saat terlampaui.
+	WriteStallTimeout time.Duration
 	// FlushRateBytesPerSecond membatasi byte write SST flush latar; 0 = nonaktif.
 	// Wajib dipasangkan dengan FlushBurstBytes dan Env.
 	FlushRateBytesPerSecond int64
@@ -92,6 +96,10 @@ type Engine struct {
 	blockCache  *blockcache.Cache
 	readers     *readerCache
 	compactErr  error
+
+	stallCount    uint64
+	stallDuration time.Duration
+	stallTimeouts uint64
 }
 
 // Open membuka database: manifest → sweep yatim → recovery WAL →
@@ -102,6 +110,12 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 	if opts.CompactionMemoryBytes < 0 {
 		return nil, errs.New("IC2004", "CompactionMemoryBytes tidak boleh negatif", nil)
+	}
+	if opts.WriteStallTimeout < 0 {
+		return nil, errs.New("IC2004", "WriteStallTimeout tidak boleh negatif", nil)
+	}
+	if opts.WriteStallTimeout > 0 && opts.Env == nil {
+		return nil, errs.New("IC2004", "WriteStallTimeout memerlukan Env dan worker latar", nil)
 	}
 	for _, compression := range opts.CompressionByLevel {
 		if compression != sstable.CompressionNone && compression != sstable.CompressionZSTD {
@@ -268,10 +282,32 @@ func (e *Engine) bufferedBytes() int64 {
 }
 
 // waitFlushLocked menunggu tanpa menahan mutex; mu tetap dipegang saat kembali.
+// Waktu tunggu dicatat sebagai write stall pada Stats dan dibatasi
+// WriteStallTimeout bila diopt-in; timeout tidak memasang flushErr sehingga
+// commit dapat diulang setelah flush selesai.
 func (e *Engine) waitFlushLocked() error {
+	var started time.Time
+	stalled := e.worker.isRunning()
+	if stalled {
+		started = e.worker.env.Clock().Now()
+		e.stallCount++
+	}
 	e.mu.Unlock()
-	err := e.worker.wait()
+	timedOut := false
+	var err error
+	if e.opts.WriteStallTimeout > 0 {
+		timedOut, err = e.worker.waitTimeout(e.opts.WriteStallTimeout)
+	} else {
+		err = e.worker.wait()
+	}
 	e.mu.Lock()
+	if stalled {
+		e.stallDuration += e.worker.env.Clock().Since(started)
+	}
+	if timedOut {
+		e.stallTimeouts++
+		return errs.New("IC6003", "commit menunggu flush melampaui batas", nil)
+	}
 	if err != nil {
 		e.flushErr = err
 		return errs.Wrap(err, "IC1003", "flush latar gagal; buka ulang sebelum menulis")
@@ -660,6 +696,38 @@ func (e *Engine) BlockCacheStats() (hits, misses, bytes int64) {
 		return 0, 0, 0
 	}
 	return e.blockCache.Hits(), e.blockCache.Misses(), e.blockCache.Bytes()
+}
+
+// Stats snapshot operabilitas flush latar dan write stall.
+type Stats struct {
+	// WriteStallCount jumlah commit yang menunggu flush latar yang berjalan.
+	WriteStallCount uint64
+	// WriteStallDuration akumulasi waktu tunggu commit tersebut.
+	WriteStallDuration time.Duration
+	// WriteStallTimeouts jumlah tunggu yang melewati WriteStallTimeout.
+	WriteStallTimeouts uint64
+	// FlushBufferedBytes ukuran logis active + immutable saat snapshot.
+	FlushBufferedBytes int64
+	// FlushInProgress true bila worker flush latar sedang berjalan.
+	FlushInProgress bool
+}
+
+// Stats mengembalikan snapshot metrik flush dan write stall.
+func (e *Engine) Stats() Stats {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := Stats{
+		WriteStallCount:    e.stallCount,
+		WriteStallDuration: e.stallDuration,
+		WriteStallTimeouts: e.stallTimeouts,
+	}
+	if !e.closed {
+		s.FlushBufferedBytes = e.bufferedBytes()
+	}
+	if e.worker != nil {
+		s.FlushInProgress = e.worker.isRunning()
+	}
+	return s
 }
 
 // getSST versi terbaru kunci (snap penuh) dari satu SST; bloom menyaring
