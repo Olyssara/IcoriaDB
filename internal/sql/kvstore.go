@@ -47,6 +47,12 @@ func (s *KVStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) 
 // menyalin key/value yang disimpan setelah kembali. Mengembalikan false
 // dari callback menghentikan iterasi lebih awal tanpa error.
 func (s *KVStore) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error {
+	return s.ScanRange(ctx, prefix, PrefixEnd(prefix), fn)
+}
+
+// ScanRange memindai entri dengan lower <= kunci < upper dalam urutan
+// menaik memakai snapshot. upper nil berarti tanpa batas atas.
+func (s *KVStore) ScanRange(ctx context.Context, lower, upper []byte, fn func(key, value []byte) (bool, error)) error {
 	if s == nil || s.DB == nil {
 		return errs.New("IC2004", "DB KV nil", nil)
 	}
@@ -58,7 +64,7 @@ func (s *KVStore) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, va
 		return err
 	}
 	defer snap.Release()
-	it, err := snap.NewIterator(prefix, PrefixEnd(prefix))
+	it, err := snap.NewIterator(lower, upper)
 	if err != nil {
 		return err
 	}

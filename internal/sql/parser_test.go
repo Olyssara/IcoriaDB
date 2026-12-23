@@ -330,6 +330,41 @@ func TestParser_dropDanBanyakPernyataan(t *testing.T) {
 	}
 }
 
+func TestParser_createDropIndex(t *testing.T) {
+	idx := mustParseOne(t, "CREATE UNIQUE INDEX IF NOT EXISTS app.idx_nama ON app.barang (nama, kategori)", Postgres).(*CreateIndexStmt)
+	if !idx.Unique || !idx.IfNotExists || !reflect.DeepEqual(idx.Name, QualifiedName{"app", "idx_nama"}) ||
+		!reflect.DeepEqual(idx.Table, QualifiedName{"app", "barang"}) || !reflect.DeepEqual(idx.Columns, []string{"nama", "kategori"}) {
+		t.Fatalf("create index = %+v", idx)
+	}
+	my := mustParseOne(t, "CREATE INDEX `idx` ON `t` (`a`)", MySQL).(*CreateIndexStmt)
+	if my.Unique || my.IfNotExists || !reflect.DeepEqual(my.Name, QualifiedName{"idx"}) ||
+		!reflect.DeepEqual(my.Table, QualifiedName{"t"}) || !reflect.DeepEqual(my.Columns, []string{"a"}) {
+		t.Fatalf("create index mysql = %+v", my)
+	}
+	drop := mustParseOne(t, "DROP INDEX IF EXISTS idx_nama", Postgres).(*DropIndexStmt)
+	if !drop.IfExists || !reflect.DeepEqual(drop.Name, QualifiedName{"idx_nama"}) || len(drop.Table) != 0 {
+		t.Fatalf("drop index = %+v", drop)
+	}
+	dropOn := mustParseOne(t, "DROP INDEX idx_nama ON app.barang", MySQL).(*DropIndexStmt)
+	if dropOn.IfExists || !reflect.DeepEqual(dropOn.Name, QualifiedName{"idx_nama"}) || !reflect.DeepEqual(dropOn.Table, QualifiedName{"app", "barang"}) {
+		t.Fatalf("drop index on = %+v", dropOn)
+	}
+	for _, src := range []string{
+		"CREATE INDEX idx ON t",
+		"CREATE INDEX idx ON t ()",
+		"CREATE INDEX ON t (a)",
+		"CREATE UNIQUE TABLE t (a INT)",
+		"DROP INDEX",
+		"DROP INDEX IF idx",
+		"DROP FOO x",
+		"CREATE FOO x",
+	} {
+		if _, err := Parse(src, Postgres); err == nil {
+			t.Fatalf("sintaks %q seharusnya error", src)
+		}
+	}
+}
+
 func TestParser_dialek(t *testing.T) {
 	// Backtick hanya MySQL.
 	my := mustParseOne(t, "SELECT `x` FROM `t` WHERE x = ?", MySQL).(*SelectStmt)
@@ -417,6 +452,8 @@ func FuzzParse(f *testing.F) {
 		{"INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y') RETURNING a", 0},
 		{"UPDATE t SET a = a + 1 WHERE id = $1; DELETE FROM t WHERE id = $2", 0},
 		{"CREATE TABLE IF NOT EXISTS t (id INT PRIMARY KEY, n VARCHAR(10) NOT NULL)", 1},
+		{"CREATE UNIQUE INDEX IF NOT EXISTS idx_t_n ON t (n)", 0},
+		{"DROP INDEX IF EXISTS idx_t_n", 1},
 		{"DROP TABLE IF EXISTS t", 0},
 		{"SELECT `a` FROM t WHERE x = ? # c\n", 1},
 		{"SELECT 'tidak ditutup", 0},
