@@ -1,7 +1,10 @@
 package kv
 
 import (
+	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,5 +51,93 @@ func TestDB_stats_initialSnapshot(t *testing.T) {
 	}
 	if s.FlushBufferedBytes <= 0 {
 		t.Fatalf("FlushBufferedBytes=%d, mau positif setelah Put", s.FlushBufferedBytes)
+	}
+}
+
+type gateKVCreateFS struct {
+	vfs.FS
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (fs *gateKVCreateFS) releaseFlush() { fs.once.Do(func() { close(fs.release) }) }
+
+func (fs *gateKVCreateFS) Create(name string) (vfs.File, error) {
+	if strings.HasPrefix(name, "sst/") {
+		select {
+		case fs.entered <- struct{}{}:
+		default:
+		}
+		<-fs.release
+	}
+	return fs.FS.Create(name)
+}
+
+func TestDB_applyContext_cancelWhileStalled_thenRetry(t *testing.T) {
+	base := vfs.NewMem()
+	fs := &gateKVCreateFS{FS: base, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	db, err := Open(t.TempDir(), &Options{
+		FS:              fs,
+		BackgroundFlush: true,
+		MemTableSize:    64,
+		MaxFlushBytes:   120,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		fs.releaseFlush()
+		_ = db.Close()
+	}()
+	if err := db.Put([]byte("a"), []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put([]byte("b"), []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fs.entered:
+	case <-time.After(time.Second):
+		t.Fatal("flush worker tidak mulai")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- db.PutContext(ctx, []byte("c"), []byte("c")) }()
+	deadline := time.Now().Add(time.Second)
+	for db.Stats().WriteStallCount != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("PutContext tidak masuk write stall")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PutContext = %v, mau context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("PutContext tidak kembali setelah cancel")
+	}
+	if _, err := db.Get([]byte("c")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get(c) setelah cancel = %v, mau ErrNotFound", err)
+	}
+	if s := db.Stats(); s.WriteStallCanceled != 1 || s.WriteStallTimeouts != 0 {
+		t.Fatalf("stats canceled=%d timeout=%d, mau 1/0", s.WriteStallCanceled, s.WriteStallTimeouts)
+	}
+	fs.releaseFlush()
+	deadline = time.Now().Add(time.Second)
+	for db.Stats().FlushInProgress {
+		if time.Now().After(deadline) {
+			t.Fatal("flush tidak selesai")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := db.Put([]byte("c"), []byte("c")); err != nil {
+		t.Fatalf("retry Put: %v", err)
+	}
+	if got, err := db.Get([]byte("c")); err != nil || string(got) != "c" {
+		t.Fatalf("Get(c) = %q, %v", got, err)
 	}
 }
