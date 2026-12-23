@@ -89,3 +89,7 @@ Format: Konteks, Keputusan, Konsekuensi. Status: Diusulkan / Diterima / Digantik
 ## ADR-0022: Enkripsi blok SST v2
 
 **Diterima.** SST terenkripsi memakai AES-256-GCM dengan DEK acak per file, dibungkus Keyring; nonce adalah `nonce_prefix‖block_offset`. AAD mengikat header 64 B, `file_id`, offset, dan byte compression. Byte compression tetap jelas untuk framing dan CRC, tetapi ikut terautentikasi sebagai AAD. Writer menaikkan versi SST ke v2; reader tetap menerima SST plaintext v1 tanpa migrasi otomatis. Batas offset nonce 32-bit membatasi SST terenkripsi di bawah 4 GiB. Keputusan ini hanya mengimplementasikan lapisan SST; bukan klaim bahwa WAL/manifest/blob telah terenkripsi atau enkripsi sudah wajib/default. Lihat [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md) dan [ENCRYPTION.md](ENCRYPTION.md).
+
+## ADR-0023: Kompresi blok LZ4 memakai `pierrec/lz4/v4`
+
+**Diterima.** Menambahkan `github.com/pierrec/lz4/v4` ke allowlist dependency untuk kompresi blok SST (`compression=1`) agar opsi `CompressionByLevel` dapat memakai LZ4 selain zstd. Library murni Go, tanpa cgo, dan compatible dengan target binary statis. Payload blok LZ4 diawali varint/uint32 little-endian ukuran asli untuk alokasi tepat dan penegakan batas dekompresi 64 MiB; blok yang tidak mengecil tetap disimpan `compression=0`. Kompresi tetap dilakukan sebelum enkripsi dan nilai compression ikut AAD AEAD. Lihat [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md) dan [ENCRYPTION.md](ENCRYPTION.md).

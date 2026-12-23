@@ -17,6 +17,9 @@ func FuzzSSTable_decodeBlock(f *testing.F) {
 	if z, err := appendBlockWith(seed, CompressionZSTD); err == nil {
 		f.Add(z)
 	}
+	if z, err := appendBlockWith(seed, CompressionLZ4); err == nil {
+		f.Add(z)
+	}
 	f.Add([]byte{})
 	f.Add([]byte{0, 0, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, raw []byte) {

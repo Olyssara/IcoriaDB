@@ -18,6 +18,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - Uji fault flush latar: kegagalan create/write/sync SST dan append/sync manifest; commit terdahulu harus pulih dari WAL setelah reopen.
 - Dukungan kompresi blok `zstd` opt-in di `internal/sstable` memakai `klauspost/compress` (kompres-sebelum-enkripsi, fallback none bila tidak mengecil, batas dekompresi 64 MB).
 - Wiring opsi `CompressionByLevel` pada API embedded: flush memakai level 0, compaction memakai kompresi level tujuan.
+- Kompresi blok LZ4 (`CompressionLZ4`, nilai blok `1`) memakai `github.com/pierrec/lz4/v4` (ADR-0023): prefix ukuran asli 4 byte, fallback `none` bila tidak mengecil, dukungan dengan enkripsi, validasi payload rusak, dan batas dekompresi 64 MiB; tersedia lewat `CompressionByLevel` engine/kv.
 - Opsi `BackgroundFlush` eksperimental: satu worker flush, maksimum satu memtable immutable, commit menunggu kapasitas, `Close` drain; default tetap sinkron.
 - Batas debt flush logis `MaxFlushBytes` (default `2*MemTableSize`) untuk active + immutable; commit menunggu kapasitas sebelum append WAL.
 - Kode `IC2007` untuk penolakan batch yang melebihi anggaran debt flush.
