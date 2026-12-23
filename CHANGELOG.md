@@ -38,6 +38,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 ### Changed
 
 - Benchmark mikro dan YCSB diperbarui setelah cache reader SST ber-refcount: `bench/README.md` kini mencatat baseline awal dan hasil terkini (GetSST ~28x, ScanSeek ~5.6x, YCSB WorkloadC ~11 µs/op), dengan catatan bahwa angka tersebut belum mengukur RSS proses maupun overhead metadata block cache.
+- Evaluasi overhead metadata block cache di `bench/README.md`: pada anggaran payload 16 MiB, heap Go bertambah ~22.8% untuk blok 512 B, ~2.9% untuk 4 KiB, dan ~0.8% untuk 16 KiB (bukan RSS proses penuh); `BlockCacheBytes` tetap opt-in dan `AutoMemoryProfile` mengisi anggaran cache dari profil.
 
 ### Fixed
 
