@@ -145,6 +145,10 @@ Perbandingan utama:
 
 ## Catatan metodologi
 
+- Semua benchmark membuka database dengan `InsecureNoEncryption: true`
+  eksplisit agar mengukur overhead engine tanpa enkripsi; angka tabel adalah
+  snapshot historis sebelum enkripsi wajib dan flush/compaction latar default,
+  jadi ukur ulang sebelum membandingkan perubahan baru.
 - Benchmark memakai `testing.B` dan `-benchmem`; alokasi per operasi
   termasuk operasi API publik (mis. `Get` menyalin value).
 - YCSB tidak durable (`SyncAlways=false`) dan tidak memakai block cache;

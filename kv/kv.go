@@ -77,17 +77,27 @@ const (
 type Options struct {
 	// MemTableSize batas memtable sebelum flush (default 16 MB).
 	MemTableSize int64
-	// BackgroundFlush mengaktifkan satu worker flush latar. Saat satu
-	// memtable immutable tertahan, commit menunggu batas byte tersedia.
+	// BackgroundFlush dipertahankan untuk kompatibilitas. Worker flush latar
+	// aktif secara default; gunakan DisableBackgroundFlush untuk memaksa
+	// flush sinkron (kompatibilitas perilaku lama).
 	BackgroundFlush bool
-	// BackgroundCompaction menjalankan satu job compaction di worker latar
-	// (memerlukan BackgroundFlush agar Env tersedia; default sinkron).
+	// DisableBackgroundFlush memaksa flush sinkron. Saat aktif, compaction
+	// latar juga tidak berjalan dan WriteStallTimeout positif ditolak.
+	DisableBackgroundFlush bool
+	// BackgroundCompaction dipertahankan untuk kompatibilitas. Compaction
+	// latar aktif secara default bersama flush latar; gunakan
+	// DisableBackgroundCompaction untuk memaksa compaction sinkron.
+	// Nilai true bersama DisableBackgroundFlush tetap ditolak IC2004.
 	BackgroundCompaction bool
+	// DisableBackgroundCompaction memaksa compaction sinkron sementara
+	// flush latar tetap berjalan.
+	DisableBackgroundCompaction bool
 	// MaxFlushBytes batas logis active + immutable; 0 = 2*MemTableSize.
-	// Hanya berlaku saat BackgroundFlush aktif.
+	// Berlaku saat worker flush latar aktif.
 	MaxFlushBytes int64
 	// WriteStallTimeout batas tunggu commit saat antrean flush latar penuh.
-	// 0 = tanpa batas (default); hanya berlaku saat BackgroundFlush aktif.
+	// 0 = tanpa batas (default); berlaku saat flush latar aktif (default,
+	// nonaktif dengan DisableBackgroundFlush).
 	// Timeout dibungkus ErrWriteStall dan commit dapat diulang.
 	WriteStallTimeout time.Duration
 	// SyncAlways fsync WAL tiap commit (default true). false hanya
@@ -173,8 +183,18 @@ func Open(dir string, opts *Options) (*DB, error) {
 	if len(opts.MasterKey) != 0 && len(opts.MasterKey) != 32 {
 		return nil, errs.New("IC7002", "master key harus 32 byte", nil)
 	}
-	if opts.BackgroundCompaction && !opts.BackgroundFlush {
-		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan BackgroundFlush", nil)
+	if opts.BackgroundCompaction && opts.DisableBackgroundCompaction {
+		return nil, errs.New("IC2004", "BackgroundCompaction dan DisableBackgroundCompaction tidak boleh bersamaan", nil)
+	}
+	backgroundFlush := !opts.DisableBackgroundFlush
+	if opts.BackgroundCompaction && !backgroundFlush {
+		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan BackgroundFlush (aktif secara default)", nil)
+	}
+	backgroundCompaction := backgroundFlush && !opts.DisableBackgroundCompaction
+	if opts.AllowPlaintextMigration {
+		// Migrasi enkripsi menulis ulang seluruh SST secara sinkron.
+		backgroundFlush = false
+		backgroundCompaction = false
 	}
 	var budget config.MemoryBudget
 	memTableSize := opts.MemTableSize
@@ -215,8 +235,8 @@ func Open(dir string, opts *Options) (*DB, error) {
 	var keyring *crypto.Keyring
 	var rnd env.Rand
 	var workerEnv env.Env
-	if opts.BackgroundFlush {
-		realEnv, err := env.NewReal(dir)
+	if backgroundFlush {
+		realEnv, err := env.NewRealWithFS(fs)
 		if err != nil {
 			_ = lock.release(fs)
 			return nil, mapErr(err)
@@ -240,21 +260,21 @@ func Open(dir string, opts *Options) (*DB, error) {
 		}
 	}
 	e, err := engine.Open(fs, engine.Options{
-		MemTableSize:            memTableSize,
-		MaxFlushBytes:           opts.MaxFlushBytes,
-		WriteStallTimeout:       opts.WriteStallTimeout,
-		SyncAlways:              opts.SyncAlways,
-		BitsPerKey:              opts.BitsPerKey,
-		BlockCacheBytes:         blockCacheBytes,
-		CompressionByLevel:      opts.CompressionByLevel,
-		CompactionMemoryBytes:   opts.CompactionMemoryBytes,
-		BlobThresholdBytes:      opts.BlobThresholdBytes,
-		BackgroundCompaction:    opts.BackgroundCompaction,
-		Keyring:                 keyring,
-		InsecureNoEncryption:    opts.InsecureNoEncryption,
-		AllowPlaintextMigration: opts.AllowPlaintextMigration,
-		Rnd:                     rnd,
-		Env:                     workerEnv,
+		MemTableSize:                memTableSize,
+		MaxFlushBytes:               opts.MaxFlushBytes,
+		WriteStallTimeout:           opts.WriteStallTimeout,
+		SyncAlways:                  opts.SyncAlways,
+		BitsPerKey:                  opts.BitsPerKey,
+		BlockCacheBytes:             blockCacheBytes,
+		CompressionByLevel:          opts.CompressionByLevel,
+		CompactionMemoryBytes:       opts.CompactionMemoryBytes,
+		BlobThresholdBytes:          opts.BlobThresholdBytes,
+		DisableBackgroundCompaction: !backgroundCompaction,
+		Keyring:                     keyring,
+		InsecureNoEncryption:        opts.InsecureNoEncryption,
+		AllowPlaintextMigration:     opts.AllowPlaintextMigration,
+		Rnd:                         rnd,
+		Env:                         workerEnv,
 	})
 	if err != nil {
 		if keyring != nil {

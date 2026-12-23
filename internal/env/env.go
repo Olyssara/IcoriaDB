@@ -54,6 +54,13 @@ func NewReal(dataDir string) (*RealEnv, error) {
 	if err != nil {
 		return nil, err
 	}
+	return NewRealWithFS(fs)
+}
+
+// NewRealWithFS membuat Env produksi dengan filesystem yang sudah dimiliki
+// pemanggil. Dipakai saat engine memakai FS kustom (mis. vfs.MemFS pada
+// pengujian) agar pembuatan Env latar tidak menyentuh direktori OS.
+func NewRealWithFS(fs vfs.FS) (*RealEnv, error) {
 	rnd, err := NewCryptoRand()
 	if err != nil {
 		return nil, err

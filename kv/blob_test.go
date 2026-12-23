@@ -10,6 +10,7 @@ func TestDB_blobValueSeparationReopenAndGC(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir, &Options{InsecureNoEncryption: true,
 		MemTableSize:       1,
+		MaxFlushBytes:      1 << 20,
 		BlobThresholdBytes: 64,
 		SyncAlways:         true,
 	})

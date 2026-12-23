@@ -172,9 +172,10 @@ func ycsbBench(b *testing.B, w ycsbWorkload) {
 		dir = "data"
 	}
 	db := openBenchDB(b, dir, &kv.Options{
-		FS:           fs,
-		MemTableSize: 64 << 10,
-		SyncAlways:   false,
+		FS:                   fs,
+		MemTableSize:         64 << 10,
+		InsecureNoEncryption: true,
+		SyncAlways:           false,
 	})
 	seedRecords(b, db, records, value)
 

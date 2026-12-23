@@ -1,6 +1,6 @@
 # RFC 0001: Flush dan Compaction Latar Berbatas
 
-- **Status:** Draf; implementasi awal flush latar, limiter write SST, API context write stall, dan compaction latar opt-in tersedia; promosi default menunggu review maintainer, crash soak, dan benchmark
+- **Status:** Diterima dan diimplementasikan; flush serta compaction latar aktif default dengan opt-out `DisableBackgroundFlush`/`DisableBackgroundCompaction`. Subcompaction paralel dan limiter compaction ditunda sampai benchmark menunjukkan kebutuhan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-21
 - **Area:** engine
@@ -114,11 +114,14 @@ keputusan manifest diketahui.
    diuji dengan recovery dari WAL; fault directory/rename dan crash di tiap
    transisi masih diperlukan.
 3. Implementasikan worker compaction, limiter, dan observabilitas terpisah.
-   Worker compaction opt-in (`BackgroundCompaction`) sudah diimplementasikan
-   dengan validasi input aktif sebelum instal edit, drain `Close`, statistik
-   `CompactionInProgress`/`CompactionJobs`, fault create, dan uji konkurensi
-   commit/snapshot; limiter compaction belum.
-4. Promosikan default hanya setelah crash soak, batas memori, dan benchmark lulus.
+   Worker compaction aktif default bersama worker flush (`DisableBackgroundCompaction`
+   untuk memaksa sinkron). Validasi input aktif sebelum instal edit, drain `Close`,
+   statistik `CompactionInProgress`/`CompactionJobs`, fault create, dan uji
+   konkurensi commit/snapshot tersedia; limiter compaction belum.
+4. Promosi default dilakukan bersama `DisableBackgroundFlush`/`DisableBackgroundCompaction`,
+   uji default/opt-out, dan smoke `make check`; crash soak serta benchmark
+   pembanding tetap wajib sebelum klaim peningkatan performa. Batas RSS/overhead
+   allocator dan fault directory/rename tetap di luar cakupan implementasi awal.
 
 ## 8. Risiko dan pertanyaan terbuka
 

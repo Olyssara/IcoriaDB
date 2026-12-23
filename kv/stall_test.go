@@ -18,8 +18,8 @@ func TestDB_writeStallTimeout_requiresBackgroundFlush(t *testing.T) {
 		opts    Options
 		wantErr string
 	}{
-		{"positif tanpa background", Options{InsecureNoEncryption: true, FS: vfs.NewMem(), WriteStallTimeout: time.Second}, "IC2004"},
-		{"negatif", Options{InsecureNoEncryption: true, FS: vfs.NewMem(), WriteStallTimeout: -time.Second}, "IC2004"},
+		{"positif tanpa background", Options{InsecureNoEncryption: true, FS: vfs.NewMem(), DisableBackgroundFlush: true, WriteStallTimeout: time.Second}, "IC2004"},
+		{"negatif", Options{InsecureNoEncryption: true, FS: vfs.NewMem(), DisableBackgroundFlush: true, WriteStallTimeout: -time.Second}, "IC2004"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Open("stall", &tc.opts); !errs.Is(err, tc.wantErr) {
@@ -30,9 +30,22 @@ func TestDB_writeStallTimeout_requiresBackgroundFlush(t *testing.T) {
 }
 
 func TestDB_backgroundCompaction_requiresBackgroundFlush(t *testing.T) {
-	_, err := Open("bgcompaction", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), BackgroundCompaction: true})
+	_, err := Open("bgcompaction", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), BackgroundCompaction: true, DisableBackgroundFlush: true})
 	if !errs.Is(err, "IC2004") {
 		t.Fatalf("Open harus menolak BackgroundCompaction tanpa BackgroundFlush dengan IC2004, dapat %v", err)
+	}
+	if _, err := Open("bgcompaction-conflict", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), BackgroundCompaction: true, DisableBackgroundCompaction: true}); !errs.Is(err, "IC2004") {
+		t.Fatalf("Open harus menolak BackgroundCompaction dengan DisableBackgroundCompaction (IC2004), dapat %v", err)
+	}
+}
+
+func TestDB_writeStallTimeout_positiveAllowedByDefault(t *testing.T) {
+	db, err := Open("stall-default", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), WriteStallTimeout: time.Second})
+	if err != nil {
+		t.Fatalf("WriteStallTimeout positif harus diterima dengan flush latar default: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

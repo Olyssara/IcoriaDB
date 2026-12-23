@@ -22,7 +22,7 @@ func openDB(t *testing.T) (*DB, *vfs.MemFS) {
 
 func TestDB_blockCacheConfiguredAndNegativeRejected(t *testing.T) {
 	fs := vfs.NewMem()
-	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, MemTableSize: 1, BlockCacheBytes: 1 << 20})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, MemTableSize: 1, MaxFlushBytes: 1 << 20, BlockCacheBytes: 1 << 20, DisableBackgroundFlush: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestDB_batchAtomik_semuaAtauTidak(t *testing.T) {
 func TestDB_flushOtomatis_dataBertahanLintaSST(t *testing.T) {
 	fs := vfs.NewMem()
 	// ambang kecil: 3 flush cepat
-	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, SyncAlways: true, MemTableSize: 1})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, SyncAlways: true, MemTableSize: 1, MaxFlushBytes: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestDB_reopen_dataBertahan(t *testing.T) {
 func TestDB_SSTterenkripsi_reopenDanKeyWajib(t *testing.T) {
 	fs := vfs.NewMem()
 	master := bytes.Repeat([]byte{0x5a}, 32)
-	opts := &Options{FS: fs, SyncAlways: true, MemTableSize: 1, MasterKey: master}
+	opts := &Options{FS: fs, SyncAlways: true, MemTableSize: 1, MaxFlushBytes: 1 << 20, MasterKey: master}
 	db, err := Open("data", opts)
 	if err != nil {
 		t.Fatal(err)

@@ -33,9 +33,10 @@ func preloadMem(tb testing.TB, db *kv.DB, n int, value []byte) [][]byte {
 func BenchmarkMicro_PutMemtable(b *testing.B) {
 	fs := vfs.NewMem()
 	db := openBenchDB(b, "data", &kv.Options{
-		FS:           fs,
-		MemTableSize: 1 << 30,
-		SyncAlways:   false,
+		FS:                   fs,
+		MemTableSize:         1 << 30,
+		InsecureNoEncryption: true,
+		SyncAlways:           false,
 	})
 	key := []byte("bench-key")
 	value := bytes.Repeat([]byte("v"), defaultValueSize)
@@ -56,9 +57,10 @@ func BenchmarkMicro_PutMemtable(b *testing.B) {
 func BenchmarkMicro_GetMemtable(b *testing.B) {
 	fs := vfs.NewMem()
 	db := openBenchDB(b, "data", &kv.Options{
-		FS:           fs,
-		MemTableSize: 1 << 30,
-		SyncAlways:   false,
+		FS:                   fs,
+		MemTableSize:         1 << 30,
+		InsecureNoEncryption: true,
+		SyncAlways:           false,
 	})
 	value := bytes.Repeat([]byte("v"), defaultValueSize)
 	keys := preloadMem(b, db, 2000, value)
@@ -84,9 +86,10 @@ func reopenSST(b *testing.B, cacheBytes int64) (*kv.DB, [][]byte) {
 	fs := vfs.NewMem()
 	value := bytes.Repeat([]byte("v"), defaultValueSize)
 	opts := &kv.Options{
-		FS:           fs,
-		MemTableSize: 64 << 10,
-		SyncAlways:   false,
+		FS:                   fs,
+		MemTableSize:         64 << 10,
+		InsecureNoEncryption: true,
+		SyncAlways:           false,
 	}
 	db := openBenchDB(b, "data", opts)
 	keys := preloadMem(b, db, 2000, value)
@@ -170,9 +173,10 @@ func BenchmarkMicro_BatchApply(b *testing.B) {
 		b.Run("size="+strconv.Itoa(size), func(b *testing.B) {
 			fs := vfs.NewMem()
 			db := openBenchDB(b, "data", &kv.Options{
-				FS:           fs,
-				MemTableSize: 1 << 30,
-				SyncAlways:   false,
+				FS:                   fs,
+				MemTableSize:         1 << 30,
+				InsecureNoEncryption: true,
+				SyncAlways:           false,
 			})
 			value := bytes.Repeat([]byte("v"), defaultValueSize)
 			keys := make([][]byte, size)
@@ -203,8 +207,9 @@ func BenchmarkMicro_BatchApply(b *testing.B) {
 func BenchmarkMicro_PutSyncAlways(b *testing.B) {
 	dir := b.TempDir()
 	db := openBenchDB(b, dir, &kv.Options{
-		MemTableSize: 1 << 30,
-		SyncAlways:   true,
+		MemTableSize:         1 << 30,
+		InsecureNoEncryption: true,
+		SyncAlways:           true,
 	})
 	key := []byte("bench-key")
 	value := bytes.Repeat([]byte("v"), defaultValueSize)
