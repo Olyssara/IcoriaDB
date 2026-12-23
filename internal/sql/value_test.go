@@ -76,7 +76,7 @@ func TestDecimal_parsingAritmetikaDanPembulatan(t *testing.T) {
 			t.Fatalf("ParseDecimal(%q) = %s, mau %s", tc.src, d.String(), tc.want)
 		}
 	}
-	for _, bad := range []string{"", ".", "1..2", "1e", "abc", "1e100000"} {
+	for _, bad := range []string{"", ".", "1..2", "1e", "abc", "1e100000", "1e10000"} {
 		if _, err := ParseDecimal(bad); err == nil {
 			t.Fatalf("ParseDecimal(%q) seharusnya gagal", bad)
 		}

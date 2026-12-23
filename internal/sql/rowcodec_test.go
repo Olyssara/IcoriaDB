@@ -3,8 +3,10 @@ package sql
 import (
 	"bytes"
 	"math"
+	"math/big"
 	"testing"
 
+	"github.com/Olyssara/IcoriaDB/internal/codec"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 )
 
@@ -306,4 +308,30 @@ func FuzzRowDecode(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestRowCodec_numericDiLuarBatasRepresentasi(t *testing.T) {
+	if _, err := ParseDecimal("1e9999"); err != nil {
+		t.Fatalf("1e9999 harus masih muat: %v", err)
+	}
+	// Skala negatif yang membuat koefisien melebihi batas digit ditolak.
+	col := []Column{{Name: "n", Type: TypeName{Name: "NUMERIC"}}}
+	badKey := append([]byte{0x01, 0x01, 0x03}, codec.AppendInt(nil, -10000)...)
+	badKey = append(badKey, '1', '2', 0x00)
+	if _, _, err := DecodeKeyTuple(col, badKey); !errs.Is(err, "IC1003") {
+		t.Fatalf("kunci numerik terlalu panjang error = %v, mau IC1003", err)
+	}
+	// Decimal yang tidak representable ditolak encoder.
+	tooBig, err := ParseDecimal("1e-10000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tooBig = newDecimal(tooBig.coeff, 0)
+	tooBig.coeff = tooBig.coeff.Mul(tooBig.coeff, new(big.Int).Exp(big.NewInt(10), big.NewInt(maxDecimalDigits+1), nil))
+	if _, err := EncodeRow(col, []Value{NewNumericValue(tooBig)}); !errs.Is(err, "IC3011") {
+		t.Fatalf("EncodeRow numerik besar error = %v", err)
+	}
+	if _, err := EncodeKeyTuple(col, []Value{NewNumericValue(tooBig)}); !errs.Is(err, "IC3011") {
+		t.Fatalf("EncodeKeyTuple numerik besar error = %v", err)
+	}
 }

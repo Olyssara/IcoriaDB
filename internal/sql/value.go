@@ -295,6 +295,26 @@ func newDecimal(coeff *big.Int, scale int32) *Decimal {
 	return &Decimal{coeff: c, scale: scale}
 }
 
+// decimalDigitCount menghitung jumlah digit signifikan koefisien.
+func decimalDigitCount(d *Decimal) int {
+	if d == nil || d.coeff == nil || d.coeff.Sign() == 0 {
+		return 0
+	}
+	return len(new(big.Int).Abs(d.coeff).String())
+}
+
+// validateRepresentable memastikan nilai dapat di-encode tanpa melebihi
+// batas digit koefisien.
+func (d *Decimal) validateRepresentable() error {
+	if d == nil || d.coeff == nil {
+		return errs.New("IC3010", "nilai numerik nil", nil)
+	}
+	if d.scale < 0 || d.scale > maxDecimalScale || decimalDigitCount(d) > maxDecimalDigits {
+		return errs.New("IC3011", "numerik di luar batas representasi", nil)
+	}
+	return nil
+}
+
 func pow10(n int) *big.Int {
 	if n <= 0 {
 		return big.NewInt(1)
@@ -366,6 +386,9 @@ func ParseDecimal(src string) (*Decimal, error) {
 		coeff.Neg(coeff)
 	}
 	if scale64 < 0 {
+		if int64(len(digits))+(-scale64) > maxDecimalDigits {
+			return nil, errs.New("IC3011", "numerik terlalu panjang", nil)
+		}
 		coeff.Mul(coeff, pow10(int(-scale64)))
 		scale64 = 0
 	}
