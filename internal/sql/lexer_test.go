@@ -81,7 +81,7 @@ func TestLexer_posisiToken(t *testing.T) {
 
 func TestLexer_angka(t *testing.T) {
 	got := lexAll(t, "123 12.5 .5 1e10 1e-3 0xFF", MySQL)
-	var lits []string
+	lits := make([]string, 0, len(got))
 	for _, tok := range got {
 		if tok.Type != TokenNumber {
 			t.Fatalf("token %q bertipe %s, mau NUMBER", tok.Lit, tok.Type)
@@ -156,7 +156,7 @@ func TestLexer_komentarDialek(t *testing.T) {
 	}
 	// MySQL: "--" tanpa spasi adalah minus, '#' komentar, blok tidak bersarang.
 	got = lexAll(t, "SELECT 1--2 # komentar\n/* inner /* end */ 3", MySQL)
-	var lits []string
+	lits := make([]string, 0, len(got))
 	for _, tok := range got {
 		lits = append(lits, tok.Lit)
 	}
@@ -173,7 +173,7 @@ func TestLexer_komentarDialek(t *testing.T) {
 
 func TestLexer_parameterDanOperatorDialek(t *testing.T) {
 	pg := lexAll(t, "a ? b # c -> ->> #>> :: || <=", Postgres)
-	var pgLits []string
+	pgLits := make([]string, 0, len(pg))
 	for _, tok := range pg {
 		if tok.Type != TokenIdent && tok.Type != TokenOperator {
 			t.Fatalf("token PG tak terduga: %+v", tok)
