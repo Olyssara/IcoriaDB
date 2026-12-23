@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -11,8 +12,36 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/wal"
 )
 
+type countOpenFS struct {
+	vfs.FS
+	mu    sync.Mutex
+	opens map[string]int
+}
+
+func (c *countOpenFS) Open(name string) (vfs.File, error) {
+	c.mu.Lock()
+	if c.opens == nil {
+		c.opens = make(map[string]int)
+	}
+	c.opens[name]++
+	c.mu.Unlock()
+	return c.FS.Open(name)
+}
+
+func (c *countOpenFS) sstOpens() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for name, count := range c.opens {
+		if strings.HasPrefix(name, "sst/") {
+			n += count
+		}
+	}
+	return n
+}
+
 func TestEngine_readerCache_reusesReaderAndBlockCache(t *testing.T) {
-	fs := vfs.NewMem()
+	fs := &countOpenFS{FS: vfs.NewMem()}
 	e, err := Open(fs, Options{
 		MemTableSize:    1, // setiap commit langsung flush ke SST
 		BlockCacheBytes: 1 << 20,
@@ -26,6 +55,7 @@ func TestEngine_readerCache_reusesReaderAndBlockCache(t *testing.T) {
 	if err := e.Commit(&wal.Batch{Ops: []wal.Op{wal.OpPut(1, []byte("k"), value)}}); err != nil {
 		t.Fatal(err)
 	}
+	baseSSTOpens := fs.sstOpens()
 	for i := 0; i < 8; i++ {
 		got, found, err := e.Get([]byte("k"))
 		if err != nil || !found || !bytes.Equal(got, value) {
@@ -34,6 +64,9 @@ func TestEngine_readerCache_reusesReaderAndBlockCache(t *testing.T) {
 	}
 	if opens, entries := e.getReaderCache().stats(); opens != 1 || entries != 1 {
 		t.Fatalf("Get berulang membuka reader %d kali (entri %d), mau 1/1", opens, entries)
+	}
+	if n := fs.sstOpens(); n != baseSSTOpens+1 {
+		t.Fatalf("Get berulang membuka file SST %d kali, mau %d", n, baseSSTOpens+1)
 	}
 	if hits, misses, _ := e.BlockCacheStats(); hits == 0 || misses == 0 {
 		t.Fatalf("block cache stats hits=%d misses=%d, mau keduanya > 0", hits, misses)
@@ -56,6 +89,9 @@ func TestEngine_readerCache_reusesReaderAndBlockCache(t *testing.T) {
 	snap.Release()
 	if opens, entries := e.getReaderCache().stats(); opens != 1 || entries != 1 {
 		t.Fatalf("iterator membuka reader baru: opens=%d entries=%d", opens, entries)
+	}
+	if n := fs.sstOpens(); n != baseSSTOpens+1 {
+		t.Fatalf("iterator membuka file SST %d kali, mau tetap %d", n, baseSSTOpens+1)
 	}
 
 	if err := e.Close(); err != nil {

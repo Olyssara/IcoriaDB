@@ -239,7 +239,16 @@ func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, sn
 	}
 	for lvl := range v.Files {
 		for i := range v.Files[lvl] {
-			s, err := openSSTSource(fs, v.Files[lvl][i], keyring, cache)
+			meta := v.Files[lvl][i]
+			var (
+				s   *sstSource
+				err error
+			)
+			if readers != nil {
+				s, err = openCachedSSTSource(readers, meta)
+			} else {
+				s, err = openSSTSource(fs, meta, keyring, cache)
+			}
 			if err != nil {
 				for _, x := range srcs {
 					x.Close()
