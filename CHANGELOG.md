@@ -33,6 +33,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Fixed
 
+- `vfs.MemFS.WriteAt` menumbuhkan kapasitas file secara geometris dan menolkan celah sparse, menghilangkan penyalinan seluruh isi file O(n²) pada setiap append yang membuat benchmark tulis mikro tidak valid.
 - `Engine.Get` meminjam versi selama membaca SST sehingga compaction yang berjalan sesudah `mu` dilepas tidak dapat menghapus file yang masih dibaca; output SST in-flight yang sudah dipesan (`ReserveFileID`) dilindungi dari sweep obsolete yang diserialisasi dengan reservasi, dan pelepasan pin versi current tidak memicu scan direktori, sehingga pembaca/pelepas snapshot yang berjalan bersamaan tidak menghapus file flush/compaction sebelum edit manifest terpasang; regresi race/konkurensi ditambahkan bersama uji budget compaction.
 - Engine menolak commit lanjutan setelah WAL `fsync` gagal; pemulihan perlu dibuka ulang agar sequence WAL dan memtable tetap konsisten.
 - Compaction membersihkan seluruh output SST yang sudah selesai maupun yang sedang dibangun pada jalur gagal yang pasti sebelum edit manifest terpasang (builder/finish/hash/iterator/append), sehingga tidak meninggalkan file yatim dan versi lama tetap dipakai; bila kegagalan append ambigu (fsync/rotasi manifest setelah record ditulis), output dipertahankan agar reopen tidak menemukan referensi menggantung, dan append sukses tidak menyentuh output yang sudah dirujuk versi.

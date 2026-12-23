@@ -88,6 +88,70 @@ func TestMemFS_readEOF_semantik(t *testing.T) {
 	}
 }
 
+func TestMemFS_writeAt_sparseDanKapasitasGeometris(t *testing.T) {
+	fs := newMem(t)
+	f, err := fs.Create("sparse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("awal"), 0); err != nil {
+		t.Fatal(err)
+	}
+	// Tulis jauh di depan: celah harus nol, bukan data lama.
+	if _, err := f.WriteAt([]byte("akhir"), 1024); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1029)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:4]) != "awal" || string(buf[1024:]) != "akhir" {
+		t.Fatalf("isi salah: awal=%q akhir=%q", buf[:4], buf[1024:])
+	}
+	for i, b := range buf[4:1024] {
+		if b != 0 {
+			t.Fatalf("celah byte %d = %d, mau 0", i+4, b)
+		}
+	}
+	// Menulis melewati len dalam kapasitas sisa tetap nol di celah.
+	if _, err := f.WriteAt([]byte("x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	mf := f.(*memFile)
+	if cap(mf.data) < 1029 {
+		t.Fatalf("kapasitas %d lebih kecil dari ukuran", cap(mf.data))
+	}
+	// Celah dalam kapasitas sisa (reslice) juga harus nol.
+	f2, _ := fs.Create("sparse2")
+	if _, err := f2.WriteAt([]byte("a"), 0); err != nil {
+		t.Fatal(err)
+	}
+	mf2 := f2.(*memFile)
+	if cap(mf2.data) <= 20 {
+		t.Fatalf("kapasitas awal %d terlalu kecil untuk uji reslice", cap(mf2.data))
+	}
+	if _, err := f2.WriteAt([]byte("b"), 20); err != nil {
+		t.Fatal(err)
+	}
+	if len(mf2.data) != 21 || mf2.data[0] != 'a' || mf2.data[20] != 'b' {
+		t.Fatalf("reslice salah: len=%d", len(mf2.data))
+	}
+	for i := 1; i < 20; i++ {
+		if mf2.data[i] != 0 {
+			t.Fatalf("celah reslice byte %d = %d", i, mf2.data[i])
+		}
+	}
+	// Kapasitas tumbuh geometris sehingga append kecil di dalam sisa
+	// kapasitas tidak mengalokasi ulang.
+	before := cap(mf2.data)
+	if _, err := f2.WriteAt([]byte("c"), int64(len(mf2.data))); err != nil {
+		t.Fatal(err)
+	}
+	if cap(mf2.data) != before {
+		t.Fatalf("append kecil mengubah kapasitas %d -> %d", before, cap(mf2.data))
+	}
+}
+
 func TestOSFS_roundtrip_dan_listTerurut(t *testing.T) {
 	fs, err := NewOS(t.TempDir())
 	if err != nil {
