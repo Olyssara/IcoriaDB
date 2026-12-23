@@ -2,6 +2,7 @@ package engine
 
 import (
 	"sync"
+	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/env"
 )
@@ -72,6 +73,34 @@ func (w *flushWorker) wait() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.err
+}
+
+// waitTimeout seperti wait, tetapi berhenti menunggu setelah timeout.
+// timedOut=false saat pekerjaan selesai (termasuk bersamaan dengan timer)
+// agar commit yang sudah aman dipublikasikan tidak dilaporkan timeout.
+func (w *flushWorker) waitTimeout(timeout time.Duration) (timedOut bool, err error) {
+	w.mu.Lock()
+	done := w.done
+	running := w.active
+	w.mu.Unlock()
+	if running && done != nil {
+		select {
+		case <-done:
+		default:
+			select {
+			case <-done:
+			case <-w.env.Clock().After(timeout):
+				select {
+				case <-done:
+				default:
+					return true, nil
+				}
+			}
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return false, w.err
 }
 
 func (w *flushWorker) takeResult() (bool, error) {
