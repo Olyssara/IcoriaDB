@@ -90,7 +90,11 @@ func TestEngine_compressionByLevel_appliesToFlush(t *testing.T) {
 	}
 
 	plain := makeSSTSize(t, sstable.CompressionNone)
+	lz4 := makeSSTSize(t, sstable.CompressionLZ4)
 	zstd := makeSSTSize(t, sstable.CompressionZSTD)
+	if lz4 >= plain {
+		t.Fatalf("lz4 SST size %d, expected smaller than plain %d", lz4, plain)
+	}
 	if zstd >= plain {
 		t.Fatalf("zstd SST size %d, expected smaller than plain %d", zstd, plain)
 	}

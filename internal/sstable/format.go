@@ -36,9 +36,10 @@ const FileTypeSST = 2
 const (
 	// CompressionNone tanpa kompresi.
 	CompressionNone byte = 0
+	// CompressionLZ4 kompresi blok LZ4 (github.com/pierrec/lz4/v4).
+	CompressionLZ4 byte = 1
 	// CompressionZSTD kompresi zstd (github.com/klauspost/compress/zstd).
 	CompressionZSTD byte = 2
-	// compressionLZ4 (1) menyusul bila library disetujui lewat ADR.
 )
 
 const compressionNone = CompressionNone

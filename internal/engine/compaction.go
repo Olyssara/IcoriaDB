@@ -285,6 +285,9 @@ func pickCompaction(v *manifest.Version, l0Trigger int, targetSize int64) *compa
 // ponytail: sinkron, satu job per panggilan; pekerja latar + antrean
 // menyusul bersama backpressure Fase 2.
 func (e *Engine) maybeCompact() error {
+	if e.compactWorker != nil {
+		return e.maybeCompactBackground()
+	}
 	if e.vs.HasReaders() {
 		return nil
 	}
@@ -297,6 +300,46 @@ func (e *Engine) maybeCompact() error {
 	}
 	_, err = e.gcOneBlob()
 	return err
+}
+
+// maybeCompactBackground menjadwalkan satu job ke worker compaction tanpa
+// menahan Engine.mu selama I/O. Hasil/error diambil lewat
+// pollCompactionLocked pada Commit/Stats/Close berikutnya.
+func (e *Engine) maybeCompactBackground() error {
+	if err := e.pollCompactionLocked(); err != nil {
+		return err
+	}
+	if e.vs.HasReaders() || e.compactWorker.isRunning() || e.compactWorker.pending() {
+		return nil
+	}
+	job, err := pickCompactionBudgeted(e.vs.Current(), e.l0Trigger(), e.opts.TargetFileSize, e.opts.CompactionMemoryBytes)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		return nil
+	}
+	return e.compactWorker.start(func() error {
+		return e.runCompaction(job)
+	})
+}
+
+// pollCompactionLocked mengambil hasil worker compaction yang sudah selesai.
+// Harus memegang Engine.mu; worker tidak pernah mengambil Engine.mu.
+func (e *Engine) pollCompactionLocked() error {
+	if e.compactWorker == nil || e.compactErr != nil {
+		return e.compactErr
+	}
+	done, err := e.compactWorker.takeResult()
+	if !done {
+		return nil
+	}
+	if err != nil {
+		e.compactErr = err
+		return err
+	}
+	e.compactionJobs++
+	return nil
 }
 
 func (e *Engine) l0Trigger() int {
@@ -527,6 +570,11 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		return err
 	}
 
+	if !e.compactionInputsActive(job) {
+		// Job sudah digantikan versi lebih baru (mis. compaction lain);
+		// output belum dirujuk manifest sehingga defer akan membersihkannya.
+		return nil
+	}
 	edit := &manifest.Edit{NextFileNum: e.vs.LastFileNum() + 1}
 	for _, f := range job.inputs {
 		edit.DeletedFiles = append(edit.DeletedFiles, manifest.FileMeta{Level: f.Level, FileID: f.FileID})
@@ -565,4 +613,23 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	}
 	// tanpa snapshot hidup → input sudah tidak dirujuk siapa pun
 	return e.vs.CleanObsolete()
+}
+
+// compactionInputsActive memastikan seluruh file input masih dirujuk versi
+// current sebelum edit pemasangan output ditulis.
+func (e *Engine) compactionInputsActive(job *compactionJob) bool {
+	cur := e.vs.Current()
+	for _, in := range job.inputs {
+		found := false
+		for _, f := range cur.Files[in.Level] {
+			if f.FileID == in.FileID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

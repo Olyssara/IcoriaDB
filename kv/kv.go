@@ -8,6 +8,7 @@ package kv
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -68,6 +69,7 @@ const (
 // Jenis kompresi data block SST untuk Options.CompressionByLevel.
 const (
 	CompressionNone = byte(0)
+	CompressionLZ4  = byte(1)
 	CompressionZSTD = byte(2)
 )
 
@@ -78,6 +80,9 @@ type Options struct {
 	// BackgroundFlush mengaktifkan satu worker flush latar. Saat satu
 	// memtable immutable tertahan, commit menunggu batas byte tersedia.
 	BackgroundFlush bool
+	// BackgroundCompaction menjalankan satu job compaction di worker latar
+	// (memerlukan BackgroundFlush agar Env tersedia; default sinkron).
+	BackgroundCompaction bool
 	// MaxFlushBytes batas logis active + immutable; 0 = 2*MemTableSize.
 	// Hanya berlaku saat BackgroundFlush aktif.
 	MaxFlushBytes int64
@@ -97,7 +102,7 @@ type Options struct {
 	// Cache berbagi blok data plaintext terdekompresi antar Get/iterator.
 	BlockCacheBytes int64
 	// CompressionByLevel memilih kompresi data block SST per level.
-	// Gunakan CompressionNone atau CompressionZSTD; default seluruh level none.
+	// Gunakan CompressionNone, CompressionLZ4, atau CompressionZSTD; default seluruh level none.
 	CompressionByLevel [engine.NumLevels]byte
 	// CompactionMemoryBytes batas logis memori kerja satu job compaction
 	// (estimasi akuntansi engine, bukan batas RSS). 0 = tanpa batas lama.
@@ -150,6 +155,9 @@ func Open(dir string, opts *Options) (*DB, error) {
 	}
 	if opts.BlobThresholdBytes < 0 {
 		return nil, errs.New("IC2004", "BlobThresholdBytes tidak boleh negatif", nil)
+	}
+	if opts.BackgroundCompaction && !opts.BackgroundFlush {
+		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan BackgroundFlush", nil)
 	}
 	var budget config.MemoryBudget
 	memTableSize := opts.MemTableSize
@@ -228,6 +236,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 		CompressionByLevel:    opts.CompressionByLevel,
 		CompactionMemoryBytes: opts.CompactionMemoryBytes,
 		BlobThresholdBytes:    opts.BlobThresholdBytes,
+		BackgroundCompaction:  opts.BackgroundCompaction,
 		Keyring:               keyring,
 		Rnd:                   rnd,
 		Env:                   workerEnv,
@@ -257,16 +266,26 @@ func Open(dir string, opts *Options) (*DB, error) {
 
 // Put tulis satu kunci (atomik, tahan crash).
 func (db *DB) Put(key, value []byte) error {
+	return db.PutContext(context.Background(), key, value)
+}
+
+// PutContext seperti Put, tetapi dapat dibatalkan saat menunggu write stall.
+func (db *DB) PutContext(ctx context.Context, key, value []byte) error {
 	b := db.NewBatch()
 	b.Put(key, value)
-	return db.Apply(b)
+	return db.ApplyContext(ctx, b)
 }
 
 // Delete hapus satu kunci.
 func (db *DB) Delete(key []byte) error {
+	return db.DeleteContext(context.Background(), key)
+}
+
+// DeleteContext seperti Delete, tetapi dapat dibatalkan saat write stall.
+func (db *DB) DeleteContext(ctx context.Context, key []byte) error {
 	b := db.NewBatch()
 	b.Delete(key)
-	return db.Apply(b)
+	return db.ApplyContext(ctx, b)
 }
 
 // Get nilai kunci; ErrNotFound bila tidak ada.
@@ -308,7 +327,14 @@ func (b *Batch) Reset() { b.ops = b.ops[:0] }
 // Apply commit batch: semua atau tidak sama sekali. Nilai kembali nil =
 // dijamin bertahan crash.
 func (db *DB) Apply(b *Batch) error {
-	return mapErr(db.e.Commit(&wal.Batch{Ops: b.ops}))
+	return db.ApplyContext(context.Background(), b)
+}
+
+// ApplyContext seperti Apply, tetapi pembatalan context menghentikan
+// tunggu write stall tanpa menandai database gagal. errors.Is(err,
+// context.Canceled/DeadlineExceeded) tetap dapat diperiksa pemanggil.
+func (db *DB) ApplyContext(ctx context.Context, b *Batch) error {
+	return mapErr(db.e.CommitContext(ctx, &wal.Batch{Ops: b.ops}))
 }
 
 // GCBlobs menjalankan garbage collection blob log (nilai besar yang
@@ -403,22 +429,28 @@ func (it *Iterator) Close() { it.m.Close() }
 
 // Stats snapshot metrik flush dan write stall database.
 type Stats struct {
-	WriteStallCount    uint64
-	WriteStallDuration time.Duration
-	WriteStallTimeouts uint64
-	FlushBufferedBytes int64
-	FlushInProgress    bool
+	WriteStallCount      uint64
+	WriteStallDuration   time.Duration
+	WriteStallTimeouts   uint64
+	WriteStallCanceled   uint64
+	FlushBufferedBytes   int64
+	FlushInProgress      bool
+	CompactionInProgress bool
+	CompactionJobs       uint64
 }
 
 // Stats mengembalikan snapshot metrik operabilitas flush/write stall.
 func (db *DB) Stats() Stats {
 	s := db.e.Stats()
 	return Stats{
-		WriteStallCount:    s.WriteStallCount,
-		WriteStallDuration: s.WriteStallDuration,
-		WriteStallTimeouts: s.WriteStallTimeouts,
-		FlushBufferedBytes: s.FlushBufferedBytes,
-		FlushInProgress:    s.FlushInProgress,
+		WriteStallCount:      s.WriteStallCount,
+		WriteStallDuration:   s.WriteStallDuration,
+		WriteStallTimeouts:   s.WriteStallTimeouts,
+		WriteStallCanceled:   s.WriteStallCanceled,
+		FlushBufferedBytes:   s.FlushBufferedBytes,
+		FlushInProgress:      s.FlushInProgress,
+		CompactionInProgress: s.CompactionInProgress,
+		CompactionJobs:       s.CompactionJobs,
 	}
 }
 

@@ -214,3 +214,78 @@ func TestSSTable_compressionValidationAndFallback(t *testing.T) {
 		t.Fatalf("payload zstd korup harus IC1001, got: %v", err)
 	}
 }
+
+func TestSSTable_lz4RoundtripAndShrinks(t *testing.T) {
+	fs := vfs.NewMem()
+	val := func(i int) []byte { return bytes.Repeat([]byte("lz4-compressible-"), 40) }
+	plainSize := buildTestSST(t, fs, "sst/plain-lz4.sst", Options{FileID: 4, BlockSize: 4096}, val)
+	lz4Size := buildTestSST(t, fs, "sst/lz4.sst", Options{FileID: 5, BlockSize: 4096, Compression: CompressionLZ4}, val)
+	if lz4Size >= plainSize {
+		t.Fatalf("lz4 tidak mengecilkan ukuran: lz4=%d plain=%d", lz4Size, plainSize)
+	}
+	r, err := OpenReader(fs, "sst/lz4.sst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	for i := 0; i < 64; i++ {
+		k := []byte(fmt.Sprintf("key-%04d", i))
+		got, tomb, found, err := r.GetVisible(k, ^uint64(0))
+		if err != nil || tomb || !found || !bytes.Equal(got, val(i)) {
+			t.Fatalf("GetVisible(%q) = len:%d tomb:%v found:%v err:%v", k, len(got), tomb, found, err)
+		}
+	}
+}
+
+func TestSSTable_lz4WithEncryption(t *testing.T) {
+	fs := vfs.NewMem()
+	rnd := env.NewRand(9)
+	kr, err := crypto.NewKeyring(bytes.Repeat([]byte{0x24}, 32), 1, rnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kr.Zeroize()
+	val := func(i int) []byte { return bytes.Repeat([]byte("rahasia-lz4-"), 20) }
+	buildTestSST(t, fs, "sst/enc-lz4.sst", Options{FileID: 6, Keyring: kr, Rnd: rnd, Compression: CompressionLZ4}, val)
+	r, err := OpenReader(fs, "sst/enc-lz4.sst", kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	got, tomb, found, err := r.GetVisible([]byte("key-0021"), ^uint64(0))
+	if err != nil || tomb || !found || !bytes.Equal(got, val(21)) {
+		t.Fatalf("GetVisible encrypted lz4 gagal: len:%d tomb:%v found:%v err:%v", len(got), tomb, found, err)
+	}
+}
+
+func TestSSTable_lz4CorruptPayloadRejected(t *testing.T) {
+	for _, bad := range [][]byte{
+		[]byte("abc"),                        // terpotong
+		{0, 0, 0, 0, 0},                      // ukuran nol
+		{1, 0, 0, 0, 0xff},                   // byte stream rusak
+		{0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4}, // ukuran > 64 MiB
+	} {
+		raw := append(append([]byte(nil), bad...), CompressionLZ4)
+		crc := crc32c.Sum(crc32c.Checksum(bad), []byte{CompressionLZ4})
+		raw = binary.LittleEndian.AppendUint32(raw, crc)
+		if _, err := decodeBlock(raw); !errs.Is(err, "IC1001") {
+			t.Fatalf("payload lz4 rusak %v harus IC1001, got: %v", bad, err)
+		}
+	}
+}
+
+func TestSSTable_lz4FallbackSmallPayload(t *testing.T) {
+	_, used, err := compressBlock([]byte("hi"), CompressionLZ4)
+	if err != nil || used != CompressionNone {
+		t.Fatalf("fallback kecil gagal: used=%d err=%v", used, err)
+	}
+	data := bytes.Repeat([]byte("repeatable-lz4-payload-"), 100)
+	out, used, err := compressBlock(data, CompressionLZ4)
+	if err != nil || used != CompressionLZ4 {
+		t.Fatalf("kompresi lz4 gagal: used=%d err=%v", used, err)
+	}
+	got, err := decompressBlock(out, CompressionLZ4)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("roundtrip lz4 gagal: err=%v", err)
+	}
+}
