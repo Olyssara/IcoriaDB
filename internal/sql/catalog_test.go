@@ -323,6 +323,8 @@ func TestCatalog_validasiSkema(t *testing.T) {
 		{"drop direferensikan", "CREATE TABLE u (id INT PRIMARY KEY); CREATE TABLE t (a INT REFERENCES u (id))", "DROP TABLE u", "IC3006", Postgres},
 		{"tabel sudah ada", "CREATE TABLE t (a INT)", "CREATE TABLE t (a INT)", "IC3004", Postgres},
 		{"tabel tidak ada", "", "DROP TABLE t", "IC3002", Postgres},
+		{"tipe belum didukung", "", "CREATE TABLE t (a JSON)", "IC3012", Postgres},
+		{"argumen tipe tidak valid", "", "CREATE TABLE t (a VARCHAR(0))", "IC3001", Postgres},
 		{"dialek mysql", "", "CREATE TABLE `t` (`id` INT PRIMARY KEY)", "", MySQL},
 	}
 	for _, tc := range cases {

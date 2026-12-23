@@ -421,6 +421,9 @@ func applyCreateTable(st *catalogState, stmt *CreateTableStmt) (bool, error) {
 		if cd.Type.Name == "" {
 			return false, errs.New("IC3001", "tipe kolom kosong untuk "+cd.Name, nil)
 		}
+		if _, err := ParseTypeName(cd.Type); err != nil {
+			return false, err
+		}
 		col := Column{Name: cd.Name, Type: copyTypeName(cd.Type)}
 		notNullSeen := false
 		nullSeen := false

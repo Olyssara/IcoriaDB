@@ -234,3 +234,25 @@ str: panjang(varint) | byte UTF-8
 - `format_ver` saat ini `1`. CRC32C dihitung atas seluruh payload sebelum 4 byte CRC; decoder menolak checksum salah (`IC1002`), magic/struktur/panjang rusak (`IC1003`), dan format lebih baru (`IC1006`).
 - `version` naik satu per transaksi DDL yang mengubah skema; `next_table_id`/`next_index_id` monoton dan tidak pernah dipakai ulang. Tabel diurutkan `(schema, nama)` saat disimpan. Satu batch `Store.Apply` menulis record ini secara atomik sehingga tidak ada keadaan setengah menerapkan multi-pernyataan.
 - Decoder memvalidasi invarian semantik (PK NOT NULL dan kolomnya ada, constraint/indeks merujuk kolom yang ada, FK cocok jumlah kolom dan merujuk unique/PK target) sebelum katalog diterima.
+
+## 16. Pemetaan baris dan indeks SQL ke KV
+
+Data SQL disimpan di KV yang sama dengan katalog, di bawah prefix yang tidak bertabrakan dengan kunci sistem `0x00`. Seluruh nilai tetap mengikuti enkripsi at-rest dan CRC/WAL engine.
+
+```text
+0x00 ...                         kunci sistem
+  0x00 "icoria/sql/catalog"      record katalog (§15)
+  0x00 "icoria/sql/rowid/" + table_id(8 BE) = rowid_terakhir(8 BE)
+
+0x01 | table_id(8 BE) | locator_kind(1) | locator      kunci baris
+  locator_kind 0x01 = tuple primary key ter-encode
+  locator_kind 0x02 = rowid(8 BE)
+
+0x02 | index_id(8 BE) | tuple_kolom_indeks | locator_kind | locator  kunci indeks
+```
+
+- Tabel ber-PK menggunakan tuple primary key sebagai locator sehingga baris terurut secara clustered berdasarkan PK. Tabel tanpa PK memakai hidden rowid monoton dari key sistem per tabel; `KVMap.AllocateRowID` menaikkan penghitung dalam satu batch atomik sebelum baris ditulis. ID yang gagal dipakai hanya meninggalkan celah dan tidak pernah dipakai ulang.
+- Tuple kunci memakai encoding memcomparable: tiap kolom diawali `0x00` untuk NULL atau `0x01` untuk nilai; `INT`/`TIMESTAMP` big-endian dengan bit tanda dibalik, `BOOL` tag 1/2, `TEXT`/`BYTEA` `codec.AppendBytes`, `UUID` 16 byte mentah, dan `NUMERIC` bertanda + eksponen + digit terkanonikalisasi (negatif dibalik bitwise) sehingga urutan byte sama dengan urutan SQL dengan NULL paling kecil. Prefix tabel/indeks memungkinkan scan rentang `[prefix, PrefixEnd(prefix))`.
+- Payload baris (`EncodeRow`) memakai format berversi `format_ver=1`: `versi(1) | jumlah_kolom(varint) | bitmap NULL(ceil(n/8)) | nilai non-NULL sesuai skema`. Nilai disimpan little-endian untuk `INT`/`TIMESTAMP` (mikrodetik UTC), `BOOL` 1 byte, `TEXT`/`BYTEA` panjang varint + byte, `UUID` 16 byte, `NUMERIC` tanda + skala varint + digit. Decoder menolak versi lebih baru (`IC1006`), panjang/tipe/bitmap rusak (`IC1003`), dan byte sisa.
+- Entri indeks sekunder menyimpan tuple nilai kolom indeks diikuti locator baris; nilainya kosong. Decoder memvalidasi ID indeks, tuple sesuai tipe kolom, dan locator cocok dengan skema tabel (PK vs rowid) sebelum entri diterima.
+- Operasi multi-key (baris + beberapa entri indeks) harus ditulis dalam satu `Store.Apply`/`kv.Batch` oleh lapisan DML; `KVMap` menyediakan operasi satu kunci untuk fondasi tersebut.
