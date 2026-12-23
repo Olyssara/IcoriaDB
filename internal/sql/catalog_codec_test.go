@@ -163,6 +163,15 @@ func TestCatalogCodec_tolakInvarianSemantikRusak(t *testing.T) {
 		name   string
 		mutate func(*catalogState)
 	}{
+		{"tipe kolom tidak didukung", func(st *catalogState) {
+			st.tables[0].Columns[0].Type = TypeName{Name: "JSON"}
+		}},
+		{"nama kolom duplikat", func(st *catalogState) {
+			st.tables[0].Columns[1].Name = st.tables[0].Columns[0].Name
+		}},
+		{"nama kolom kosong", func(st *catalogState) {
+			st.tables[0].Columns[1].Name = ""
+		}},
 		{"pk kolom hilang", func(st *catalogState) {
 			st.tables[0].PrimaryKey.Columns = []string{"tidak_ada"}
 		}},

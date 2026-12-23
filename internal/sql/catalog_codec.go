@@ -201,6 +201,15 @@ func validateDecodedCatalog(st *catalogState) error {
 		byName[key] = t
 		cols := make(map[string]struct{}, len(t.Columns))
 		for _, c := range t.Columns {
+			if c.Name == "" {
+				return errs.New("IC1003", "nama kolom katalog kosong", nil)
+			}
+			if _, err := ParseTypeName(c.Type); err != nil {
+				return errs.New("IC1003", "tipe kolom katalog tidak valid", err)
+			}
+			if _, dup := cols[c.Name]; dup {
+				return errs.New("IC1003", "nama kolom katalog duplikat", nil)
+			}
 			cols[c.Name] = struct{}{}
 		}
 		colSets[key] = cols
