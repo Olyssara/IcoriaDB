@@ -2,6 +2,7 @@ package sql
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -495,6 +496,673 @@ func TestParser_posisiError(t *testing.T) {
 	}
 }
 
+func checkParserQualifiedName(q QualifiedName) error {
+	if len(q) == 0 {
+		return fmt.Errorf("nama objek kosong")
+	}
+	for i, part := range q {
+		if part == "" {
+			return fmt.Errorf("bagian nama objek ke-%d kosong", i+1)
+		}
+	}
+	return nil
+}
+
+func checkParserTypeName(t TypeName) error {
+	if t.Name == "" {
+		return fmt.Errorf("nama tipe kosong")
+	}
+	for i, arg := range t.Args {
+		if arg < 0 {
+			return fmt.Errorf("argumen tipe ke-%d negatif: %d", i+1, arg)
+		}
+	}
+	return nil
+}
+
+func checkParserSelectItems(items []SelectItem) error {
+	if len(items) == 0 {
+		return fmt.Errorf("daftar item SELECT kosong")
+	}
+	for i, item := range items {
+		if err := checkParserExpr(item.Expr); err != nil {
+			return fmt.Errorf("item SELECT ke-%d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+func checkParserExpr(e Expr) error {
+	if e == nil {
+		return fmt.Errorf("ekspresi nil")
+	}
+	switch v := e.(type) {
+	case *Literal:
+		switch v.Kind {
+		case LiteralNull, LiteralBool, LiteralNumber, LiteralString, LiteralParameter, LiteralDefault:
+		default:
+			return fmt.Errorf("jenis literal tidak dikenal: %d", v.Kind)
+		}
+		if v.Kind != LiteralString && v.Value == "" {
+			return fmt.Errorf("nilai literal kosong untuk jenis %d", v.Kind)
+		}
+	case *ColumnRef:
+		if len(v.Parts) == 0 {
+			return fmt.Errorf("ColumnRef tanpa bagian")
+		}
+		for _, part := range v.Parts {
+			if part == "" {
+				return fmt.Errorf("ColumnRef memuat bagian kosong")
+			}
+		}
+	case *Star:
+	case *UnaryExpr:
+		switch v.Op {
+		case "NOT", "-", "+", "~":
+		default:
+			return fmt.Errorf("operator unary tidak dikenal: %q", v.Op)
+		}
+		if err := checkParserExpr(v.Expr); err != nil {
+			return fmt.Errorf("unary %q: %w", v.Op, err)
+		}
+	case *BinaryExpr:
+		switch v.Op {
+		case "OR", "AND", "=", "<>", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "||":
+		default:
+			return fmt.Errorf("operator biner tidak dikenal: %q", v.Op)
+		}
+		if err := checkParserExpr(v.Left); err != nil {
+			return fmt.Errorf("biner %q kiri: %w", v.Op, err)
+		}
+		if err := checkParserExpr(v.Right); err != nil {
+			return fmt.Errorf("biner %q kanan: %w", v.Op, err)
+		}
+	case *IsExpr:
+		switch v.What {
+		case "NULL", "TRUE", "FALSE", "UNKNOWN":
+		default:
+			return fmt.Errorf("IS tidak dikenal: %q", v.What)
+		}
+		if err := checkParserExpr(v.Expr); err != nil {
+			return fmt.Errorf("IS %s: %w", v.What, err)
+		}
+	case *BetweenExpr:
+		if err := checkParserExpr(v.Expr); err != nil {
+			return fmt.Errorf("BETWEEN ekspresi: %w", err)
+		}
+		if err := checkParserExpr(v.Low); err != nil {
+			return fmt.Errorf("BETWEEN batas bawah: %w", err)
+		}
+		if err := checkParserExpr(v.High); err != nil {
+			return fmt.Errorf("BETWEEN batas atas: %w", err)
+		}
+	case *InExpr:
+		if err := checkParserExpr(v.Expr); err != nil {
+			return fmt.Errorf("IN ekspresi: %w", err)
+		}
+		if len(v.List) == 0 {
+			return fmt.Errorf("daftar IN kosong")
+		}
+		for i, item := range v.List {
+			if err := checkParserExpr(item); err != nil {
+				return fmt.Errorf("IN item ke-%d: %w", i+1, err)
+			}
+		}
+	case *LikeExpr:
+		if err := checkParserExpr(v.Expr); err != nil {
+			return fmt.Errorf("LIKE ekspresi: %w", err)
+		}
+		if err := checkParserExpr(v.Pattern); err != nil {
+			return fmt.Errorf("LIKE pola: %w", err)
+		}
+	case *FuncCall:
+		if v.Name == "" {
+			return fmt.Errorf("nama fungsi kosong")
+		}
+		if v.Star && len(v.Args) != 0 {
+			return fmt.Errorf("fungsi %q memakai * sekaligus argumen", v.Name)
+		}
+		for i, arg := range v.Args {
+			if err := checkParserExpr(arg); err != nil {
+				return fmt.Errorf("argumen fungsi %q ke-%d: %w", v.Name, i+1, err)
+			}
+		}
+	case *CastExpr:
+		if err := checkParserExpr(v.Expr); err != nil {
+			return fmt.Errorf("CAST ekspresi: %w", err)
+		}
+		if err := checkParserTypeName(v.Type); err != nil {
+			return fmt.Errorf("CAST tipe: %w", err)
+		}
+	default:
+		return fmt.Errorf("jenis ekspresi tidak dikenal: %T", e)
+	}
+	return nil
+}
+
+func checkParserOptionalExpr(e Expr, nama string) error {
+	if e == nil {
+		return nil
+	}
+	if err := checkParserExpr(e); err != nil {
+		return fmt.Errorf("%s: %w", nama, err)
+	}
+	return nil
+}
+
+func checkParserStatement(stmt Statement) error {
+	if stmt == nil {
+		return fmt.Errorf("pernyataan nil")
+	}
+	switch s := stmt.(type) {
+	case *SelectStmt:
+		if err := checkParserSelectItems(s.Items); err != nil {
+			return err
+		}
+		for i, from := range s.From {
+			if err := checkParserQualifiedName(from.Base.Name); err != nil {
+				return fmt.Errorf("FROM ke-%d: %w", i+1, err)
+			}
+			for j, join := range from.Joins {
+				switch join.Type {
+				case "INNER", "LEFT", "RIGHT", "FULL", "CROSS":
+				default:
+					return fmt.Errorf("FROM ke-%d join ke-%d: tipe tidak dikenal %q", i+1, j+1, join.Type)
+				}
+				if err := checkParserQualifiedName(join.Table.Name); err != nil {
+					return fmt.Errorf("FROM ke-%d join ke-%d: %w", i+1, j+1, err)
+				}
+				if join.On != nil && len(join.Using) > 0 {
+					return fmt.Errorf("FROM ke-%d join ke-%d: memuat ON dan USING sekaligus", i+1, j+1)
+				}
+				if join.Type != "CROSS" && join.On == nil && len(join.Using) == 0 {
+					return fmt.Errorf("FROM ke-%d join ke-%d: %s JOIN tanpa ON/USING", i+1, j+1, join.Type)
+				}
+				if join.On != nil {
+					if err := checkParserExpr(join.On); err != nil {
+						return fmt.Errorf("FROM ke-%d join ke-%d ON: %w", i+1, j+1, err)
+					}
+				}
+				for _, col := range join.Using {
+					if col == "" {
+						return fmt.Errorf("FROM ke-%d join ke-%d USING kolom kosong", i+1, j+1)
+					}
+				}
+			}
+		}
+		if err := checkParserOptionalExpr(s.Where, "WHERE"); err != nil {
+			return err
+		}
+		for i, e := range s.GroupBy {
+			if err := checkParserExpr(e); err != nil {
+				return fmt.Errorf("GROUP BY ke-%d: %w", i+1, err)
+			}
+		}
+		if err := checkParserOptionalExpr(s.Having, "HAVING"); err != nil {
+			return err
+		}
+		for i, ob := range s.OrderBy {
+			if err := checkParserExpr(ob.Expr); err != nil {
+				return fmt.Errorf("ORDER BY ke-%d: %w", i+1, err)
+			}
+		}
+		if err := checkParserOptionalExpr(s.Limit, "LIMIT"); err != nil {
+			return err
+		}
+		if err := checkParserOptionalExpr(s.Offset, "OFFSET"); err != nil {
+			return err
+		}
+	case *InsertStmt:
+		if err := checkParserQualifiedName(s.Table); err != nil {
+			return err
+		}
+		for _, col := range s.Columns {
+			if col == "" {
+				return fmt.Errorf("kolom INSERT kosong")
+			}
+		}
+		if len(s.Rows) == 0 {
+			return fmt.Errorf("INSERT tanpa baris VALUES")
+		}
+		for i, row := range s.Rows {
+			if len(row) == 0 {
+				return fmt.Errorf("baris VALUES ke-%d kosong", i+1)
+			}
+			for j, e := range row {
+				if err := checkParserExpr(e); err != nil {
+					return fmt.Errorf("baris VALUES ke-%d nilai ke-%d: %w", i+1, j+1, err)
+				}
+			}
+		}
+		if len(s.Returning) > 0 {
+			if err := checkParserSelectItems(s.Returning); err != nil {
+				return fmt.Errorf("RETURNING: %w", err)
+			}
+		}
+	case *UpdateStmt:
+		if err := checkParserQualifiedName(s.Table); err != nil {
+			return err
+		}
+		if len(s.Assignments) == 0 {
+			return fmt.Errorf("UPDATE tanpa assignment")
+		}
+		for i, asg := range s.Assignments {
+			if asg.Target == nil {
+				return fmt.Errorf("assignment ke-%d tanpa target", i+1)
+			}
+			if err := checkParserExpr(asg.Target); err != nil {
+				return fmt.Errorf("assignment ke-%d target: %w", i+1, err)
+			}
+			if err := checkParserExpr(asg.Value); err != nil {
+				return fmt.Errorf("assignment ke-%d nilai: %w", i+1, err)
+			}
+		}
+		if err := checkParserOptionalExpr(s.Where, "WHERE"); err != nil {
+			return err
+		}
+		if len(s.Returning) > 0 {
+			if err := checkParserSelectItems(s.Returning); err != nil {
+				return fmt.Errorf("RETURNING: %w", err)
+			}
+		}
+	case *DeleteStmt:
+		if err := checkParserQualifiedName(s.Table); err != nil {
+			return err
+		}
+		if err := checkParserOptionalExpr(s.Where, "WHERE"); err != nil {
+			return err
+		}
+		if len(s.Returning) > 0 {
+			if err := checkParserSelectItems(s.Returning); err != nil {
+				return fmt.Errorf("RETURNING: %w", err)
+			}
+		}
+	case *CreateTableStmt:
+		if err := checkParserQualifiedName(s.Name); err != nil {
+			return err
+		}
+		for i, col := range s.Columns {
+			if col.Name == "" {
+				return fmt.Errorf("kolom CREATE TABLE ke-%d tanpa nama", i+1)
+			}
+			if err := checkParserTypeName(col.Type); err != nil {
+				return fmt.Errorf("kolom %q: %w", col.Name, err)
+			}
+			for j, c := range col.Constraints {
+				switch c.Kind {
+				case "PRIMARY KEY", "UNIQUE", "NOT NULL", "NULL":
+				case "DEFAULT", "CHECK":
+					if err := checkParserExpr(c.Expr); err != nil {
+						return fmt.Errorf("kolom %q constraint ke-%d: %w", col.Name, j+1, err)
+					}
+				case "REFERENCES":
+					if c.Ref == nil {
+						return fmt.Errorf("kolom %q REFERENCES tanpa ref", col.Name)
+					}
+					if err := checkParserQualifiedName(c.Ref.Table); err != nil {
+						return fmt.Errorf("kolom %q REFERENCES: %w", col.Name, err)
+					}
+				default:
+					return fmt.Errorf("kolom %q constraint tidak dikenal: %q", col.Name, c.Kind)
+				}
+			}
+		}
+		for i, c := range s.Constraints {
+			switch c.Kind {
+			case "PRIMARY KEY", "UNIQUE":
+				if len(c.Columns) == 0 {
+					return fmt.Errorf("constraint tabel ke-%d tanpa kolom", i+1)
+				}
+			case "CHECK":
+				if err := checkParserExpr(c.Expr); err != nil {
+					return fmt.Errorf("constraint tabel ke-%d: %w", i+1, err)
+				}
+			case "FOREIGN KEY":
+				if len(c.Columns) == 0 || c.Ref == nil {
+					return fmt.Errorf("constraint tabel ke-%d FK tidak lengkap", i+1)
+				}
+				if err := checkParserQualifiedName(c.Ref.Table); err != nil {
+					return fmt.Errorf("constraint tabel ke-%d FK: %w", i+1, err)
+				}
+			default:
+				return fmt.Errorf("constraint tabel ke-%d tidak dikenal: %q", i+1, c.Kind)
+			}
+		}
+	case *DropTableStmt:
+		if len(s.Names) == 0 {
+			return fmt.Errorf("DROP TABLE tanpa nama")
+		}
+		for i, name := range s.Names {
+			if err := checkParserQualifiedName(name); err != nil {
+				return fmt.Errorf("DROP TABLE ke-%d: %w", i+1, err)
+			}
+		}
+	case *CreateIndexStmt:
+		if err := checkParserQualifiedName(s.Name); err != nil {
+			return err
+		}
+		if err := checkParserQualifiedName(s.Table); err != nil {
+			return err
+		}
+		if len(s.Columns) == 0 {
+			return fmt.Errorf("CREATE INDEX tanpa kolom")
+		}
+		for _, col := range s.Columns {
+			if col == "" {
+				return fmt.Errorf("kolom CREATE INDEX kosong")
+			}
+		}
+	case *DropIndexStmt:
+		if err := checkParserQualifiedName(s.Name); err != nil {
+			return err
+		}
+		if len(s.Table) > 0 {
+			if err := checkParserQualifiedName(s.Table); err != nil {
+				return fmt.Errorf("DROP INDEX ON: %w", err)
+			}
+		}
+	case *PrepareStmt:
+		if s.Name == "" {
+			return fmt.Errorf("PREPARE tanpa nama")
+		}
+		for i, typ := range s.ParamTypes {
+			if err := checkParserTypeName(typ); err != nil {
+				return fmt.Errorf("PREPARE tipe ke-%d: %w", i+1, err)
+			}
+		}
+		if s.Stmt == nil {
+			return fmt.Errorf("PREPARE tanpa pernyataan")
+		}
+		switch s.Stmt.(type) {
+		case *SelectStmt, *InsertStmt, *UpdateStmt, *DeleteStmt:
+		default:
+			return fmt.Errorf("PREPARE memuat pernyataan terlarang %T", s.Stmt)
+		}
+		if err := checkParserStatement(s.Stmt); err != nil {
+			return fmt.Errorf("PREPARE body: %w", err)
+		}
+	case *ExecuteStmt:
+		if s.Name == "" {
+			return fmt.Errorf("EXECUTE tanpa nama")
+		}
+		for i, arg := range s.Args {
+			if err := checkParserExpr(arg); err != nil {
+				return fmt.Errorf("EXECUTE arg ke-%d: %w", i+1, err)
+			}
+		}
+	case *DeallocateStmt:
+		if s.All {
+			if s.Name != "" {
+				return fmt.Errorf("DEALLOCATE ALL dengan nama %q", s.Name)
+			}
+		} else if s.Name == "" {
+			return fmt.Errorf("DEALLOCATE tanpa nama")
+		}
+	default:
+		return fmt.Errorf("jenis pernyataan tidak dikenal: %T", stmt)
+	}
+	return nil
+}
+
+func walkParserExpr(e Expr, fn func(Expr) error) error {
+	if e == nil {
+		return nil
+	}
+	if err := fn(e); err != nil {
+		return err
+	}
+	switch v := e.(type) {
+	case *Literal, *ColumnRef, *Star:
+		return nil
+	case *UnaryExpr:
+		return walkParserExpr(v.Expr, fn)
+	case *BinaryExpr:
+		if err := walkParserExpr(v.Left, fn); err != nil {
+			return err
+		}
+		return walkParserExpr(v.Right, fn)
+	case *IsExpr:
+		return walkParserExpr(v.Expr, fn)
+	case *BetweenExpr:
+		if err := walkParserExpr(v.Expr, fn); err != nil {
+			return err
+		}
+		if err := walkParserExpr(v.Low, fn); err != nil {
+			return err
+		}
+		return walkParserExpr(v.High, fn)
+	case *InExpr:
+		if err := walkParserExpr(v.Expr, fn); err != nil {
+			return err
+		}
+		for _, item := range v.List {
+			if err := walkParserExpr(item, fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *LikeExpr:
+		if err := walkParserExpr(v.Expr, fn); err != nil {
+			return err
+		}
+		return walkParserExpr(v.Pattern, fn)
+	case *FuncCall:
+		for _, arg := range v.Args {
+			if err := walkParserExpr(arg, fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *CastExpr:
+		return walkParserExpr(v.Expr, fn)
+	default:
+		return nil
+	}
+}
+
+func walkParserSelectItems(items []SelectItem, fn func(Expr) error) error {
+	for _, item := range items {
+		if err := walkParserExpr(item.Expr, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func walkParserStatement(stmt Statement, fn func(Expr) error) error {
+	switch s := stmt.(type) {
+	case *SelectStmt:
+		if err := walkParserSelectItems(s.Items, fn); err != nil {
+			return err
+		}
+		for _, from := range s.From {
+			for _, join := range from.Joins {
+				if err := walkParserExpr(join.On, fn); err != nil {
+					return err
+				}
+			}
+		}
+		if err := walkParserExpr(s.Where, fn); err != nil {
+			return err
+		}
+		for _, e := range s.GroupBy {
+			if err := walkParserExpr(e, fn); err != nil {
+				return err
+			}
+		}
+		if err := walkParserExpr(s.Having, fn); err != nil {
+			return err
+		}
+		for _, ob := range s.OrderBy {
+			if err := walkParserExpr(ob.Expr, fn); err != nil {
+				return err
+			}
+		}
+		if err := walkParserExpr(s.Limit, fn); err != nil {
+			return err
+		}
+		return walkParserExpr(s.Offset, fn)
+	case *InsertStmt:
+		for _, row := range s.Rows {
+			for _, e := range row {
+				if err := walkParserExpr(e, fn); err != nil {
+					return err
+				}
+			}
+		}
+		return walkParserSelectItems(s.Returning, fn)
+	case *UpdateStmt:
+		for _, asg := range s.Assignments {
+			if asg.Target != nil {
+				if err := walkParserExpr(asg.Target, fn); err != nil {
+					return err
+				}
+			}
+			if err := walkParserExpr(asg.Value, fn); err != nil {
+				return err
+			}
+		}
+		if err := walkParserExpr(s.Where, fn); err != nil {
+			return err
+		}
+		return walkParserSelectItems(s.Returning, fn)
+	case *DeleteStmt:
+		if err := walkParserExpr(s.Where, fn); err != nil {
+			return err
+		}
+		return walkParserSelectItems(s.Returning, fn)
+	case *CreateTableStmt:
+		for _, col := range s.Columns {
+			for _, c := range col.Constraints {
+				if err := walkParserExpr(c.Expr, fn); err != nil {
+					return err
+				}
+			}
+		}
+		for _, c := range s.Constraints {
+			if err := walkParserExpr(c.Expr, fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *PrepareStmt:
+		return walkParserStatement(s.Stmt, fn)
+	case *ExecuteStmt:
+		for _, arg := range s.Args {
+			if err := walkParserExpr(arg, fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+// checkParserFormatExpr memastikan formatExpr menghasilkan SQL yang dapat
+// diparse ulang menjadi AST ekspresi yang sama (format dipakai katalog).
+func checkParserFormatExpr(e Expr) error {
+	formatted := formatExpr(e)
+	if formatted == "" {
+		return fmt.Errorf("formatExpr(%T) kosong", e)
+	}
+	stmts, err := Parse("SELECT "+formatted, Postgres)
+	if err != nil {
+		return fmt.Errorf("format %q gagal diparse ulang: %w", formatted, err)
+	}
+	if len(stmts) != 1 {
+		return fmt.Errorf("format %q menghasilkan %d pernyataan", formatted, len(stmts))
+	}
+	sel, ok := stmts[0].(*SelectStmt)
+	if !ok || len(sel.Items) != 1 || len(sel.From) != 0 || sel.Where != nil ||
+		len(sel.GroupBy) != 0 || sel.Having != nil || len(sel.OrderBy) != 0 ||
+		sel.Limit != nil || sel.Offset != nil {
+		return fmt.Errorf("format %q bukan SELECT ekspresi tunggal: %#v", formatted, stmts[0])
+	}
+	got := sel.Items[0].Expr
+	if !reflect.DeepEqual(e, got) {
+		return fmt.Errorf("format %q mengubah AST: %#v -> %#v", formatted, e, got)
+	}
+	if formatted2 := formatExpr(got); formatted2 != formatted {
+		return fmt.Errorf("format tidak stabil: %q -> %q", formatted, formatted2)
+	}
+	return nil
+}
+
+// checkParsedSQL memeriksa invarian hasil Parse: error selalu ParseError
+// berposisi valid, atau daftar AST utuh tanpa node nil.
+func checkParsedSQL(src string, dialect Dialect) error {
+	stmts, err := Parse(src, dialect)
+	if err != nil {
+		var perr *ParseError
+		if !errors.As(err, &perr) {
+			return fmt.Errorf("error bukan *ParseError: %T", err)
+		}
+		if perr.Message == "" {
+			return fmt.Errorf("ParseError tanpa pesan")
+		}
+		if perr.Pos.Line < 1 || perr.Pos.Column < 1 {
+			return fmt.Errorf("posisi ParseError tidak valid: %+v", perr.Pos)
+		}
+		if perr.Pos.Offset < 0 || perr.Pos.Offset > len(src) {
+			return fmt.Errorf("offset ParseError di luar sumber: %d (len %d)", perr.Pos.Offset, len(src))
+		}
+		if !strings.Contains(perr.Error(), "baris") {
+			return fmt.Errorf("ParseError.Error() tidak memuat baris: %q", perr.Error())
+		}
+		return nil
+	}
+	for i, stmt := range stmts {
+		if err := checkParserStatement(stmt); err != nil {
+			return fmt.Errorf("pernyataan ke-%d (%T): %w", i+1, stmt, err)
+		}
+		if dialect == Postgres {
+			if err := walkParserStatement(stmt, checkParserFormatExpr); err != nil {
+				return fmt.Errorf("pernyataan ke-%d (%T) format: %w", i+1, stmt, err)
+			}
+		}
+	}
+	stmts2, err2 := Parse(src, dialect)
+	if err2 != nil {
+		return fmt.Errorf("parse tidak deterministik: kedua menghasilkan error %v", err2)
+	}
+	if !reflect.DeepEqual(stmts, stmts2) {
+		return fmt.Errorf("parse tidak deterministik: AST berbeda")
+	}
+	return nil
+}
+
+func TestParser_invariantAST(t *testing.T) {
+	cases := []struct {
+		src     string
+		dialect Dialect
+	}{
+		{"", Postgres},
+		{";; -- komentar\n", Postgres},
+		{"SELECT DISTINCT a, COUNT(*) AS n FROM t LEFT JOIN u USING (id) WHERE a BETWEEN 1 AND 5 GROUP BY a HAVING COUNT(*) > 0 ORDER BY a DESC LIMIT 10 OFFSET 2", Postgres},
+		{"SELECT * FROM a CROSS JOIN b", MySQL},
+		{"SELECT \"nama kolom\" FROM \"tabel aneh\"", Postgres},
+		{"INSERT INTO t (a, b) VALUES (DEFAULT, 'x'), (1, E'a\\n''b') RETURNING *", Postgres},
+		{"UPDATE t AS x SET a = DEFAULT, b = b + 1 WHERE id = $1 RETURNING id", Postgres},
+		{"DELETE FROM t WHERE id = ?", MySQL},
+		{"CREATE TABLE IF NOT EXISTS s.t (id INT PRIMARY KEY, n VARCHAR(10) NOT NULL DEFAULT 'x' CHECK (n <> ''), CONSTRAINT fk FOREIGN KEY (id) REFERENCES u (id))", Postgres},
+		{"CREATE UNIQUE INDEX IF NOT EXISTS idx_t_n ON t (n)", Postgres},
+		{"DROP INDEX IF EXISTS idx_t_n ON t", MySQL},
+		{"DROP TABLE IF EXISTS a, s.b", Postgres},
+		{"PREPARE cari (INT, TEXT) AS SELECT id FROM t WHERE id = $1 AND nama = $2", Postgres},
+		{"PREPARE tambah AS INSERT INTO t (a) VALUES (?)", MySQL},
+		{"EXECUTE cari (1, 'x'); DEALLOCATE PREPARE cari; DEALLOCATE ALL", Postgres},
+		{"SELECT 'tidak ditutup", Postgres},
+		{"SELECT 1\nFROM", Postgres},
+		{"SELECT /* tidak ditutup", MySQL},
+	}
+	for _, tc := range cases {
+		if err := checkParsedSQL(tc.src, tc.dialect); err != nil {
+			t.Fatalf("checkParsedSQL(%q, %v): %v", tc.src, tc.dialect, err)
+		}
+	}
+}
+
 func FuzzParse(f *testing.F) {
 	seeds := []struct {
 		src string
@@ -505,6 +1173,7 @@ func FuzzParse(f *testing.F) {
 		{"INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y') RETURNING a", 0},
 		{"UPDATE t SET a = a + 1 WHERE id = $1; DELETE FROM t WHERE id = $2", 0},
 		{"CREATE TABLE IF NOT EXISTS t (id INT PRIMARY KEY, n VARCHAR(10) NOT NULL)", 1},
+		{"CREATE TABLE t (id INT, CHECK (id > 0), FOREIGN KEY (id) REFERENCES u (id))", 0},
 		{"CREATE UNIQUE INDEX IF NOT EXISTS idx_t_n ON t (n)", 0},
 		{"DROP INDEX IF EXISTS idx_t_n", 1},
 		{"DROP TABLE IF EXISTS t", 0},
@@ -515,6 +1184,19 @@ func FuzzParse(f *testing.F) {
 		{"SELECT `a` FROM t WHERE x = ? # c\n", 1},
 		{"SELECT 'tidak ditutup", 0},
 		{"SELECT (1 + (2 * 3))", 0},
+		{"SELECT a FROM t WHERE b IS NOT NULL AND c NOT BETWEEN 1 AND 2 AND d NOT ILIKE 'x%' AND e NOT IN (1, 2)", 0},
+		{"SELECT CAST(x AS NUMERIC(10, 2)), y::VARCHAR(10) FROM t", 0},
+		{"SELECT NOT (a OR b) AND -c + ~d FROM t", 0},
+		{"SELECT \"nama kolom\" FROM \"tabel aneh\"", 0},
+		{"SELECT 'it''s', E'a\\n''b' -- komentar\n", 0},
+		{"SELECT 0x10, 1.5e-3, .5", 1},
+		{"SELECT 1 /* blok /* bersarang */ */", 0},
+		{"SELECT 1 /* blok tidak ditutup", 1},
+		{"SELECT 1 # komentar\n", 1},
+		{"SELECT 1 # bukan komentar", 0},
+		{"PREPARE p AS CREATE TABLE t (a INT)", 0},
+		{"DEALLOCATE PREPARE p", 0},
+		{";; SELECT 1;;", 0},
 	}
 	for _, s := range seeds {
 		f.Add(s.src, s.d)
@@ -523,21 +1205,19 @@ func FuzzParse(f *testing.F) {
 		if len(src) > 4096 {
 			return
 		}
-		dialect := Postgres
+		primary := Postgres
 		if d%2 == 1 {
-			dialect = MySQL
+			primary = MySQL
 		}
-		stmts, err := Parse(src, dialect)
-		if err != nil {
-			var perr *ParseError
-			if !errors.As(err, &perr) {
-				t.Fatalf("error bukan *ParseError: %T", err)
-			}
-			if perr.Message == "" {
-				t.Fatal("ParseError tanpa pesan")
-			}
-			return
+		if err := checkParsedSQL(src, primary); err != nil {
+			t.Fatalf("dialek %v: %v (sumber %q)", primary, err, src)
 		}
-		_ = stmts
+		other := Postgres
+		if primary == Postgres {
+			other = MySQL
+		}
+		if err := checkParsedSQL(src, other); err != nil {
+			t.Fatalf("dialek %v: %v (sumber %q)", other, err, src)
+		}
 	})
 }

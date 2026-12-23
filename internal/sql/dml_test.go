@@ -709,3 +709,19 @@ func TestDML_faultStoreAtomik(t *testing.T) {
 	assertAffected(t, res, 1)
 	assertQueryRows(t, s, `SELECT id FROM fault_t ORDER BY id`, []string{"id"}, [][]string{{"1"}, {"2"}, {"3"}})
 }
+
+func TestDML_identifierTerkutip_diDefaultDanCheck(t *testing.T) {
+	s, db := newDMLTestSession(t)
+	defer func() { _ = db.Close() }()
+
+	mustExecSQL(t, s, `CREATE TABLE kutip (
+		"nilai kolom" INT CHECK ("nilai kolom" > 0),
+		"teks aneh" TEXT DEFAULT upper('x')
+	)`)
+	mustExecSQL(t, s, `INSERT INTO kutip ("nilai kolom") VALUES (1)`)
+	assertQueryRows(t, s,
+		`SELECT "nilai kolom", "teks aneh" FROM kutip`,
+		[]string{"nilai kolom", "teks aneh"},
+		[][]string{{"1", "X"}})
+	assertSQLCode(t, s, `INSERT INTO kutip ("nilai kolom") VALUES (0)`, "IC3008")
+}

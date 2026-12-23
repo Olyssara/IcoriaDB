@@ -232,6 +232,9 @@ func TestFormatExpr_dapatDiparseUlang(t *testing.T) {
 		"nama ILIKE 'a%'",
 		"coalesce(a, CAST(b AS VARCHAR(10)))",
 		"COUNT(*) > 0",
+		`"nama kolom" = 'it''s'`,
+		`"select" IN ("my func"("a.b"), 1)`,
+		`CAST(x AS "my type")`,
 	}
 	for _, src := range cases {
 		stmt := mustParseOne(t, "SELECT "+src, Postgres).(*SelectStmt)
