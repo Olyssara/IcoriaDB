@@ -40,7 +40,7 @@ func ensureDataDir(dir string) error {
 }
 
 func reportErr(stderr io.Writer, err error) int {
-	fmt.Fprintln(stderr, "error:", err)
+	_, _ = fmt.Fprintln(stderr, "error:", err)
 	return 1
 }
 
@@ -79,13 +79,13 @@ func runEncrypt(args []string, stdout, stderr io.Writer) int {
 	if err := db.Close(); err != nil {
 		return reportErr(stderr, err)
 	}
-	fmt.Fprintln(stdout, "migrasi enkripsi selesai:", *dataDir)
+	_, _ = fmt.Fprintln(stdout, "migrasi enkripsi selesai:", *dataDir)
 	return 0
 }
 
 func runEncryption(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "status" {
-		fmt.Fprintln(stderr, "pemakaian: icoriadb encryption status --data <dir> [--json]")
+		_, _ = fmt.Fprintln(stderr, "pemakaian: icoriadb encryption status --data <dir> [--json]")
 		return 2
 	}
 	fs := newFlagSet("encryption status", stderr)
@@ -134,8 +134,8 @@ func runEncryption(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "Data dir        : %s\n", *dataDir)
-	fmt.Fprintf(stdout, "Mode            : required (default)\n")
+	_, _ = fmt.Fprintf(stdout, "Data dir        : %s\n", *dataDir)
+	_, _ = fmt.Fprintf(stdout, "Mode            : required (default)\n")
 	manifestState := "tidak ada"
 	if rep.ManifestName != "" {
 		if rep.ManifestEncrypted {
@@ -144,16 +144,16 @@ func runEncryption(args []string, stdout, stderr io.Writer) int {
 			manifestState = rep.ManifestName + " (plaintext)"
 		}
 	}
-	fmt.Fprintf(stdout, "Manifest        : %s\n", manifestState)
-	fmt.Fprintf(stdout, "WAL             : %d/%d terenkripsi\n", rep.WALEncrypted, rep.WALTotal)
-	fmt.Fprintf(stdout, "SST             : %d/%d terenkripsi\n", rep.SSTEncrypted, rep.SSTTotal)
-	fmt.Fprintf(stdout, "Blob            : %d/%d terenkripsi\n", rep.BlobEncrypted, rep.BlobTotal)
+	_, _ = fmt.Fprintf(stdout, "Manifest        : %s\n", manifestState)
+	_, _ = fmt.Fprintf(stdout, "WAL             : %d/%d terenkripsi\n", rep.WALEncrypted, rep.WALTotal)
+	_, _ = fmt.Fprintf(stdout, "SST             : %d/%d terenkripsi\n", rep.SSTEncrypted, rep.SSTTotal)
+	_, _ = fmt.Fprintf(stdout, "Blob            : %d/%d terenkripsi\n", rep.BlobEncrypted, rep.BlobTotal)
 	if rep.AllEncrypted() {
-		fmt.Fprintln(stdout, "Semua file data : terenkripsi")
+		_, _ = fmt.Fprintln(stdout, "Semua file data : terenkripsi")
 	} else {
-		fmt.Fprintln(stdout, "Semua file data : TIDAK (plaintext terdeteksi)")
+		_, _ = fmt.Fprintln(stdout, "Semua file data : TIDAK (plaintext terdeteksi)")
 		for _, p := range rep.Plaintext {
-			fmt.Fprintln(stdout, "  -", p)
+			_, _ = fmt.Fprintln(stdout, "  -", p)
 		}
 	}
 	return 0
@@ -202,14 +202,14 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return reportErr(stderr, err)
 	}
-	fmt.Fprintf(stdout, "manifest : %s\n", rep.Manifest)
-	fmt.Fprintf(stdout, "WAL      : %d segmen valid\n", rep.WALSegments)
-	fmt.Fprintf(stdout, "SST      : %d file valid\n", rep.SSTFiles)
-	fmt.Fprintf(stdout, "Blob     : %d file valid\n", rep.BlobFiles)
+	_, _ = fmt.Fprintf(stdout, "manifest : %s\n", rep.Manifest)
+	_, _ = fmt.Fprintf(stdout, "WAL      : %d segmen valid\n", rep.WALSegments)
+	_, _ = fmt.Fprintf(stdout, "SST      : %d file valid\n", rep.SSTFiles)
+	_, _ = fmt.Fprintf(stdout, "Blob     : %d file valid\n", rep.BlobFiles)
 	if *verifyEnc {
-		fmt.Fprintln(stdout, "verifikasi enkripsi: lulus (semua file terenkripsi, tag AEAD valid)")
+		_, _ = fmt.Fprintln(stdout, "verifikasi enkripsi: lulus (semua file terenkripsi, tag AEAD valid)")
 	} else {
-		fmt.Fprintln(stdout, "verifikasi integritas: lulus")
+		_, _ = fmt.Fprintln(stdout, "verifikasi integritas: lulus")
 	}
 	return 0
 }
@@ -237,7 +237,7 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 		return reportErr(stderr, err)
 	}
 	for _, w := range warnings {
-		fmt.Fprintln(stderr, w)
+		_, _ = fmt.Fprintln(stderr, w)
 	}
 	keyPath := keyPathFlag(*keyFile)
 	if policy.InsecureWithoutEncryption() {
@@ -251,6 +251,6 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 		}
 		zeroBytes(key)
 	}
-	fmt.Fprintln(stderr, "validasi kebijakan enkripsi lulus; server SQL belum tersedia (Fase 5).")
+	_, _ = fmt.Fprintln(stderr, "validasi kebijakan enkripsi lulus; server SQL belum tersedia (Fase 5).")
 	return 2
 }

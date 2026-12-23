@@ -51,7 +51,7 @@ func readAllFiles(t *testing.T, fs vfs.FS, dir string) map[string][]byte {
 			t.Fatal(err)
 		}
 		raw := make([]byte, st.Size)
-		if _, err := f.ReadAt(raw, 0); err != nil && err != io.EOF {
+		if _, err := f.ReadAt(raw, 0); err != nil && !errors.Is(err, io.EOF) {
 			t.Fatal(err)
 		}
 		_ = f.Close()

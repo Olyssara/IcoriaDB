@@ -20,7 +20,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "version", "--version", "-version":
-		fmt.Fprintln(stdout, "IcoriaDB", version.String())
+		_, _ = fmt.Fprintln(stdout, "IcoriaDB", version.String())
 		return 0
 	case "help", "--help", "-h", "-help":
 		usage(stdout)
@@ -36,14 +36,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "start":
 		return runStart(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "perintah tidak dikenal: %s\n\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "perintah tidak dikenal: %s\n\n", args[0])
 		usage(stderr)
 		return 2
 	}
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `Pemakaian: icoriadb <perintah> [opsi]
+	_, _ = fmt.Fprint(w, `Pemakaian: icoriadb <perintah> [opsi]
 
 Perintah:
   version                           tampilkan versi
