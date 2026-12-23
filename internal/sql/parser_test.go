@@ -1124,7 +1124,7 @@ func checkParsedSQL(src string, dialect Dialect) error {
 	}
 	stmts2, err2 := Parse(src, dialect)
 	if err2 != nil {
-		return fmt.Errorf("parse tidak deterministik: kedua menghasilkan error %v", err2)
+		return fmt.Errorf("parse tidak deterministik: kedua menghasilkan error %w", err2)
 	}
 	if !reflect.DeepEqual(stmts, stmts2) {
 		return fmt.Errorf("parse tidak deterministik: AST berbeda")
