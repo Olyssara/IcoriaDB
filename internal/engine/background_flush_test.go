@@ -100,6 +100,11 @@ func TestEngine_backgroundFlush_singleBatchMayExceedMemtable(t *testing.T) {
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// WaitTimeout menunggu wg.Done (dipanggil setelah entri pend dihapus);
+	// Pend() segera setelah Close dapat mendahului cleanup env.RealEnv.Go.
+	if err := workerEnv.WaitTimeout(time.Second); err != nil {
+		t.Fatal(err)
+	}
 	if got := workerEnv.Pend(); got != 0 {
 		t.Fatalf("worker tersisa: %d", got)
 	}
