@@ -26,7 +26,11 @@ func formatExpr(e Expr) string {
 			return v.Value
 		}
 	case *ColumnRef:
-		return strings.Join(v.Parts, ".")
+		parts := make([]string, 0, len(v.Parts))
+		for _, part := range v.Parts {
+			parts = append(parts, formatIdent(part))
+		}
+		return strings.Join(parts, ".")
 	case *Star:
 		return "*"
 	case *UnaryExpr:
@@ -67,14 +71,15 @@ func formatExpr(e Expr) string {
 		}
 		return "(" + formatExpr(v.Expr) + " " + op + " " + formatExpr(v.Pattern) + ")"
 	case *FuncCall:
+		name := formatIdent(v.Name)
 		if v.Star {
-			return v.Name + "(*)"
+			return name + "(*)"
 		}
 		parts := make([]string, 0, len(v.Args))
 		for _, arg := range v.Args {
 			parts = append(parts, formatExpr(arg))
 		}
-		return v.Name + "(" + strings.Join(parts, ", ") + ")"
+		return name + "(" + strings.Join(parts, ", ") + ")"
 	case *CastExpr:
 		return "CAST(" + formatExpr(v.Expr) + " AS " + formatTypeName(v.Type) + ")"
 	default:
@@ -82,13 +87,58 @@ func formatExpr(e Expr) string {
 	}
 }
 
+func formatIdent(name string) string {
+	if name == "" {
+		return `""`
+	}
+	simple := true
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		alpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		digit := c >= '0' && c <= '9'
+		if (i == 0 && !alpha) || (i > 0 && !alpha && !digit) {
+			simple = false
+			break
+		}
+	}
+	if simple && !IsKeyword(name) {
+		return name
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
 func formatTypeName(t TypeName) string {
+	name := t.Name
+	switch name {
+	case "DOUBLE PRECISION", "CHARACTER VARYING",
+		"TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITHOUT TIME ZONE",
+		"TIME WITH TIME ZONE", "TIME WITHOUT TIME ZONE":
+	default:
+		if !isSimpleTypeWord(name) {
+			name = `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+		}
+	}
 	if len(t.Args) == 0 {
-		return t.Name
+		return name
 	}
 	parts := make([]string, 0, len(t.Args))
 	for _, arg := range t.Args {
 		parts = append(parts, strconv.Itoa(arg))
 	}
-	return t.Name + "(" + strings.Join(parts, ", ") + ")"
+	return name + "(" + strings.Join(parts, ", ") + ")"
+}
+
+func isSimpleTypeWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		digit := c >= '0' && c <= '9'
+		if (i == 0 && !alpha) || (i > 0 && !alpha && !digit) {
+			return false
+		}
+	}
+	return true
 }

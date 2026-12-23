@@ -30,6 +30,28 @@ Database dinilai dari data yang tidak hilang. Pengujian adalah fitur utama, buka
 pelaporan baris mismatch, dan normalisasi `NULL`/bool/numerik. Cakupan direktif
 dan batasannya ada di [SQLLOGICTEST.md](SQLLOGICTEST.md).
 
+## Fuzz parser SQL
+
+`FuzzParse` di `internal/sql/parser_test.go` mem-parse input acak pada kedua
+dialek (PostgreSQL dan MySQL) dengan validasi berikut:
+
+- kegagalan harus berupa `*ParseError` dengan pesan dan posisi baris/kolom/offset
+  yang valid di dalam sumber;
+- hasil sukses harus berupa AST yang utuh: tidak ada node `nil`, operator,
+  tipe join, constraint, `PREPARE` body, dan daftar item/kolom/nilai sesuai
+  bentuk yang didukung;
+- parse harus deterministik (dua kali parse menghasilkan AST identik);
+- pada dialek PostgreSQL setiap ekspresi harus melewati roundtrip `formatExpr`
+  (dan `formatTypeName`) menjadi SQL yang dapat diparse ulang menjadi AST sama,
+  termasuk identifier/tipe terkutip dan kata kunci. Invarian ini ditemukan oleh
+  fuzzing saat `formatExpr` merender identifier terkutip tanpa kutip, yang akan
+  merusak pemuatan ulang `DEFAULT`/`CHECK` dari katalog.
+
+`TestParser_invariantAST` menjalankan pemeriksaan yang sama untuk kasus dasar,
+termasuk input kosong, komentar, dan SQL rusak. Input dibatasi 4 KiB agar fuzz
+tetap cepat; kegagalan yang ditemukan disimpan sebagai corpus regresi di
+`testdata/fuzz/` sesuai [AGENTS.md](../AGENTS.md).
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`
