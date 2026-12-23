@@ -7,6 +7,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Baseline benchmark mikro dan YCSB (`bench/`): `BenchmarkMicro_*` untuk Put/Get memtable & SST, scan `SeekGE`, batch, dan fsync; `BenchmarkYCSB_WorkloadA–F` untuk beban campur pada API publik `kv/`; target `make bench-ycsb` dan catatan metodologi/hasil di `bench/README.md`.
 - `Iterator.SeekGE` pada API embedded dan `MergeIter.SeekGE` di engine: seek batas bawah lintas memtable/SST, versi tersembunyi snapshot, serta batas setengah-terbuka; `First`/`SeekGE` dapat dipanggil ulang dan iterator berhenti saat melewati batas atas.
 - Anggaran memori kerja compaction opt-in melalui `CompactionMemoryBytes` (engine dan `kv.Options`): accounting byte logis deterministik per job (input reader/cursor, cadangan builder/manifest, metadata output), selector L0 prefix terlama yang muat, selector leveled round-robin yang melewati kandidat oversize, dan error `IC6002` terukur tanpa mutasi manifest bila tidak ada job yang muat; nilai `0` mempertahankan perilaku lama dan nilai negatif ditolak `IC2004`.
 - Block cache W-TinyLFU ter-shard terintegrasi ke `sstable.Reader`, Get, iterator, dan input compaction; opt-in melalui `BlockCacheBytes` yang membatasi payload (overhead metadata di luar anggaran), default nonaktif.
