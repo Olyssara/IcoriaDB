@@ -54,7 +54,7 @@ func writeRawFile(t *testing.T, fs vfs.FS, name string, data []byte) {
 
 func TestEngine_blob_valueSeparationRoundtripSnapshotAndReopen(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{MemTableSize: 1, BlobThresholdBytes: 64, L0Trigger: 100})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1, BlobThresholdBytes: 64, L0Trigger: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestEngine_blob_valueSeparationRoundtripSnapshotAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Reopen tanpa opsi blob tetap bisa membaca pointer yang sudah ada.
-	e2, err := Open(fs, Options{L0Trigger: 100})
+	e2, err := Open(fs, Options{InsecureNoEncryption: true, L0Trigger: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestEngine_blob_valueSeparationRoundtripSnapshotAndReopen(t *testing.T) {
 
 func TestEngine_blob_compactionRewriteDeletesOldBlob(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{MemTableSize: 1, BlobThresholdBytes: 64, L0Trigger: 2})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1, BlobThresholdBytes: 64, L0Trigger: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,20 +248,28 @@ func TestEngine_blob_encryptedCanaryAndMissingKeyring(t *testing.T) {
 	if err := e2.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Tanpa keyring, Open boleh jalan tetapi Get blob harus ditolak IC7002.
-	e3, err := Open(fs, Options{L0Trigger: 100})
+	// Tanpa keyring, mode required menolak Open dengan IC7002.
+	if _, err := Open(fs, Options{L0Trigger: 100}); !errs.Is(err, "IC7002") {
+		t.Fatalf("Open tanpa keyring harus IC7002, dapat %v", err)
+	}
+	// Keyring salah juga ditolak saat unwrap DEK manifest.
+	if _, err := Open(fs, Options{L0Trigger: 100, Keyring: wrongKR(t, 127), Rnd: env.NewRand(128)}); !errs.Is(err, "IC7001") {
+		t.Fatalf("Open dengan keyring salah harus IC7001, dapat %v", err)
+	}
+}
+
+func wrongKR(t *testing.T, seed uint64) *crypto.Keyring {
+	t.Helper()
+	kr, err := crypto.NewKeyring(bytes.Repeat([]byte{0x99}, 32), 1, env.NewRand(seed))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = e3.Close() }()
-	if _, _, err := e3.Get([]byte("secret")); !errs.Is(err, "IC7002") {
-		t.Fatalf("Get tanpa keyring harus IC7002, dapat %v", err)
-	}
+	return kr
 }
 
 func TestEngine_blob_corruptionRejected(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{MemTableSize: 1, BlobThresholdBytes: 64, L0Trigger: 100})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1, BlobThresholdBytes: 64, L0Trigger: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +288,7 @@ func TestEngine_blob_corruptionRejected(t *testing.T) {
 	raw := readRawFile(t, fs, name)
 	raw[len(raw)-1] ^= 0x80 // rusakkan isi record
 	writeRawFile(t, fs, name, raw)
-	e2, err := Open(fs, Options{L0Trigger: 100})
+	e2, err := Open(fs, Options{InsecureNoEncryption: true, L0Trigger: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +364,7 @@ func TestBlob_GC_rewritesLowLiveBlobAndDeletesOldFile(t *testing.T) {
 	if !bytes.Equal(before["hot"], latest) {
 		t.Fatalf("nilai hot sebelum GC berbeda: len=%d", len(before["hot"]))
 	}
-	e := &Engine{fs: fs, vs: vs, opts: Options{BlobThresholdBytes: 64}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, BlobThresholdBytes: 64}}
 	n, err := e.GCBlobs()
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +405,7 @@ func TestBlob_GC_rewritesLowLiveBlobAndDeletesOldFile(t *testing.T) {
 func TestBlob_GC_snapshotPinnedVersionRetainsOldBlob(t *testing.T) {
 	fs, vs, oldID, latest := makeLowLiveBlob(t)
 	pinned := vs.Acquire()
-	e := &Engine{fs: fs, vs: vs, opts: Options{BlobThresholdBytes: 64}}
+	e := &Engine{fs: fs, vs: vs, opts: Options{InsecureNoEncryption: true, BlobThresholdBytes: 64}}
 	if _, err := e.GCBlobs(); err != nil {
 		t.Fatal(err)
 	}

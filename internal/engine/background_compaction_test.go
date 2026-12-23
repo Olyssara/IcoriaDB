@@ -76,7 +76,7 @@ func prepareTwoL0(t *testing.T, fs vfs.FS) *Engine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize:         128,
 		MaxFlushBytes:        512,
 		Env:                  workerEnv,
@@ -115,7 +115,7 @@ func publishSecondFlushAndWaitCompaction(t *testing.T, e *Engine, fs *nthSSTCrea
 
 func TestBackgroundCompaction_requiresEnv(t *testing.T) {
 	fs := vfs.NewMem()
-	if _, err := Open(fs, Options{BackgroundCompaction: true}); !errs.Is(err, "IC2004") {
+	if _, err := Open(fs, Options{InsecureNoEncryption: true, BackgroundCompaction: true}); !errs.Is(err, "IC2004") {
 		t.Fatalf("Open harus menolak BackgroundCompaction tanpa Env dengan IC2004, dapat %v", err)
 	}
 	if names, err := fs.List("."); err != nil || len(names) != 0 {
@@ -181,7 +181,7 @@ func TestBackgroundCompaction_runsWhileCommitsContinueAndCloseDrains(t *testing.
 	if s := e.Stats(); s.CompactionJobs != 1 || s.CompactionInProgress {
 		t.Fatalf("stats setelah Close: jobs=%d inProgress=%t", s.CompactionJobs, s.CompactionInProgress)
 	}
-	reopened, err := Open(base, Options{})
+	reopened, err := Open(base, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestBackgroundCompaction_failureSurfacesAndRecoveryPreservesData(t *testing
 	if err := e.Close(); err == nil {
 		t.Fatal("Close harus melaporkan error compaction")
 	}
-	reopened, err := Open(base, Options{})
+	reopened, err := Open(base, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestBackgroundCompaction_concurrentCommitsAndSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(vfs.NewMem(), Options{
+	e, err := Open(vfs.NewMem(), Options{InsecureNoEncryption: true,
 		MemTableSize:         128,
 		MaxFlushBytes:        512,
 		Env:                  workerEnv,

@@ -13,7 +13,7 @@ import (
 func openDB(t *testing.T) (*DB, *vfs.MemFS) {
 	t.Helper()
 	fs := vfs.NewMem()
-	db, err := Open("data", &Options{FS: fs, SyncAlways: true})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, SyncAlways: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func openDB(t *testing.T) (*DB, *vfs.MemFS) {
 
 func TestDB_blockCacheConfiguredAndNegativeRejected(t *testing.T) {
 	fs := vfs.NewMem()
-	db, err := Open("data", &Options{FS: fs, MemTableSize: 1, BlockCacheBytes: 1 << 20})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, MemTableSize: 1, BlockCacheBytes: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +41,14 @@ func TestDB_blockCacheConfiguredAndNegativeRejected(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open("bad", &Options{FS: vfs.NewMem(), BlockCacheBytes: -1}); err == nil {
+	if _, err := Open("bad", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), BlockCacheBytes: -1}); err == nil {
 		t.Fatal("negative cache capacity must fail")
 	}
 }
 
 func TestDB_compactionMemoryBytesWiredAndNegativeRejected(t *testing.T) {
 	fs := vfs.NewMem()
-	db, err := Open("data", &Options{FS: fs, CompactionMemoryBytes: 1 << 20})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, CompactionMemoryBytes: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestDB_compactionMemoryBytesWiredAndNegativeRejected(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open("bad", &Options{FS: vfs.NewMem(), CompactionMemoryBytes: -1}); !errs.Is(err, "IC2004") {
+	if _, err := Open("bad", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), CompactionMemoryBytes: -1}); !errs.Is(err, "IC2004") {
 		t.Fatalf("CompactionMemoryBytes negatif harus IC2004, dapat %v", err)
 	}
 }
@@ -112,7 +112,7 @@ func TestDB_batchAtomik_semuaAtauTidak(t *testing.T) {
 func TestDB_flushOtomatis_dataBertahanLintaSST(t *testing.T) {
 	fs := vfs.NewMem()
 	// ambang kecil: 3 flush cepat
-	db, err := Open("data", &Options{FS: fs, SyncAlways: true, MemTableSize: 1})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs, SyncAlways: true, MemTableSize: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestDB_iteratorBounds_setengahTerbuka(t *testing.T) {
 
 func TestDB_reopen_dataBertahan(t *testing.T) {
 	fs := vfs.NewMem()
-	db, err := Open("data", &Options{FS: fs})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestDB_reopen_dataBertahan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db2, err := Open("data", &Options{FS: fs})
+	db2, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,6 +331,9 @@ func TestDB_SSTterenkripsi_reopenDanKeyWajib(t *testing.T) {
 	for _, bad := range []*Options{
 		{FS: fs},
 		{FS: fs, MasterKey: bytes.Repeat([]byte{0x6b}, 32)},
+
+		{FS: fs},
+		{FS: fs, MasterKey: bytes.Repeat([]byte{0x6b}, 32)},
 	} {
 		badDB, err := Open("data", bad)
 		if err != nil {
@@ -346,17 +349,17 @@ func TestDB_SSTterenkripsi_reopenDanKeyWajib(t *testing.T) {
 
 func TestDB_lock_prosesKeduaDitolak_lepasSaatClose(t *testing.T) {
 	fs := vfs.NewMem()
-	db, err := Open("data", &Options{FS: fs})
+	db, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open("data", &Options{FS: fs}); !errors.Is(err, ErrLocked) {
+	if _, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs}); !errors.Is(err, ErrLocked) {
 		t.Fatalf("proses kedua harus ErrLocked: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db3, err := Open("data", &Options{FS: fs})
+	db3, err := Open("data", &Options{InsecureNoEncryption: true, FS: fs})
 	if err != nil {
 		t.Fatalf("setelah close harus bisa dibuka: %v", err)
 	}

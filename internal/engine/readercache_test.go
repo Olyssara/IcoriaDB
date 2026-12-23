@@ -42,7 +42,7 @@ func (c *countOpenFS) sstOpens() int {
 
 func TestEngine_readerCache_reusesReaderAndBlockCache(t *testing.T) {
 	fs := &countOpenFS{FS: vfs.NewMem()}
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize:    1, // setiap commit langsung flush ke SST
 		BlockCacheBytes: 1 << 20,
 		L0Trigger:       100,
@@ -108,7 +108,7 @@ func TestEngine_readerCache_reusesReaderAndBlockCache(t *testing.T) {
 
 func TestEngine_readerCache_evictsIdleBounded(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{MemTableSize: 1, L0Trigger: 100})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1, L0Trigger: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestEngine_readerCache_evictsIdleBounded(t *testing.T) {
 
 func TestEngine_readerCache_concurrentGetSnapshotCompaction(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize:    64,
 		L0Trigger:       2,
 		BlockCacheBytes: 1 << 20,

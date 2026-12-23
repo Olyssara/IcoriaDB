@@ -94,13 +94,13 @@ func TestEngine_flushLimiter_requiresValidOptIn(t *testing.T) {
 		name string
 		opts Options
 	}{
-		{name: "rate without burst", opts: Options{FlushRateBytesPerSecond: 1}},
-		{name: "burst without rate", opts: Options{FlushBurstBytes: 1}},
-		{name: "requires worker", opts: Options{FlushRateBytesPerSecond: 1, FlushBurstBytes: 1}},
-		{name: "negative rate", opts: Options{FlushRateBytesPerSecond: -1, FlushBurstBytes: 1}},
-		{name: "negative burst", opts: Options{FlushRateBytesPerSecond: 1, FlushBurstBytes: -1}},
-		{name: "wait duration overflow", opts: Options{FlushRateBytesPerSecond: 1, FlushBurstBytes: int64(^uint64(0) >> 1), Env: env.NewSim(1)}},
-		{name: "rate precision overflow", opts: Options{FlushRateBytesPerSecond: 1 << 54, FlushBurstBytes: 1 << 54, Env: env.NewSim(1)}},
+		{name: "rate without burst", opts: Options{InsecureNoEncryption: true, FlushRateBytesPerSecond: 1}},
+		{name: "burst without rate", opts: Options{InsecureNoEncryption: true, FlushBurstBytes: 1}},
+		{name: "requires worker", opts: Options{InsecureNoEncryption: true, FlushRateBytesPerSecond: 1, FlushBurstBytes: 1}},
+		{name: "negative rate", opts: Options{InsecureNoEncryption: true, FlushRateBytesPerSecond: -1, FlushBurstBytes: 1}},
+		{name: "negative burst", opts: Options{InsecureNoEncryption: true, FlushRateBytesPerSecond: 1, FlushBurstBytes: -1}},
+		{name: "wait duration overflow", opts: Options{InsecureNoEncryption: true, FlushRateBytesPerSecond: 1, FlushBurstBytes: int64(^uint64(0) >> 1), Env: env.NewSim(1)}},
+		{name: "rate precision overflow", opts: Options{InsecureNoEncryption: true, FlushRateBytesPerSecond: 1 << 54, FlushBurstBytes: 1 << 54, Env: env.NewSim(1)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -144,7 +144,7 @@ func BenchmarkFlushWriteLimiter(b *testing.B) {
 func TestEngine_flushLimiter_throttlesSSTWrites(t *testing.T) {
 	workerEnv := env.NewSim(7)
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize:            64,
 		MaxFlushBytes:           256,
 		FlushRateBytesPerSecond: 128,
@@ -172,7 +172,7 @@ func TestEngine_flushLimiter_throttlesSSTWrites(t *testing.T) {
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := Open(fs, Options{})
+	reopened, err := Open(fs, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestEngine_flushLimiter_closeDrainsWait(t *testing.T) {
 	}
 	clock := &blockingClock{entered: make(chan struct{}), release: make(chan struct{})}
 	workerEnv := clockEnv{RealEnv: baseEnv, clock: clock}
-	e, err := Open(vfs.NewMem(), Options{
+	e, err := Open(vfs.NewMem(), Options{InsecureNoEncryption: true,
 		MemTableSize:            64,
 		MaxFlushBytes:           256,
 		FlushRateBytesPerSecond: 1,

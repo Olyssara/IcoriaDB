@@ -22,6 +22,8 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
+	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
@@ -33,6 +35,11 @@ const (
 	HeaderSize = 7
 	// MaxPayloadInBlock payload maksimum dalam satu blok.
 	MaxPayloadInBlock = BlockSize - HeaderSize
+	// FormatVersion versi format header segmen WAL terenkripsi.
+	FormatVersion = 2
+	// HeaderPad offset record pertama pada segmen terenkripsi (header 64 B +
+	// wrapped DEK + padding nol hingga 4 KB).
+	HeaderPad = crypto.HeaderPad
 )
 
 // tipe record fisik
@@ -214,6 +221,17 @@ type Options struct {
 	// StartSeq seq awal setelah recovery (seq batch terakhir yang valid);
 	// 0 = WAL baru kosong.
 	StartSeq uint64
+	// Keyring tidak nil = segmen WAL terenkripsi (header umum + DEK per
+	// segmen, payload record fisik AEAD). nil = mode plaintext kompatibel
+	// lama (hanya jalur rendah/uji; kebijakan wajib ditegakkan engine/kv).
+	Keyring *crypto.Keyring
+	// Rnd sumber nonce/DEK untuk segmen terenkripsi (deterministik pada
+	// simulasi); nil = CSPRNG.
+	Rnd env.Rand
+	// DBUUID identitas database di header segmen terenkripsi.
+	DBUUID [16]byte
+	// HLC created_hlc di header segmen terenkripsi.
+	HLC uint64
 }
 
 // Log WAL writer. Concurrency-safe: beberapa goroutine boleh commit
@@ -239,6 +257,13 @@ func Open(dir string, fs vfs.FS, opts Options) (*Log, error) {
 	if opts.MaxSegmentSize == 0 {
 		opts.MaxSegmentSize = 64 << 20
 	}
+	if opts.Keyring != nil && opts.Rnd == nil {
+		rnd, err := env.NewCryptoRand()
+		if err != nil {
+			return nil, errs.Wrap(err, "IC7002", "buat sumber acak WAL")
+		}
+		opts.Rnd = rnd
+	}
 	if err := fs.MkdirAll("wal"); err != nil {
 		return nil, errs.Wrap(err, "IC1004", "membuat dir wal")
 	}
@@ -258,6 +283,9 @@ func (l *Log) rotate() error {
 		if err := l.segFile.Close(); err != nil {
 			return errs.Wrap(err, "IC1001", "close sebelum rotasi")
 		}
+		if l.rw != nil {
+			l.rw.ClearEncryption()
+		}
 	}
 	num, err := nextSegmentNum(l.fs)
 	if err != nil {
@@ -268,12 +296,77 @@ func (l *Log) rotate() error {
 	if err != nil {
 		return errs.Wrap(err, "IC1004", "membuat segmen "+name)
 	}
+	if l.opts.Keyring != nil {
+		hdr, sc, derr := newSegmentCrypt(l.opts, num)
+		if derr != nil {
+			_ = f.Close()
+			_ = l.fs.Remove("wal/" + name)
+			sc.Crypt.DEK.Zero()
+			return derr
+		}
+		prefix := make([]byte, HeaderPad)
+		copy(prefix, hdr[:])
+		copy(prefix[crypto.HeaderSize:], sc.wrapped)
+		if _, werr := f.WriteAt(prefix, 0); werr != nil {
+			_ = f.Close()
+			_ = l.fs.Remove("wal/" + name)
+			sc.Crypt.DEK.Zero()
+			return errs.Wrap(werr, "IC1004", "menulis header segmen "+name)
+		}
+		l.segName = name
+		l.segFile = f
+		l.rw = NewRecordWriterAt(f, HeaderPad)
+		l.rw.EnableEncryption(sc.Crypt)
+		l.segNum = num
+		l.syncedOff = 0
+		return nil
+	}
 	l.segName = name
 	l.segFile = f
 	l.rw = NewRecordWriter(f)
 	l.segNum = num
 	l.syncedOff = 0
 	return nil
+}
+
+type segmentCrypt struct {
+	Crypt   Crypt
+	wrapped []byte
+}
+
+// newSegmentCrypt menyiapkan DEK + nonce prefix + header 64 byte segmen.
+func newSegmentCrypt(opts Options, num uint64) ([crypto.HeaderSize]byte, segmentCrypt, error) {
+	var out segmentCrypt
+	var hdr [crypto.HeaderSize]byte
+	pfx, err := crypto.NewNoncePrefix(opts.Rnd)
+	if err != nil {
+		return hdr, out, err
+	}
+	dek, err := crypto.NewDEK(opts.Rnd)
+	if err != nil {
+		return hdr, out, err
+	}
+	wrapped, err := opts.Keyring.WrapDEK(&dek, num)
+	if err != nil {
+		dek.Zero()
+		return hdr, out, err
+	}
+	fh := crypto.FileHeader{
+		FileType:      crypto.FileTypeWAL,
+		Flags:         crypto.FlagEncrypted,
+		FormatVer:     FormatVersion,
+		SuiteID:       crypto.SuiteAESGCM,
+		KekVer:        opts.Keyring.KekVer(),
+		FileID:        num,
+		HLC:           opts.HLC,
+		NoncePrefix:   pfx,
+		WrappedDEKLen: uint32(len(wrapped)),
+		DBUUID:        opts.DBUUID,
+	}
+	hdr = crypto.BuildHeader(fh)
+	out.Crypt = Crypt{Header: hdr, FileID: num, Prefix: pfx, DEK: dek}
+	out.wrapped = wrapped
+	return hdr, out, nil
 }
 
 func segName(n uint64) string {
@@ -409,6 +502,13 @@ func (l *Log) SegmentNum() uint64 {
 	return l.segNum
 }
 
+// SegmentName nama file segmen aktif (mis. "000012.wal") relatif ke wal/.
+func (l *Log) SegmentName() string {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	return l.segName
+}
+
 // Close men-sync lalu menutup segmen.
 func (l *Log) Close() error {
 	l.syncMu.Lock()
@@ -423,6 +523,9 @@ func (l *Log) Close() error {
 		_ = l.segFile.Sync()
 		_ = l.segFile.Close()
 		l.segFile = nil
+	}
+	if l.rw != nil {
+		l.rw.ClearEncryption()
 	}
 	return nil
 }

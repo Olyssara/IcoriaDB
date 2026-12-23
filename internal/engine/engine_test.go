@@ -31,7 +31,7 @@ func TestEngine_estimatedBatchBytes_matchesMemtableDelta(t *testing.T) {
 
 func TestEngine_blockCacheUsedByGetAndIterator(t *testing.T) {
 	fs := vfs.NewMem()
-	e, err := Open(fs, Options{MemTableSize: 1, BlockCacheBytes: 1 << 20})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1, BlockCacheBytes: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestEngine_compressionByLevel_appliesToFlush(t *testing.T) {
 	makeSSTSize := func(t *testing.T, compression byte) int64 {
 		t.Helper()
 		fs := vfs.NewMem()
-		e, err := Open(fs, Options{CompressionByLevel: [NumLevels]byte{compression}})
+		e, err := Open(fs, Options{InsecureNoEncryption: true, CompressionByLevel: [NumLevels]byte{compression}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestEngine_compressionByLevel_appliesToFlush(t *testing.T) {
 }
 
 func TestEngine_compressionByLevel_rejectsUnknown(t *testing.T) {
-	if _, err := Open(vfs.NewMem(), Options{CompressionByLevel: [NumLevels]byte{99}}); err == nil {
+	if _, err := Open(vfs.NewMem(), Options{InsecureNoEncryption: true, CompressionByLevel: [NumLevels]byte{99}}); err == nil {
 		t.Fatal("expected invalid compression error")
 	}
 }
@@ -365,7 +365,7 @@ func (fs *manifestSyncCountFS) Create(name string) (vfs.File, error) {
 
 func TestEngine_flushOldest_singleManifestSync(t *testing.T) {
 	fs := &manifestSyncCountFS{FS: vfs.NewMem()}
-	e, err := Open(fs, Options{MemTableSize: 1})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

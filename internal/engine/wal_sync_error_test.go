@@ -30,8 +30,8 @@ func TestEngine_maxFlushBytesNegatif_ditolak(t *testing.T) {
 		name string
 		opts Options
 	}{
-		{"mode sinkron", Options{MaxFlushBytes: -1}},
-		{"mode worker latar", Options{MaxFlushBytes: -1, Env: env.NewSim(1)}},
+		{"mode sinkron", Options{InsecureNoEncryption: true, MaxFlushBytes: -1}},
+		{"mode worker latar", Options{InsecureNoEncryption: true, MaxFlushBytes: -1, Env: env.NewSim(1)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := vfs.NewMem()
@@ -51,7 +51,7 @@ func TestEngine_walSyncFailureRejectsFurtherCommits(t *testing.T) {
 		// Manifest dan CURRENT lolos; fsync WAL pertama gagal, berikutnya lolos.
 		values: []float64{0.9, 0.9, 0.1, 0.9},
 	})
-	e, err := Open(fs, Options{})
+	e, err := Open(fs, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestEngine_walSyncFailureRejectsFurtherCommits(t *testing.T) {
 	}
 
 	// Batch gagal dapat bertahan saat Close; commit baru tetap harus berurutan.
-	reopened, err := Open(mem, Options{})
+	reopened, err := Open(mem, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}

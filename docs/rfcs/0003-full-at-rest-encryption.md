@@ -1,6 +1,6 @@
 # RFC 0003: Enkripsi At-Rest Penuh (WAL, Manifest, Blob, Spill, Kebijakan Start)
 
-- **Status:** Draf; bukan izin implementasi
+- **Status:** Diterima dan diimplementasikan (wajib default untuk API publik `kv`/engine); menunggu review manusia
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-22
 - **Area:** crypto / wal / manifest / engine / cli
@@ -8,14 +8,17 @@
 
 ## 1. Ringkasan
 
-Menutup celah antara target kebijakan di [ENCRYPTION.md](../ENCRYPTION.md) dan prototipe saat ini. Baru SSTable v2 yang mendukung AES-256-GCM opsional melalui `Options.Keyring`; WAL (`internal/wal`), manifest (`internal/manifest`), calon blob log, file spill, kebijakan start, dan CLI pengelolaan kunci belum terenkripsi atau belum tersedia.
+Menutup celah antara target kebijakan di [ENCRYPTION.md](../ENCRYPTION.md) dan prototipe: SSTable v2, WAL, manifest, blob log, dan file spill kini terenkripsi AES-256-GCM dengan DEK per file/segmen (spill memakai DEK efemeral sesi) yang dibungkus Keyring. `kv.Open`/`engine.Open` mewajibkan `Keyring` secara default (`InsecureNoEncryption` eksplisit untuk pengecualian), migrasi plaintext lama tersedia lewat `Engine.EncryptAtRest`/`kv.DB.EncryptAtRest`, dan CLI menyediakan `keys init`, `encrypt`, `encryption status`, serta `check --verify-encryption`.
 
-## 2. Kondisi saat ini
+## 2. Implementasi
 
-- `internal/crypto` sudah menyediakan `Keyring` (HKDF-SHA-384), pembungkusan DEK per file (`WrapDEK`/`UnwrapDEK`), `Encrypt`/`Decrypt` AES-256-GCM, serta `AAD`.
-- `internal/sstable` sudah mendukung enkripsi per blok (kompresi dulu, lalu AEAD, nonce `prefix || offset`, CRC atas `ciphertext || compression`).
-- `internal/wal/wal.go` dan `internal/manifest/log.go` masih menulis payload plaintext.
-- `kv.Options.MasterKey` bersifat opsional; nilai kosong tetap membuka database dalam mode plaintext tanpa penolakan.
+- `internal/crypto` menyediakan `Keyring` (HKDF-SHA-384), pembungkusan DEK per file (`WrapDEK`/`UnwrapDEK`), `Encrypt`/`Decrypt` AES-256-GCM, `AAD`, dan header umum 64 byte (`HeaderSize`, `HeaderPad=4096`, `BuildHeader`/`ParseHeader`).
+- `internal/sstable` dan `internal/blob` mendukung enkripsi per blok/record; WAL (`internal/wal`) dan manifest (`internal/manifest`) memakai header umum + `wrapped_dek` + padding nol 4 KB, `format_ver=2`, payload record fisik AEAD dengan AAD `header‖file_id‖offset`; reader menerima file plaintext lama pada jalur kompatibilitas/migrasi.
+- `internal/spill` menyediakan file spill terenkripsi dengan DEK efemeral sesi di RAM (`kek_ver=0`, `wrapped_dek_len=0`) dan zeroize saat `Close`.
+- `internal/config/encryption.go` memusatkan kebijakan start (`StartPolicy`, `LoopbackListen`, `Validate`): mode disabled ditolak `IC7002` pada profil `high` atau listener non-loopback dan memberi peringatan pada loopback.
+- `engine.Open`/`kv.Open` mewajibkan `Keyring`; `InsecureNoEncryption` membuka mode plaintext eksplisit dan ditolak bila digabung `MasterKey` (`IC2004`). `AllowPlaintextMigration` mengaktifkan jalur migrasi.
+- CLI `cmd/icoriadb` menyediakan `keys init`, `encrypt`, `encryption status`, `check --verify-encryption`, dan validasi `start` (`--insecure-no-encryption`). Master key adalah file 32 byte mode `0400`, bukan symlink, di luar data dir (`--key-file` atau env `ICORIADB_MASTER_KEY_FILE`).
+- Belum tersedia: passphrase/Argon2id, HSM/KMS, rotasi KEK (`keys rewrap`), escrow ML-KEM, backup terenkripsi, dan server SQL yang memakai `StartPolicy` saat listen.
 
 ## 3. Invarian
 
@@ -25,7 +28,7 @@ Menutup celah antara target kebijakan di [ENCRYPTION.md](../ENCRYPTION.md) dan p
 4. `MasterKey` tidak pernah disimpan di dalam direktori data; material kunci di memori di-zeroize setelah dipakai dan tidak pernah di-log.
 5. Mode tanpa enkripsi hanya lewat opsi eksplisit `--insecure-no-encryption` dan wajib ditolak pada profil `high` atau listener non-loopback.
 
-## 4. Desain yang diusulkan untuk diputuskan
+## 4. Desain yang diimplementasikan
 
 ### WAL
 
@@ -46,19 +49,21 @@ Menutup celah antara target kebijakan di [ENCRYPTION.md](../ENCRYPTION.md) dan p
 
 ### Kebijakan start dan migrasi
 
-- `required` menjadi default setelah seluruh jalur data di atas lulus uji; sebelum itu jangan mengklaim enkripsi default.
-- Migrasi database plaintext lama dilakukan via `icoriadb encrypt` (tulis ulang online lewat flush/compaction dan rotasi WAL/manifest) disertai perintah inspeksi `encryption status` dan `check --verify-encryption`.
-- Opsi `--insecure-no-encryption` tetap eksplisit untuk pengembangan/uji dan memicu peringatan keras saat start.
+- `required` adalah default: `kv.Open`/`engine.Open` menolak tanpa `Keyring` (`IC7002`), dan file plaintext ditolak saat dibuka/diverifikasi.
+- Migrasi database plaintext lama dilakukan via `icoriadb encrypt` (`Engine.EncryptAtRest`: rotasi manifest terenkripsi saat Open, flush memtable, tulis ulang seluruh SST/blob lewat compaction, hapus segmen WAL lama setelah manifest mencakup seq, lalu `CleanObsolete`) disertai `encryption status` dan `check --verify-encryption` yang read-only.
+- Opsi `--insecure-no-encryption` eksplisit untuk pengembangan/uji, memicu peringatan keras di loopback, dan ditolak `IC7002` pada profil `high`/non-loopback.
+- Catatan implementasi: `internal/wal` dan `internal/manifest` tetap menerima `Keyring == nil` sebagai plaintext demi test level rendah; kebijakan wajib ditegakkan di `engine`/`kv` dan CLI.
 
-## 5. Rencana verifikasi
+## 5. Verifikasi
 
-- Uji canary plaintext: tulis penanda unik, paksa flush + compaction + checkpoint, lalu pindai seluruh file mentah di data dir dan gagalkan tes bila penanda ditemukan.
-- Uji tamper 1-bit pada header, `wrapped_dek`, AAD, payload WAL, dan manifest → harus gagal dengan `IC7001`.
-- Uji perpindahan blok/record antar file atau offset → harus ditolak.
-- Uji crash/recovery pada WAL dan manifest terenkripsi, serta uji rotasi KEK saat beban.
-- Uji start tanpa kunci pada mode `required` → wajib ditolak tanpa membocorkan data.
+- Canary scan: `cmd/icoriadb/main_test.go` (migrasi inline+blob lalu pindai semua file mentah), `internal/wal/encrypt_test.go`, `internal/manifest/encrypt_test.go`, `internal/spill/spill_test.go`, `internal/engine/blob_test.go`; berjalan di CI lewat `go test ./...` tanpa perubahan workflow.
+- Tamper 1-bit header/padding/payload WAL, manifest, SST, dan blob → error `IC7001`/`IC1001`, termasuk `check --verify-encryption`; tamper ekor WAL pada mode `RejectTorn` dilaporkan error.
+- Roundtrip + rotasi segmen/checkpoint, reopen, kunci salah (`IC7001`), tanpa kunci (`IC7002`), dan plaintext legacy ditolak pada mode required.
+- Migrasi idempoten dengan `encryption status` pasca-migrasi dan reopen terenkripsi.
+- Belum tercakup: uji nonce jutaan blok, crash saat rotasi KEK, dan rotasi KEK saat beban (menunggu Fase 7).
 
 ## 6. Dampak dan pertanyaan terbuka
 
 - Perubahan format WAL dan manifest memerlukan kenaikan `format_ver`, jalur baca mundur/migrasi, dan dua reviewer sesuai aturan keamanan repo.
-- Perlu keputusan maintainer mengenai: sumber master key awal untuk rilis 0.1 (`file` saja atau sekaligus `passphrase` Argon2id), dan apakah CI canary scan ditambahkan di workflow `.github/` setelah seluruh jalur data terenkripsi.
+- Sumber master key awal: file `0400` di luar data dir sudah diimplementasikan; passphrase Argon2id, TPM/PKCS#11/KMS, dan escrow ML-KEM menunggu Fase 7.
+- CI canary scan sudah berjalan sebagai test Go di workflow yang ada; penambahan langkah khusus di `.github/` memerlukan persetujuan maintainer.

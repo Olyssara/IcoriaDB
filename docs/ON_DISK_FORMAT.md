@@ -33,7 +33,7 @@ data/
 | Offset | Ukuran | Field |
 |---|---|---|
 | 0 | 4 | magic `ICDB` |
-| 4 | 1 | `file_type` (1=WAL, 2=SST, 3=MANIFEST, 4=BLOB, 5=KEYRING, 6=AUDIT, 7=BACKUP) |
+| 4 | 1 | `file_type` (1=WAL, 2=SST, 3=MANIFEST, 4=BLOB, 5=KEYRING, 6=AUDIT, 7=BACKUP, 8=SPILL) |
 | 5 | 1 | flags (bit0=terenkripsi, bit1=terkompresi-seluruh-file) |
 | 6 | 2 | `format_ver` |
 | 8 | 2 | `suite_id` (0 = tanpa enkripsi, hanya mode insecure; 1 = AES-256-GCM + HKDF-SHA-384; 2 = ChaCha20-Poly1305; lihat ENCRYPTION.md) |
@@ -46,7 +46,7 @@ data/
 | 44 | 16 | `db_uuid` (harus cocok dengan IDENTITY) |
 | 60 | 4 | `header_crc` (CRC32C byte 0-59) |
 
-Bila `flags.bit0`, setelah header menyusul `wrapped_dek` (`wrapped_dek_len`) lalu padding nol sampai offset 4096. Suite 1 memakai `wrapped_dek_len=60` (nonce 12 B, DEK terenkripsi 32 B, tag 16 B). Blok pertama mulai di offset 4096. SST plaintext mulai di offset 64. Header 64 B selalu terautentikasi sebagai AAD.
+Bila `flags.bit0`, setelah header menyusul `wrapped_dek` (`wrapped_dek_len`) lalu padding nol sampai offset 4096. Suite 1 memakai `wrapped_dek_len=60` (nonce 12 B, DEK terenkripsi 32 B, tag 16 B). Data/record pertama mulai di offset 4096 pada file terenkripsi (WAL, manifest, blob, spill, SST). SST plaintext memakai data mulai offset 64. Header 64 B selalu terautentikasi sebagai AAD. File spill memakai `flags.bit0`, `suite_id=1`, `kek_ver=0`, `wrapped_dek_len=0` dan padding nol sampai 4096 karena DEK-nya efemeral di RAM (lihat §13).
 
 ## 4. WAL
 
@@ -67,7 +67,9 @@ kind: 1=PUT 2=DELETE 3=SINGLE_DELETE 4=RANGE_DELETE 5=MERGE 6=COMMIT_MARK
 ```
 
 - Satu `Batch` = satu record logis = atomik. Transaksi multi-batch diakhiri `COMMIT_MARK(txn_id, commit_ts)`.
-- Recovery: baca berurutan, hentikan di record pertama dengan CRC/tag gagal **hanya jika berada di ekor** (setelahnya hanya nol/padding). Kegagalan di tengah dengan data valid sesudahnya = korupsi (jangan dipotong diam-diam).
+- Segmen WAL terenkripsi memakai header umum §3 (`file_type=1`, `format_ver=2`, `suite_id=1`, `wrapped_dek_len=60`, `db_uuid` = IDENTITY) di offset 0, `wrapped_dek` di offset 64, padding nol sampai 4096, lalu record fisik mulai offset 4096. `file_id` = nomor segmen. Segmen plaintext lama (tanpa header `ICDB`) tetap dapat dibaca pada jalur kompatibilitas/migrasi (`data` mulai offset 0), tetapi ditolak pada mode `required` (`IC7002`).
+- AAD record WAL terenkripsi = `header(64 B)‖file_id(8 B)‖offset_record(8 B)`; nonce = `nonce_prefix(8 B)‖offset_record(32-bit)`. Payload record fisik terenkripsi adalah ciphertext + tag 16 B; `length` mencakup tag.
+- Recovery: baca berurutan, hentikan di record pertama dengan CRC/tag gagal **hanya jika berada di ekor** (setelahnya hanya nol/padding). Kegagalan di tengah dengan data valid sesudahnya = korupsi (jangan dipotong diam-diam); mode verifikasi read-only (`RejectTorn`) melaporkan ekor rusak sebagai error.
 
 ## 5. SSTable
 
@@ -149,10 +151,13 @@ Encoding wire (urutan tetap, tag varint lalu field):
 Field skalar bernilai nol tidak ditulis (tidak hadir = tidak berubah);
 GC_WATERMARK/FORMAT_UPGRADE memakai kehadiran tag sebagai flag karena 0
 adalah nilai sah. Tag tak dikenal = error IC1003. Record edit dibungkus
-framing record fisik §4, dimulai dari offset 64 (setelah header umum §3;
-`file_type`=3). Replay bersifat idempoten: DELETED_FILE/BLOB yang tidak
-dikenal = no-op; file_id duplikat = korup.
-Manifest baru dibuat saat ukuran > 64 MB atau saat start: ditulis penuh sebagai `SNAPSHOT_CHECKPOINT`, lalu `CURRENT` diganti atomik. Hash SHA-384 tiap file di `NEW_FILE` diverifikasi saat `icoriadb check`.
+framing record fisik §4 dan dimulai dari offset 4096 bila manifest terenkripsi
+(`file_type`=3, `format_ver=2`, `suite_id=1`, `wrapped_dek_len=60`, `file_id` =
+nomor manifest, header §3 + `wrapped_dek` + padding nol) atau offset 64 untuk
+manifest plaintext lama (kompatibilitas/migrasi). AAD record manifest
+terenkripsi sama dengan WAL: `header‖file_id‖offset`. Replay bersifat idempoten:
+DELETED_FILE/BLOB yang tidak dikenal = no-op; file_id duplikat = korup.
+Manifest baru dibuat saat ukuran > 64 MB atau saat start: ditulis penuh sebagai `SNAPSHOT_CHECKPOINT`, lalu `CURRENT` diganti atomik. Saat start dengan `Keyring`, manifest plaintext lama ditolak (`IC7002`) kecuali jalur migrasi eksplisit (`AllowPlaintextMigration`), yang membaca manifest lama lalu merotasinya ke manifest terenkripsi dan menghapus manifest lama setelah `CURRENT` aman. Hash SHA-384 tiap file di `NEW_FILE` diverifikasi saat `icoriadb check`.
 
 ## 7. Blob log (value separation)
 
@@ -190,7 +195,11 @@ Keyring terenkripsi dengan Master Key. Salinan cadangan dianjurkan di luar serve
 - File dengan `format_ver` lebih baru dari binary ditolak dengan pesan jelas, bukan ditafsirkan.
 - Field `reserved` harus nol saat tulis dan diabaikan saat baca (ruang ekspansi).
 
-## 12. Kebijakan korupsi
+## 13. File spill
+
+File sementara (`tmp/*.spill`) memakai header umum §3 (`file_type=8`, `format_ver=1`, `flags.bit0`, `suite_id=1`, `kek_ver=0`, `wrapped_dek_len=0`) + padding nol sampai offset 4096, lalu record ber-framing blok 32 KB yang sama dengan §4. DEK acak efemeral dihasilkan per sesi (`spill.Manager`) dan hanya hidup di RAM; `Close` men-zeroize DEK sehingga file spill lama tidak dapat dibaca lagi. Nonce = `nonce_prefix‖offset_record(32-bit)`, AAD = `header‖file_id‖offset_record`, tag 16 B di akhir payload. `file_id` adalah nomor urut file spill dalam sesi.
+
+## 14. Kebijakan korupsi
 
 | Temuan | Tindakan |
 |---|---|

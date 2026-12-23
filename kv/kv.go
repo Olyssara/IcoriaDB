@@ -110,11 +110,19 @@ type Options struct {
 	// BlobThresholdBytes > 0 memisahkan nilai besar ke blob log (value
 	// separation) dan menjalankannya lewat compaction; 0 = inline (default).
 	BlobThresholdBytes int
-	// MasterKey 32 byte mengaktifkan enkripsi SST; simpan di luar data dir.
-	// Kosong mempertahankan mode plaintext lama (belum aman untuk produksi).
+	// MasterKey 32 byte untuk enkripsi at-rest wajib (WAL, manifest, SST,
+	// blob). Simpan di luar data dir (mis. file 0400 di /etc/icoriadb/).
+	// Kosong ditolak kecuali InsecureNoEncryption true.
 	MasterKey []byte
 	// KEKVersion versi KEK; 0 = 1.
 	KEKVersion uint32
+	// InsecureNoEncryption membuka database mode plaintext eksplisit
+	// (uji/pengembangan/migrasi). Ditolak pada profil high/non-loopback
+	// oleh pembaca konfigurasi server/CLI.
+	InsecureNoEncryption bool
+	// AllowPlaintextMigration mengizinkan Keyring membuka manifest/WAL
+	// plaintext lama untuk ditulis ulang terenkripsi oleh migrasi.
+	AllowPlaintextMigration bool
 	// AutoMemoryProfile mendeteksi RAM sadar cgroup, memilih profil S/M/L,
 	// menerapkan GOMEMLIMIT proses (~85% RAM), dan mengisi MemTableSize
 	// serta BlockCacheBytes yang nol. Nilai eksplisit nonzero menang.
@@ -155,6 +163,15 @@ func Open(dir string, opts *Options) (*DB, error) {
 	}
 	if opts.BlobThresholdBytes < 0 {
 		return nil, errs.New("IC2004", "BlobThresholdBytes tidak boleh negatif", nil)
+	}
+	if len(opts.MasterKey) == 0 && !opts.InsecureNoEncryption {
+		return nil, errs.New("IC7002", "enkripsi at-rest wajib: MasterKey diperlukan (atau InsecureNoEncryption eksplisit)", nil)
+	}
+	if len(opts.MasterKey) != 0 && opts.InsecureNoEncryption {
+		return nil, errs.New("IC2004", "MasterKey dan InsecureNoEncryption tidak boleh dipakai bersamaan", nil)
+	}
+	if len(opts.MasterKey) != 0 && len(opts.MasterKey) != 32 {
+		return nil, errs.New("IC7002", "master key harus 32 byte", nil)
 	}
 	if opts.BackgroundCompaction && !opts.BackgroundFlush {
 		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan BackgroundFlush", nil)
@@ -207,10 +224,6 @@ func Open(dir string, opts *Options) (*DB, error) {
 		workerEnv = realEnv
 	}
 	if len(opts.MasterKey) != 0 {
-		if len(opts.MasterKey) != 32 {
-			_ = lock.release(fs)
-			return nil, errs.New("IC7002", "master key harus 32 byte", nil)
-		}
 		rnd, err = env.NewCryptoRand()
 		if err != nil {
 			_ = lock.release(fs)
@@ -227,19 +240,21 @@ func Open(dir string, opts *Options) (*DB, error) {
 		}
 	}
 	e, err := engine.Open(fs, engine.Options{
-		MemTableSize:          memTableSize,
-		MaxFlushBytes:         opts.MaxFlushBytes,
-		WriteStallTimeout:     opts.WriteStallTimeout,
-		SyncAlways:            opts.SyncAlways,
-		BitsPerKey:            opts.BitsPerKey,
-		BlockCacheBytes:       blockCacheBytes,
-		CompressionByLevel:    opts.CompressionByLevel,
-		CompactionMemoryBytes: opts.CompactionMemoryBytes,
-		BlobThresholdBytes:    opts.BlobThresholdBytes,
-		BackgroundCompaction:  opts.BackgroundCompaction,
-		Keyring:               keyring,
-		Rnd:                   rnd,
-		Env:                   workerEnv,
+		MemTableSize:            memTableSize,
+		MaxFlushBytes:           opts.MaxFlushBytes,
+		WriteStallTimeout:       opts.WriteStallTimeout,
+		SyncAlways:              opts.SyncAlways,
+		BitsPerKey:              opts.BitsPerKey,
+		BlockCacheBytes:         blockCacheBytes,
+		CompressionByLevel:      opts.CompressionByLevel,
+		CompactionMemoryBytes:   opts.CompactionMemoryBytes,
+		BlobThresholdBytes:      opts.BlobThresholdBytes,
+		BackgroundCompaction:    opts.BackgroundCompaction,
+		Keyring:                 keyring,
+		InsecureNoEncryption:    opts.InsecureNoEncryption,
+		AllowPlaintextMigration: opts.AllowPlaintextMigration,
+		Rnd:                     rnd,
+		Env:                     workerEnv,
 	})
 	if err != nil {
 		if keyring != nil {
@@ -344,6 +359,13 @@ func (db *DB) ApplyContext(ctx context.Context, b *Batch) error {
 func (db *DB) GCBlobs() (int, error) {
 	n, err := db.e.GCBlobs()
 	return n, mapErr(err)
+}
+
+// EncryptAtRest memigrasikan database plaintext lama ke enkripsi at-rest
+// penuh. Database harus dibuka dengan MasterKey dan
+// AllowPlaintextMigration=true. Aman dipanggil berulang.
+func (db *DB) EncryptAtRest() error {
+	return mapErr(db.e.EncryptAtRest())
 }
 
 // Snapshot tampilan konsisten pada satu titik.

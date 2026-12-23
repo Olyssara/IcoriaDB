@@ -129,6 +129,77 @@ func (r *Reader) FileID() uint64 { return r.fileID }
 // Size ukuran file blob.
 func (r *Reader) Size() uint64 { return r.size }
 
+// Encrypted melaporkan apakah file blob terenkripsi.
+func (r *Reader) Encrypted() bool { return r.enc }
+
+// VerifyAll memindai seluruh record dari awal sampai akhir file,
+// memverifikasi CRC, panjang, dan tag AEAD setiap record (bila
+// terenkripsi). Mengembalikan jumlah record yang tervalidasi.
+func (r *Reader) VerifyAll() (uint64, error) {
+	var count uint64
+	off := r.start
+	if off < HeaderSize || off > r.size {
+		return 0, errs.New("IC1001", "offset data blob di luar file", nil)
+	}
+	for off < r.size {
+		// Baca header record minimal untuk mengetahui panjang varint.
+		probeLen := uint64(4 + 2*5 + 64) // crc + 2 varint + key minimum
+		if probeLen > r.size-off {
+			probeLen = r.size - off
+		}
+		probe := make([]byte, probeLen)
+		if _, err := r.f.ReadAt(probe, int64(off)); err != nil {
+			return count, errs.Wrap(err, "IC1001", "baca header record blob")
+		}
+		if len(probe) < 6 {
+			return count, errs.New("IC1001", "record blob terlalu pendek", nil)
+		}
+		keyLen, n1 := binary.Uvarint(probe[4:])
+		if n1 <= 0 || keyLen == 0 || keyLen > MaxRecordBytes {
+			return count, errs.New("IC1001", "key_len record blob rusak", nil)
+		}
+		valLen, n2 := binary.Uvarint(probe[4+n1:])
+		if n2 <= 0 || valLen > MaxRecordBytes {
+			return count, errs.New("IC1001", "value_len record blob rusak", nil)
+		}
+		total := uint64(4 + n1 + n2)
+		if keyLen > r.size-off-total {
+			return count, errs.New("IC1001", "key record blob terpotong", nil)
+		}
+		total += keyLen
+		needVal := valLen
+		if r.enc {
+			if needVal > (1<<63)-16 {
+				return count, errs.New("IC1001", "value_len record blob tidak sah", nil)
+			}
+			needVal += 16
+		}
+		if needVal > r.size-off-total {
+			return count, errs.New("IC1001", "nilai record blob terpotong", nil)
+		}
+		total += needVal
+		if total > MaxRecordBytes+4+64 {
+			return count, errs.New("IC1001", "record blob melebihi batas", nil)
+		}
+		buf := make([]byte, total)
+		if _, err := r.f.ReadAt(buf, int64(off)); err != nil {
+			return count, errs.Wrap(err, "IC1001", "baca record blob")
+		}
+		key, value, err := r.decodeRecord(buf, off)
+		if err != nil {
+			return count, err
+		}
+		_ = key
+		_ = value
+		count++
+		off += total
+	}
+	if count == 0 {
+		return 0, errs.New("IC1001", "blob tanpa record", nil)
+	}
+	return count, nil
+}
+
 // Close menutup handle dan menghapus DEK dari memori.
 func (r *Reader) Close() error {
 	r.dek.Zero()

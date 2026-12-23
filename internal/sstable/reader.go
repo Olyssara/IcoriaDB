@@ -77,6 +77,9 @@ func OpenReader(fs vfs.FS, name string, keyrings ...*crypto.Keyring) (*Reader, e
 	return r, nil
 }
 
+// Encrypted melaporkan apakah file SST terenkripsi (flags bit0).
+func (r *Reader) Encrypted() bool { return r.enc }
+
 // Close menutup handle file.
 func (r *Reader) Close() error {
 	if r.f == nil {

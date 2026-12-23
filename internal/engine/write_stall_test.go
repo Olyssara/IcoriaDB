@@ -17,9 +17,9 @@ func TestEngine_writeStallTimeout_invalid(t *testing.T) {
 		name string
 		opts Options
 	}{
-		{"negatif tanpa worker", Options{WriteStallTimeout: -time.Second}},
-		{"negatif dengan worker", Options{WriteStallTimeout: -time.Second, Env: env.NewSim(1)}},
-		{"positif tanpa worker", Options{WriteStallTimeout: time.Second}},
+		{"negatif tanpa worker", Options{InsecureNoEncryption: true, WriteStallTimeout: -time.Second}},
+		{"negatif dengan worker", Options{InsecureNoEncryption: true, WriteStallTimeout: -time.Second, Env: env.NewSim(1)}},
+		{"positif tanpa worker", Options{InsecureNoEncryption: true, WriteStallTimeout: time.Second}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,7 +41,7 @@ func TestEngine_writeStallTimeout_returnsIC6003AndRetrySucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{
+	e, err := Open(fs, Options{InsecureNoEncryption: true,
 		MemTableSize:      64,
 		MaxFlushBytes:     120,
 		WriteStallTimeout: 25 * time.Millisecond,
@@ -113,7 +113,7 @@ func TestEngine_stats_reportsWriteStallInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestEngine_commitContext_cancelWhileStalled_thenRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestEngine_commitContext_deadlineWhileStalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}

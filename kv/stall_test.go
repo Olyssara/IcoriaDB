@@ -18,8 +18,8 @@ func TestDB_writeStallTimeout_requiresBackgroundFlush(t *testing.T) {
 		opts    Options
 		wantErr string
 	}{
-		{"positif tanpa background", Options{FS: vfs.NewMem(), WriteStallTimeout: time.Second}, "IC2004"},
-		{"negatif", Options{FS: vfs.NewMem(), WriteStallTimeout: -time.Second}, "IC2004"},
+		{"positif tanpa background", Options{InsecureNoEncryption: true, FS: vfs.NewMem(), WriteStallTimeout: time.Second}, "IC2004"},
+		{"negatif", Options{InsecureNoEncryption: true, FS: vfs.NewMem(), WriteStallTimeout: -time.Second}, "IC2004"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Open("stall", &tc.opts); !errs.Is(err, tc.wantErr) {
@@ -30,7 +30,7 @@ func TestDB_writeStallTimeout_requiresBackgroundFlush(t *testing.T) {
 }
 
 func TestDB_backgroundCompaction_requiresBackgroundFlush(t *testing.T) {
-	_, err := Open("bgcompaction", &Options{FS: vfs.NewMem(), BackgroundCompaction: true})
+	_, err := Open("bgcompaction", &Options{InsecureNoEncryption: true, FS: vfs.NewMem(), BackgroundCompaction: true})
 	if !errs.Is(err, "IC2004") {
 		t.Fatalf("Open harus menolak BackgroundCompaction tanpa BackgroundFlush dengan IC2004, dapat %v", err)
 	}
@@ -44,7 +44,7 @@ func TestDB_mapErr_writeStallTimeout(t *testing.T) {
 }
 
 func TestDB_stats_initialSnapshot(t *testing.T) {
-	db, err := Open("stats", &Options{FS: vfs.NewMem()})
+	db, err := Open("stats", &Options{InsecureNoEncryption: true, FS: vfs.NewMem()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func (fs *gateKVCreateFS) Create(name string) (vfs.File, error) {
 func TestDB_applyContext_cancelWhileStalled_thenRetry(t *testing.T) {
 	base := vfs.NewMem()
 	fs := &gateKVCreateFS{FS: base, entered: make(chan struct{}, 1), release: make(chan struct{})}
-	db, err := Open(t.TempDir(), &Options{
+	db, err := Open(t.TempDir(), &Options{InsecureNoEncryption: true,
 		FS:              fs,
 		BackgroundFlush: true,
 		MemTableSize:    64,

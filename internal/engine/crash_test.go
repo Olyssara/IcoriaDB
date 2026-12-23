@@ -38,7 +38,7 @@ func TestCrashSIGKILL_helper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: memSize, L0Trigger: 2})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: memSize, L0Trigger: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestCrashSIGKILL_acknowledgedCommitsSurvive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := Open(fs, Options{})
+			reopened, err := Open(fs, Options{InsecureNoEncryption: true})
 			if err != nil {
 				t.Fatalf("reopen after SIGKILL: %v", err)
 			}

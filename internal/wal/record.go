@@ -11,9 +11,21 @@ import (
 	"io"
 
 	"github.com/Olyssara/IcoriaDB/internal/crc32c"
+	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
+
+// Crypt parameter enkripsi framing record (suite 1 AES-256-GCM):
+// nonce = prefix‖uint32(offset record di file), AAD = header‖file_id‖offset.
+// Offset record selalu unik karena file hanya ditambah (append-only), jadi
+// counter tidak pernah berulang selama offset < 4 GiB.
+type Crypt struct {
+	Header [crypto.HeaderSize]byte
+	FileID uint64
+	Prefix uint64
+	DEK    crypto.DEK
+}
 
 // RecordWriter menulis record logis ke satu file dengan framing blok
 // 32 KB. Bukan concurrency-safe: satu pemilik (pemanggil yang
@@ -22,6 +34,7 @@ type RecordWriter struct {
 	f        vfs.File
 	fileOff  int64 // offset tulis berikutnya (ukuran logis file)
 	blockOff int   // offset dalam blok saat ini
+	crypt    *Crypt
 }
 
 // NewRecordWriter memulai writer pada posisi 0 file (file baru).
@@ -33,6 +46,27 @@ func NewRecordWriterAt(f vfs.File, off int64) *RecordWriter {
 	return &RecordWriter{f: f, fileOff: off}
 }
 
+// EnableEncryption mengaktifkan enkripsi payload record fisik.
+func (w *RecordWriter) EnableEncryption(c Crypt) {
+	cp := c
+	w.crypt = &cp
+}
+
+// ClearEncryption menghapus material kunci writer.
+func (w *RecordWriter) ClearEncryption() {
+	if w.crypt != nil {
+		w.crypt.DEK.Zero()
+		w.crypt = nil
+	}
+}
+
+func (w *RecordWriter) tagOverhead() int {
+	if w.crypt != nil {
+		return 16 // tag GCM
+	}
+	return 0
+}
+
 // Offset posisi tulis berikutnya.
 func (w *RecordWriter) Offset() int64 { return w.fileOff }
 
@@ -40,22 +74,24 @@ func (w *RecordWriter) Offset() int64 { return w.fileOff }
 func (w *RecordWriter) Append(payload []byte) error {
 	continuing := false // record logis ini mulai di blok sebelumnya?
 	for len(payload) > 0 {
-		room := BlockSize - w.blockOff // sisa byte di blok saat ini
-		if room < HeaderSize {
-			// celah < header: lewati ke blok berikutnya (byte dibiarkan nol,
-			// reader memperlakukannya sebagai gap)
+		over := w.tagOverhead()
+		minRecord := HeaderSize + over + 1 // header + minimal 1 byte payload + tag
+		room := BlockSize - w.blockOff
+		if room < minRecord {
+			if w.blockOff > 0 && room >= HeaderSize+over {
+				// isi sisa blok dengan PADDING (tanpa data pengguna)
+				if err := w.writePadding(); err != nil {
+					return err
+				}
+				continue
+			}
+			// celah terlalu kecil untuk header+tag: lewati ke blok berikutnya
+			// (byte dibiarkan nol, reader memperlakukannya sebagai gap)
 			w.fileOff += int64(room)
 			w.blockOff = 0
-			// room dihitung ulang di iterasi berikutnya (blockOff=0)
-		}
-		if w.blockOff > 0 && w.blockOff+HeaderSize+1 > BlockSize {
-			// tak muat header+1 byte payload: isi dengan record PADDING
-			if err := w.writePadding(); err != nil {
-				return err
-			}
 			continue
 		}
-		chunk := BlockSize - w.blockOff - HeaderSize // ruang payload
+		chunk := BlockSize - w.blockOff - HeaderSize - over
 		if chunk > len(payload) {
 			chunk = len(payload)
 		}
@@ -83,6 +119,18 @@ func (w *RecordWriter) Append(payload []byte) error {
 
 // writePhysical menulis satu record fisik pada posisi blok saat ini.
 func (w *RecordWriter) writePhysical(typ byte, payload []byte) error {
+	if w.crypt != nil {
+		off := uint64(w.fileOff)
+		if off >= 1<<32 || uint64(len(payload))+16 > (1<<32)-off {
+			return errs.New("IC1004", "file terenkripsi melewati 4 GiB", nil)
+		}
+		ct, err := crypto.Encrypt(&w.crypt.DEK, w.crypt.Prefix, uint32(off),
+			crypto.AAD(w.crypt.Header[:], w.crypt.FileID, off, 0), payload)
+		if err != nil {
+			return errs.Wrap(err, "IC7001", "enkripsi record")
+		}
+		payload = ct
+	}
 	hdr := make([]byte, HeaderSize)
 	binaryLE16Put(hdr[4:], uint16(len(payload)))
 	hdr[6] = typ
@@ -109,25 +157,14 @@ func (w *RecordWriter) writePhysical(typ byte, payload []byte) error {
 // diakhiri celah yang tidak bisa diuraikan.
 func (w *RecordWriter) writePadding() error {
 	room := BlockSize - w.blockOff
-	if room < HeaderSize {
+	over := w.tagOverhead()
+	if room < HeaderSize+over {
 		w.fileOff += int64(room)
 		w.blockOff = 0
 		return nil
 	}
-	payload := make([]byte, room-HeaderSize)
-	hdr := make([]byte, HeaderSize)
-	binaryLE16Put(hdr[4:], uint16(len(payload)))
-	hdr[6] = recPadding
-	crc := crc32c.Checksum(hdr[4:])
-	crc = crc32c.Sum(crc, payload)
-	binaryLE32Put(hdr, crc)
-	buf := append(append(make([]byte, 0, room), hdr...), payload...)
-	if _, err := w.f.WriteAt(buf, w.fileOff); err != nil {
-		return errs.Wrap(err, "IC1004", "menulis padding")
-	}
-	w.fileOff += int64(len(buf))
-	w.blockOff = 0
-	return nil
+	payload := make([]byte, room-HeaderSize-over)
+	return w.writePhysical(recPadding, payload)
 }
 
 // RecordReader membaca kembali record logis dari satu file ber-framing
@@ -144,6 +181,7 @@ type RecordReader struct {
 	inFrag     bool   // sedang mengumpulkan FIRST..LAST
 	frag       []byte // akumulasi payload terfragmentasi
 	started    bool   // blok pertama sudah dimuat
+	crypt      *Crypt
 
 	// Torn berarti pembacaan berhenti di ekor rusak (crash biasa).
 	Torn bool
@@ -166,6 +204,20 @@ func NewRecordReaderAt(f vfs.File, path string, off int64) *RecordReader {
 		path:       path,
 		block:      make([]byte, BlockSize),
 		blockStart: off,
+	}
+}
+
+// EnableEncryption mengaktifkan dekripsi payload record fisik.
+func (r *RecordReader) EnableEncryption(c Crypt) {
+	cp := c
+	r.crypt = &cp
+}
+
+// ClearEncryption menghapus material kunci pembaca.
+func (r *RecordReader) ClearEncryption() {
+	if r.crypt != nil {
+		r.crypt.DEK.Zero()
+		r.crypt = nil
 	}
 }
 
@@ -192,6 +244,23 @@ func (r *RecordReader) Next() ([]byte, error) {
 			typ := r.block[r.off+6]
 
 			if crc == 0 && length == 0 && typ == 0 {
+				// Area belum pernah ditulis. Bila sisa blok penuh nol dan
+				// masih ada blok berikutnya (gap kecil sebelum batas blok
+				// pada file terenkripsi), lanjutkan ke blok berikutnya.
+				if allZero(r.block[r.off:]) && len(r.block) == BlockSize {
+					r.blockStart += BlockSize
+					ok, err := r.load()
+					if err != nil {
+						return nil, err
+					}
+					if !ok {
+						if r.inFrag {
+							r.Torn = true
+						}
+						return nil, io.EOF
+					}
+					continue
+				}
 				// area belum pernah ditulis: ekor logis file
 				if r.inFrag {
 					r.Torn = true // fragmentasi tak pernah selesai
@@ -220,7 +289,23 @@ func (r *RecordReader) Next() ([]byte, error) {
 					r.noteTorn(len(r.block) - r.off)
 					return nil, io.EOF
 				}
+				if r.crypt != nil {
+					return nil, errs.New("IC7001",
+						fmt.Sprintf("verifikasi AEAD/CRC record WAL gagal %s offset %d", r.path, r.blockStart+int64(r.off)), nil)
+				}
 				return nil, r.corrupt("CRC record tidak cocok")
+			}
+			if r.crypt != nil {
+				off := uint64(r.blockStart + int64(r.off))
+				if off >= 1<<32 {
+					return nil, errs.New("IC7001", "offset record melewati batas nonce", nil)
+				}
+				plain, derr := crypto.Decrypt(&r.crypt.DEK, r.crypt.Prefix, uint32(off),
+					crypto.AAD(r.crypt.Header[:], r.crypt.FileID, off, 0), payload)
+				if derr != nil {
+					return nil, derr
+				}
+				payload = plain
 			}
 
 			switch typ {

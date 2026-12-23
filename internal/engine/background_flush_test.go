@@ -39,7 +39,7 @@ func TestEngine_backgroundFlush_byteBudgetBlocksBeforeWAL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 120, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestEngine_backgroundFlush_singleBatchMayExceedMemtable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(vfs.NewMem(), Options{MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
+	e, err := Open(vfs.NewMem(), Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestEngine_backgroundFlush_faultMatrix_preservesCommittedData(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
+			e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -251,7 +251,7 @@ func TestEngine_backgroundFlush_faultMatrix_preservesCommittedData(t *testing.T)
 			}
 			closeEngine = false
 
-			reopened, err := Open(base, Options{})
+			reopened, err := Open(base, Options{InsecureNoEncryption: true})
 			if err != nil {
 				t.Fatalf("reopen setelah %s: %v", point, err)
 			}
@@ -275,7 +275,7 @@ func TestEngine_backgroundFlush_survivesCloseAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestEngine_backgroundFlush_survivesCloseAndReopen(t *testing.T) {
 		t.Fatalf("worker tersisa: %d", got)
 	}
 
-	reopened, err := Open(fs, Options{})
+	reopened, err := Open(fs, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestEngine_backgroundFlushFailure_rejectsWritesAndRecoversWAL(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(fs, Options{MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
+	e, err := Open(fs, Options{InsecureNoEncryption: true, MemTableSize: 64, MaxFlushBytes: 128, Env: workerEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestEngine_backgroundFlushFailure_rejectsWritesAndRecoversWAL(t *testing.T)
 		t.Fatal("Close harus melaporkan kegagalan flush")
 	}
 
-	reopened, err := Open(base, Options{})
+	reopened, err := Open(base, Options{InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}

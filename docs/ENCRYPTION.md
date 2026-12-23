@@ -2,18 +2,18 @@
 
 Spesifikasi enkripsi at-rest, in-transit, dan batas perlindungannya. Algoritma dan standar: [PQC.md](PQC.md). Format byte: [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md).
 
-> Status: **prototipe lokal**. SSTable dan blob log mendukung AES-256-GCM per blok/record, DEK per file dibungkus Keyring, dan reader kompatibel dengan SST/blob plaintext lama. Enkripsi belum wajib/default di seluruh database: WAL, manifest, backup, CLI pengelolaan kunci, dan kebijakan mode belum diimplementasikan. TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
+> Status: **terenkripsi default (lapisan KV/engine)**. SSTable, WAL, manifest, blob log, dan file spill memakai AES-256-GCM dengan DEK per file/segmen yang dibungkus Keyring (file spill memakai DEK efemeral sesi), reader tetap menerima file plaintext lama untuk migrasi eksplisit, dan `kv.Open`/`engine.Open` menolak database tanpa `Keyring` kecuali `InsecureNoEncryption`. Master key dikelola sebagai file 32 byte mode `0400` di luar data dir (`icoriadb keys init`, `--key-file` atau env `ICORIADB_MASTER_KEY_FILE`). Backup/escrow ML-KEM, passphrase/HSM/KMS, dan rotasi KEK (`keys rewrap`) belum diimplementasikan; TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
 
 ## 1. Kebijakan: terenkripsi secara default
 
-Target produksi: **tidak ada data pengguna yang ditulis plaintext ke disk**. Prototipe sekarang belum memenuhi kebijakan itu secara menyeluruh; Keyring SST opsional dan file plaintext masih dapat dibuat/dibaca.
+Target produksi: **tidak ada data pengguna yang ditulis plaintext ke disk**. Kebijakan ini ditegakkan di `engine.Open`/`kv.Open`: `Keyring` wajib dan file plaintext ditolak, kecuali opsi eksplisit `InsecureNoEncryption` (hanya untuk pengembangan/uji). Paket rendah (`internal/wal`, `internal/manifest`) masih menerima `Keyring == nil` sebagai plaintext untuk test level rendah; kebijakan wajib tidak boleh dilewati lewat API publik.
 
 | Mode | Perilaku |
 |---|---|
-| `required` (default) | Semua file data terenkripsi. Server menolak start bila kunci tidak tersedia |
-| `disabled` | Hanya dengan flag `--insecure-no-encryption`. Peringatan keras tiap start, tercatat di audit, **ditolak** pada profil `high` dan bila listen bukan loopback |
+| `required` (default) | Semua file data terenkripsi. `kv.Open`/`engine.Open` menolak start tanpa `Keyring` (`IC7002`) |
+| `disabled` | Hanya dengan `InsecureNoEncryption` / `--insecure-no-encryption`. Peringatan keras tiap start, **ditolak** (`IC7002`) pada profil `high` dan bila listener bukan loopback (`config.StartPolicy`). Tidak boleh digabung dengan master key (`IC2004`) |
 
-Mengubah mode pada data yang sudah ada: `icoriadb encrypt` (tulis ulang lewat compaction, online). Menonaktifkan enkripsi memerlukan konfirmasi eksplisit.
+Mengubah data plaintext lama ke terenkripsi: `icoriadb encrypt` membuka database dengan `AllowPlaintextMigration`, memutar manifest ke format terenkripsi, mem-flush memtable, menulis ulang seluruh SST/blob lewat compaction, lalu menghapus segmen WAL lama setelah manifest mencakup sequence-nya. Migrasi bersifat sinkron (tanpa `BackgroundCompaction`) dan memerlukan tanpa snapshot aktif.
 
 ## 2. Apa itu "enkripsi PQC" di IcoriaDB
 
@@ -33,9 +33,9 @@ Artinya: data tidak dienkripsi langsung oleh "cipher PQC" (tidak ada standar sep
 | Data | Dienkripsi | Kunci |
 |---|---|---|
 | Blok SSTable (data, index, filter, properties) | Ya | DEK per file |
-| Record WAL | Ya | DEK per segmen |
+| Record WAL (record fisik AEAD, header 64 B + wrapped DEK + padding 4 KB) | Ya | DEK per segmen |
 | Blob log (nilai besar) | Ya | DEK per file |
-| **Manifest** (memuat rentang key, jadi bisa membocorkan data) | Ya | DEK per manifest |
+| **Manifest** (memuat rentang key, jadi bisa membocorkan data; `format_ver=2`) | Ya | DEK per manifest |
 | File spill sementara (sort/hash ke disk) | Ya, kunci efemeral hanya di memori, musnah saat proses berhenti | DEK sesi |
 | Backup dan arsip WAL | Ya | DEK dibungkus ke satu atau lebih kunci publik ML-KEM |
 | Keyring | Ya | Master Key |
@@ -108,14 +108,20 @@ escrow_recipients = []           # kunci publik ML-KEM untuk escrow
 ## 9. Operasi
 
 ```bash
-icoriadb keys init                      # buat Master Key + keyring pertama
-icoriadb encrypt --data ./data          # enkripsi DB lama (online)
-icoriadb keys rotate                    # KEK baru, rewrap DEK (tanpa tulis ulang data)
-icoriadb keys rewrap --suite 2          # ganti suite
-icoriadb keys export --recipient pq.pub # escrow terbungkus ML-KEM
-icoriadb encryption status              # ringkasan
-icoriadb check --verify-encryption      # pindai file: tidak ada plaintext, semua tag valid
+icoriadb keys init --out /etc/icoriadb/master.key --data ./data
+                                        # buat Master Key 32 byte mode 0400 di luar data dir
+icoriadb encrypt --data ./data --key-file /etc/icoriadb/master.key
+                                        # migrasi DB plaintext lama ke terenkripsi
+icoriadb encryption status --data ./data [--json]
+                                        # ringkasan header file (manifest/WAL/SST/blob/tmp)
+icoriadb check --data ./data --key-file /etc/icoriadb/master.key --verify-encryption
+                                        # verifikasi read-only: replay manifest/WAL,
+                                        # iterasi SST/blob, SHA-384, tag AEAD, tanpa plaintext
+icoriadb start --data ./data --key-file /etc/icoriadb/master.key
+                                        # validasi kebijakan enkripsi (server SQL Fase 5)
 ```
+
+Master key juga dapat diberikan lewat env `ICORIADB_MASTER_KEY_FILE`; file harus regular (bukan symlink), berukuran tepat 32 byte, mode `0400`, dan berada di luar direktori data. Perintah yang belum tersedia: `keys rotate`, `keys rewrap`, `keys export`, backup terenkripsi ML-KEM.
 
 ```sql
 SELECT * FROM icoria_encryption_status;   -- mode, suite, kek_ver, file terenkripsi/tidak, koneksi non-PQ
@@ -123,16 +129,16 @@ SELECT * FROM icoria_encryption_status;   -- mode, suite, kek_ver, file terenkri
 
 ## 10. Verifikasi bahwa tidak ada plaintext
 
-Pengujian wajib di CI (`tests/encryption/`):
+Pengujian yang berjalan di CI melalui `go test ./...` (tanpa perubahan workflow):
 
-1. **Uji penanda:** tulis nilai unik (mis. `ICORIA-CANARY-7f3a…`) via SQL/KV, paksa flush + compaction + checkpoint + backup, lalu **pindai semua file mentah** (`data/`, `wal/`, `sst/`, `blob/`, `tmp/`, backup, log) dan gagalkan test bila penanda ditemukan.
-2. **Uji entropi:** blok terenkripsi harus lolos pemeriksaan entropi tinggi, header terstruktur sesuai spesifikasi.
-3. **Uji tamper:** ubah 1 bit di blok/header/AAD/manifest → harus terdeteksi (`IC7001`).
-4. **Uji pemindahan blok:** tukar blok antar file/offset → harus ditolak.
-5. **Uji nonce:** tidak ada pasangan (DEK, nonce) berulang pada jutaan blok.
-6. **Uji kunci salah/tidak ada:** start ditolak, tidak ada data bocor di pesan error.
-7. **Uji crash saat rotasi kunci:** tidak ada kondisi di mana data tak terbaca.
-8. **KAT/ACVP** untuk ML-KEM dan ML-DSA, interop OpenSSL 3.5+ untuk TLS.
+1. **Uji penanda (canary scan):** `cmd/icoriadb/main_test.go` menulis nilai unik via `kv`, memigrasikan database plaintext (inline + blob) dengan `icoriadb encrypt`, lalu memindai semua file mentah dan memastikan canary tidak ada; `internal/wal`, `internal/manifest`, `internal/spill`, `internal/engine/blob_test.go` menguji canary pada level paket.
+2. **Uji header/format:** file terenkripsi wajib berheader `ICDB`, padding nol 4 KB, dan tipe file sesuai.
+3. **Uji tamper:** 1 bit pada header/padding/payload WAL, manifest, SST, dan blob harus terdeteksi (`IC7001`/`IC1001`), termasuk `check --verify-encryption`.
+4. **Uji pemindahan blok/record:** AAD mengikat header, `file_id`, offset, dan compression/record sehingga pemindahan ditolak.
+5. **Uji kunci salah/tidak ada:** `kv.Open`/`engine.Open` dan `check` menolak (`IC7001`/`IC7002`) tanpa membocorkan data.
+6. **Uji migrasi idempoten:** `icoriadb encrypt` dapat dijalankan ulang dan status pasca-migrasi menunjukkan semua file terenkripsi.
+7. **Uji kebijakan start:** `--insecure-no-encryption` ditolak pada profil `high` dan listener non-loopback, memberi peringatan di loopback, dan tidak boleh digabung master key.
+8. Belum tercakup: uji nonce jutaan blok, crash saat rotasi KEK, entropi statistik, KAT/ACVP ML-KEM/ML-DSA, interop OpenSSL 3.5+ (menyusul Fase 7/TLS).
 
 ## 11. Dampak performa
 
