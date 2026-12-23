@@ -100,7 +100,7 @@ func (t Token) IsPunct(p string) bool {
 var keywords = map[string]struct{}{
 	"ALL": {}, "ALTER": {}, "AND": {}, "AS": {}, "ASC": {}, "BETWEEN": {},
 	"BIGINT": {}, "BINARY": {}, "BIT": {}, "BOOL": {}, "BOOLEAN": {},
-	"BYTEA": {}, "CASE": {}, "CAST": {}, "CHAR": {}, "CHARACTER": {},
+	"BY": {}, "BYTEA": {}, "CASE": {}, "CAST": {}, "CHAR": {}, "CHARACTER": {},
 	"CHECK": {}, "COLLATE": {}, "COLUMN": {}, "CONSTRAINT": {}, "CREATE": {},
 	"CROSS": {}, "CURRENT": {}, "DATE": {}, "DECIMAL": {}, "DEFAULT": {},
 	"DELETE": {}, "DESC": {}, "DISTINCT": {}, "DOUBLE": {}, "DROP": {},
