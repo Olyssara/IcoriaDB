@@ -47,6 +47,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Changed
 
+- Flush dan compaction latar kini aktif **default**: `kv.Open` selalu menyediakan `Env` real (memakai `env.NewRealWithFS` agar FS kustom tidak menyentuh direktori OS) dan `engine.Open` dengan `Env` non-nil menjalankan satu worker flush serta satu worker compaction; `Close` drain keduanya sebelum menutup WAL/manifest. Opsi lama `BackgroundFlush`/`BackgroundCompaction` dipertahankan untuk kompatibilitas, sedangkan opt-out eksplisit memakai `DisableBackgroundFlush` (flush+compaction sinkron) atau `DisableBackgroundCompaction` (flush latar, compaction sinkron). `AllowPlaintextMigration`/`EncryptAtRest` otomatis memakai jalur sinkron tanpa worker latar. Karena batas debt flush default `2*MemTableSize` kini berlaku, konfigurasi `MemTableSize` sangat kecil harus menaikkan `MaxFlushBytes` atau memakai `DisableBackgroundFlush` agar batch normal tidak ditolak `IC2007`.
 - Benchmark mikro dan YCSB diperbarui setelah cache reader SST ber-refcount: `bench/README.md` kini mencatat baseline awal dan hasil terkini (GetSST ~28x, ScanSeek ~5.6x, YCSB WorkloadC ~11 µs/op), dengan catatan bahwa angka tersebut belum mengukur RSS proses maupun overhead metadata block cache.
 - Evaluasi overhead metadata block cache di `bench/README.md`: pada anggaran payload 16 MiB, heap Go bertambah ~22.8% untuk blok 512 B, ~2.9% untuk 4 KiB, dan ~0.8% untuk 16 KiB (bukan RSS proses penuh); `BlockCacheBytes` tetap opt-in dan `AutoMemoryProfile` mengisi anggaran cache dari profil.
 

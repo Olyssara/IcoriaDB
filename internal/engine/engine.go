@@ -36,10 +36,16 @@ type Options struct {
 	// FlushBurstBytes kapasitas awal/refill limiter flush; 0 = tidak dikonfigurasi.
 	FlushBurstBytes int64
 	// Env pemilik goroutine flush/compaction latar; nil = flush sinkron.
+	// Bila non-nil, worker flush dan compaction latar aktif secara default.
 	Env env.Env
-	// BackgroundCompaction menjalankan satu job compaction di worker latar
-	// (memerlukan Env; default false mempertahankan compaction sinkron).
+	// BackgroundCompaction dipertahankan untuk kompatibilitas: dengan Env
+	// non-nil compaction latar sudah aktif default. Gunakan
+	// DisableBackgroundCompaction untuk memaksa compaction sinkron.
+	// Nilai true tanpa Env tetap ditolak IC2004.
 	BackgroundCompaction bool
+	// DisableBackgroundCompaction memaksa compaction sinkron meski Env
+	// tersedia (flush latar tetap berjalan). Berguna untuk uji/diagnostik.
+	DisableBackgroundCompaction bool
 	// SyncAlways true = fsync WAL tiap commit (default, aman crash).
 	SyncAlways bool
 	// DBUUID identitas database (header SST); nol = lewati pemeriksaan.
@@ -146,6 +152,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 	if opts.BackgroundCompaction && opts.Env == nil {
 		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan Env", nil)
+	}
+	if opts.BackgroundCompaction && opts.DisableBackgroundCompaction {
+		return nil, errs.New("IC2004", "BackgroundCompaction dan DisableBackgroundCompaction tidak boleh bersamaan", nil)
 	}
 	for _, compression := range opts.CompressionByLevel {
 		if !sstable.ValidCompression(compression) {
@@ -254,7 +263,10 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	e.readers = newReaderCache(fs, opts.Keyring, e.blockCache, defaultCachedReaders)
 	if opts.Env != nil {
 		e.worker = newFlushWorker(opts.Env)
-		if opts.BackgroundCompaction {
+		// Migrasi enkripsi menulis ulang seluruh SST secara sinkron dan
+		// memeriksa tanpa snapshot; compaction latar dinonaktifkan otomatis
+		// agar tidak berlomba dengan rewrite tersebut.
+		if !opts.DisableBackgroundCompaction && !opts.AllowPlaintextMigration {
 			e.compactWorker = newFlushWorker(opts.Env)
 		}
 		if opts.FlushRateBytesPerSecond > 0 {

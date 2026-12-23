@@ -31,6 +31,7 @@ func writePlaintextDB(t *testing.T, dir string) {
 		InsecureNoEncryption: true,
 		SyncAlways:           true,
 		MemTableSize:         1,
+		MaxFlushBytes:        1 << 20,
 		BlobThresholdBytes:   64,
 	})
 	if err != nil {

@@ -13,7 +13,7 @@ Target produksi: **tidak ada data pengguna yang ditulis plaintext ke disk**. Keb
 | `required` (default) | Semua file data terenkripsi. `kv.Open`/`engine.Open` menolak start tanpa `Keyring` (`IC7002`) |
 | `disabled` | Hanya dengan `InsecureNoEncryption` / `--insecure-no-encryption`. Peringatan keras tiap start, **ditolak** (`IC7002`) pada profil `high` dan bila listener bukan loopback (`config.StartPolicy`). Tidak boleh digabung dengan master key (`IC2004`) |
 
-Mengubah data plaintext lama ke terenkripsi: `icoriadb encrypt` membuka database dengan `AllowPlaintextMigration`, memutar manifest ke format terenkripsi, mem-flush memtable, menulis ulang seluruh SST/blob lewat compaction, lalu menghapus segmen WAL lama setelah manifest mencakup sequence-nya. Migrasi bersifat sinkron (tanpa `BackgroundCompaction`) dan memerlukan tanpa snapshot aktif.
+Mengubah data plaintext lama ke terenkripsi: `icoriadb encrypt` membuka database dengan `AllowPlaintextMigration`, memutar manifest ke format terenkripsi, mem-flush memtable, menulis ulang seluruh SST/blob lewat compaction, lalu menghapus segmen WAL lama setelah manifest mencakup sequence-nya. Migrasi bersifat sinkron: pada `kv.Open`, `AllowPlaintextMigration` menonaktifkan worker flush/compaction latar otomatis, dan migrasi memerlukan tanpa snapshot aktif.
 
 ## 2. Apa itu "enkripsi PQC" di IcoriaDB
 
