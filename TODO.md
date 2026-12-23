@@ -70,7 +70,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Mode `--insecure-no-encryption` + penolakan pada profil `high`/non-loopback
 - [ ] Uji kebocoran plaintext (canary scan semua file mentah) di CI
 - [ ] `icoriadb encrypt`, `encryption status`, `check --verify-encryption`
-- [ ] Benchmark mikro + baseline YCSB
+- [x] Benchmark mikro + baseline YCSB — paket `bench/` (API publik `kv/`: `BenchmarkMicro_*` dan `BenchmarkYCSB_WorkloadA–F`, workload scan memakai `SeekGE`, override env, `make bench-ycsb`, baseline terdokumentasi di `bench/README.md`; baseline throughput non-durable + `PutSyncAlways`, bukan klaim RSS/SLA)
 - [ ] **Rilis 0.1** (engine KV embedded)
 
 ## Fase 3: SQL dasar
