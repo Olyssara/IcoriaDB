@@ -144,6 +144,56 @@ func TestMemtable_iterator_urutKunciInternal(t *testing.T) {
 	}
 }
 
+func TestMemtable_iteratorSeekGE(t *testing.T) {
+	m := New(env.NewRand(5))
+	for _, k := range []string{"a", "b", "d"} {
+		for _, tr := range []uint64{1, 3} {
+			if err := m.Add([]byte(k), tr, []byte(k)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cases := []struct {
+		key  string
+		want string
+		ok   bool
+	}{
+		{"", "a", true},
+		{"a", "a", true},
+		{"aa", "b", true},
+		{"b", "b", true},
+		{"c", "d", true},
+		{"d", "d", true},
+		{"e", "", false},
+	}
+	for _, tc := range cases {
+		it := m.IterFrom([]byte(tc.key))
+		if got := it.Valid(); got != tc.ok {
+			t.Fatalf("key %q: Valid=%v mau %v", tc.key, got, tc.ok)
+		}
+		if tc.ok && string(it.Key()) != tc.want {
+			t.Fatalf("key %q: Key=%q mau %q", tc.key, it.Key(), tc.want)
+		}
+	}
+	// Seek ulang setelah iterator habis harus memposisikan lagi.
+	it := m.Iter()
+	it.SeekGE([]byte("e"))
+	if it.Valid() {
+		t.Fatal("seek melewati akhir harus tidak valid")
+	}
+	if !it.SeekGE([]byte("b")) || string(it.Key()) != "b" {
+		t.Fatalf("seek ulang = %v key=%q", it.Valid(), it.Key())
+	}
+	// Urutan internal: dua versi kunci yang sama tetap muncul berurutan.
+	if it.Trailer() != 1 {
+		t.Fatalf("trailer pertama=%d mau 1", it.Trailer())
+	}
+	it.Next()
+	if !it.Valid() || string(it.Key()) != "b" || it.Trailer() != 3 {
+		t.Fatalf("versi kedua salah: valid=%v key=%q tr=%d", it.Valid(), it.Key(), it.Trailer())
+	}
+}
+
 func TestMemtable_konkurensi_bacaTulis_race(t *testing.T) {
 	m := New(env.NewRand(11))
 	var wg sync.WaitGroup
