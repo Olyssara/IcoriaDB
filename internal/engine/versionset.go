@@ -199,26 +199,28 @@ func (vs *VersionSet) liveFileIDs() map[uint64]struct{} {
 
 // removeUnreferenced menghapus sst/*.sst yang id-nya tidak dirujuk.
 func removeUnreferenced(fs vfs.FS, ids map[uint64]struct{}) error {
-	names, err := fs.List("sst")
-	if err != nil {
-		if errors.Is(err, vfs.ErrNotExist) {
-			return nil
-		}
-		return errs.Wrap(err, "IC1003", "list sst")
-	}
-	for _, n := range names {
-		if !strings.HasSuffix(n, ".sst") {
-			continue
-		}
-		id, err := strconv.ParseUint(strings.TrimSuffix(n, ".sst"), 10, 64)
+	for _, dir := range []struct{ name, suffix string }{{"sst", ".sst"}, {"blob", ".blob"}} {
+		names, err := fs.List(dir.name)
 		if err != nil {
-			continue // bukan penamaan kita
+			if errors.Is(err, vfs.ErrNotExist) {
+				continue
+			}
+			return errs.Wrap(err, "IC1003", "list "+dir.name)
 		}
-		if _, ok := ids[id]; ok {
-			continue
-		}
-		if err := fs.Remove("sst/" + n); err != nil && !errors.Is(err, vfs.ErrNotExist) {
-			return errs.Wrap(err, "IC1003", "hapus sst yatim "+n)
+		for _, n := range names {
+			if !strings.HasSuffix(n, dir.suffix) {
+				continue
+			}
+			id, err := strconv.ParseUint(strings.TrimSuffix(n, dir.suffix), 10, 64)
+			if err != nil {
+				continue // bukan penamaan kita
+			}
+			if _, ok := ids[id]; ok {
+				continue
+			}
+			if err := fs.Remove(dir.name + "/" + n); err != nil && !errors.Is(err, vfs.ErrNotExist) {
+				return errs.Wrap(err, "IC1003", "hapus "+dir.name+" yatim "+n)
+			}
 		}
 	}
 	return nil
@@ -227,4 +229,9 @@ func removeUnreferenced(fs vfs.FS, ids map[uint64]struct{}) error {
 // sstName nama file SST untuk file_id (pad 6 digit, ON_DISK_FORMAT §3).
 func sstName(id uint64) string {
 	return fmt.Sprintf("sst/%06d.sst", id)
+}
+
+// blobName nama file blob log untuk file_id (pad 6 digit, ON_DISK_FORMAT §3).
+func blobName(id uint64) string {
+	return fmt.Sprintf("blob/%06d.blob", id)
 }

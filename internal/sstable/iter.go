@@ -239,14 +239,15 @@ func (r *Reader) Get(key []byte) (value []byte, found bool, err error) {
 	return nil, false, nil
 }
 
-// GetVisible versi terbaru kunci user dengan ts <= snapTs ( SnapAll =
-// semua). Kunci internal target = user ‖ ^snapTs (BE) ‖ 0x00: entri
-// pertama ≥ target = versi terbaru yang terlihat. found=true dengan
-// nilai kosong & kind tombstone ditandai lewat tombstone=true.
-func (r *Reader) GetVisible(user []byte, snapTs uint64) (value []byte, tombstone, found bool, err error) {
+// GetVisibleKind versi terbaru kunci user dengan ts <= snapTs (SnapAll =
+// semua), mengembalikan nilai mentah dan kind entri (KindValue,
+// KindTombstone, atau KindBlobPtr). Kunci internal target =
+// user ‖ ^snapTs (BE) ‖ 0x00: entri pertama ≥ target = versi terbaru
+// yang terlihat.
+func (r *Reader) GetVisibleKind(user []byte, snapTs uint64) (value []byte, kind byte, found bool, err error) {
 	// bloom hanya tahu user key
 	if r.filter != nil && !r.filter.MayContain(user) {
-		return nil, false, false, nil
+		return nil, 0, false, nil
 	}
 	target := make([]byte, 0, len(user)+9)
 	target = append(target, user...)
@@ -264,37 +265,54 @@ func (r *Reader) GetVisible(user []byte, snapTs uint64) (value []byte, tombstone
 
 	idxRaw, err := r.readBlock(r.index)
 	if err != nil {
-		return nil, false, false, err
+		return nil, 0, false, err
 	}
 	idx, err := newBlockIter(idxRaw)
 	if err != nil {
-		return nil, false, false, err
+		return nil, 0, false, err
 	}
 	defer idx.release()
 	if !idx.seekTarget(target) {
-		return nil, false, false, nil
+		return nil, 0, false, nil
 	}
 	h := decodeHandle(idx.Value())
 	raw, err := r.readBlock(h)
 	if err != nil {
-		return nil, false, false, err
+		return nil, 0, false, err
 	}
 	blk, err := newBlockIter(raw)
 	if err != nil {
-		return nil, false, false, err
+		return nil, 0, false, err
 	}
 	defer blk.release()
 	if !blk.seekTarget(target) {
-		return nil, false, false, nil
+		return nil, 0, false, nil
 	}
 	ik := blk.Key()
-	if !bytes.Equal(ik[:len(ik)-9], user) {
-		return nil, false, false, nil
+	if len(ik) < 9 || !bytes.Equal(ik[:len(ik)-9], user) {
+		return nil, 0, false, nil
 	}
-	if ik[len(ik)-1] == 2 {
+	kind = ik[len(ik)-1]
+	switch kind {
+	case KindValue, KindTombstone, KindBlobPtr:
+		return blk.Value(), kind, true, nil
+	default:
+		return nil, 0, false, errs.New("IC1001", "kind entri SST tidak dikenal", nil)
+	}
+}
+
+// GetVisible versi terbaru kunci user dengan ts <= snapTs ( SnapAll =
+// semua). found=true dengan kind tombstone ditandai lewat tombstone=true.
+// Untuk nilai blob mentah gunakan GetVisibleKind.
+func (r *Reader) GetVisible(user []byte, snapTs uint64) (value []byte, tombstone, found bool, err error) {
+	value, kind, found, err := r.GetVisibleKind(user, snapTs)
+	if err != nil || !found {
+		return nil, false, false, err
+	}
+	if kind == KindTombstone {
 		return nil, true, true, nil
 	}
-	return blk.Value(), false, true, nil
+	return value, false, true, nil
 }
 
 // blokPertama membuka blok data pertama.

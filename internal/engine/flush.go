@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"io"
 
+	"github.com/Olyssara/IcoriaDB/internal/blob"
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -32,9 +34,11 @@ type FlushOptions struct {
 	WALNumber uint64
 	// LastSeq seq commit tertulis memtable ini (dicatat ke edit).
 	LastSeq uint64
-	// Keyring mengenkripsi output SST bila aktif.
-	Keyring      *crypto.Keyring
-	writeLimiter *flushWriteLimiter
+	// Keyring mengenkripsi output SST dan blob bila aktif.
+	Keyring *crypto.Keyring
+	// BlobThresholdBytes > 0 memisahkan nilai dengan len >= ambang ke blob log.
+	BlobThresholdBytes int
+	writeLimiter       *flushWriteLimiter
 }
 
 type flushLimitedFS struct {
@@ -89,43 +93,64 @@ func FlushSSTable(mt *memtable.Memtable, vs *VersionSet, opts FlushOptions) (*ma
 	if mt.Empty() {
 		return nil, nil // no-op: tidak ada file, tidak ada edit
 	}
+	if opts.BlobThresholdBytes < 0 {
+		return nil, errs.New("IC2004", "BlobThresholdBytes negatif", nil)
+	}
 	id := vs.ReserveFileID()
 	name := sstName(id)
+	sink := newBlobSink(vs.fs, vs, blob.Options{
+		DBUUID: opts.DBUUID, HLC: opts.HLC, Rnd: opts.Rnd, Keyring: opts.Keyring,
+	})
 
-	meta, err := writeSST(mt, vs, name, id, opts)
+	meta, err := writeSST(mt, vs, name, id, opts, sink)
 	if err != nil {
 		// bersihkan file sebagian agar tidak jadi yatim
 		_ = vs.fs.Remove(name)
 		vs.UnreserveFileID(id)
+		sink.Abort()
 		return nil, err
 	}
 	if meta == nil { // tak terjangkau bila kontrak immutable dipatuhi
+		sink.Abort()
 		return nil, nil
 	}
-
-	err = vs.Append(&manifest.Edit{NewFiles: []manifest.FileMeta{*meta},
+	blobMeta, used, err := sink.Finish()
+	if err != nil {
+		_ = vs.fs.Remove(name)
+		vs.UnreserveFileID(id)
+		sink.Abort()
+		return nil, err
+	}
+	edit := &manifest.Edit{NewFiles: []manifest.FileMeta{*meta},
 		NextFileNum: vs.LastFileNum() + 1,
 		LogNumber:   opts.WALNumber,
 		LastSeq:     opts.LastSeq,
-	})
+	}
+	if used {
+		edit.NewBlobs = []manifest.BlobMeta{blobMeta}
+	}
+
+	err = vs.Append(edit)
 	if err != nil {
 		// Edit gagal sebelum mungkin tertulis = versi lama tetap current;
-		// buang SST agar tidak yatim. Bila kegagalan ambigu (fsync/rotasi
-		// manifest setelah record ditulis), SST wajib dipertahankan karena
+		// buang SST/blob agar tidak yatim. Bila kegagalan ambigu (fsync/rotasi
+		// manifest setelah record ditulis), SST/blob wajib dipertahankan karena
 		// reopen bisa saja melihat edit yang merujuknya; bila edit tidak
 		// tersimpan, sweep saat Open yang membersihkannya.
 		if !errors.Is(err, manifest.ErrAppendAmbiguous) {
 			_ = vs.fs.Remove(name)
 			vs.UnreserveFileID(id)
+			sink.Abort()
 		}
 		return nil, err
 	}
 	vs.UnreserveFileID(id)
+	sink.Commit()
 	return meta, nil
 }
 
 // writeSST menulis isi memtable ke file SST dan menghitung metadata.
-func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opts FlushOptions) (*manifest.FileMeta, error) {
+func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opts FlushOptions, sink *blobSink) (*manifest.FileMeta, error) {
 	fs := vs.fs
 	if opts.writeLimiter != nil {
 		fs = flushLimitedFS{FS: fs, limiter: opts.writeLimiter}
@@ -149,15 +174,27 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 		FileID: id,
 	}
 	first := true
+	var lastKey []byte
 	for it := mt.Iter(); it.Valid(); it.Next() {
 		trailer := it.Trailer()
 		ts := ^trailer // trailer = ^commit_ts (DATA_ENCODING §1)
-		kind := byte(1)
+		kind := byte(sstable.KindValue)
 		value := it.Value()
+		userKey := it.Key()
+		latestForKey := lastKey == nil || !bytes.Equal(userKey, lastKey)
 		if value == nil {
-			kind = 2 // tombstone
+			kind = sstable.KindTombstone
+		} else if opts.BlobThresholdBytes > 0 && len(value) >= opts.BlobThresholdBytes {
+			ptr, err := sink.Append(userKey, value, latestForKey)
+			if err != nil {
+				b.Abort(fs, name)
+				return nil, err
+			}
+			kind = sstable.KindBlobPtr
+			value = ptr
 		}
-		key := append(it.Key(), 0, 0, 0, 0, 0, 0, 0, 0, 0)
+		lastKey = append(lastKey[:0], userKey...)
+		key := append(userKey, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 		binary.BigEndian.PutUint64(key[len(key)-9:len(key)-1], trailer)
 		key[len(key)-1] = kind
 		if err := b.Add(key, value); err != nil {
@@ -166,7 +203,7 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 		}
 		if first {
 			meta.MinTS, meta.MaxTS = ts, ts
-			meta.Smallest = append([]byte(nil), it.Key()...)
+			meta.Smallest = append([]byte(nil), userKey...)
 			first = false
 		} else {
 			if ts < meta.MinTS {
@@ -176,7 +213,7 @@ func writeSST(mt *memtable.Memtable, vs *VersionSet, name string, id uint64, opt
 				meta.MaxTS = ts
 			}
 		}
-		meta.Largest = append([]byte(nil), it.Key()...)
+		meta.Largest = append(meta.Largest[:0], userKey...)
 	}
 	if first {
 		b.Abort(fs, name)

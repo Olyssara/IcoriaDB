@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 
+	"github.com/Olyssara/IcoriaDB/internal/blob"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/manifest"
 	"github.com/Olyssara/IcoriaDB/internal/sstable"
@@ -212,6 +214,7 @@ type compactionJob struct {
 	inputs  []manifest.FileMeta
 	outLvl  int
 	largest []byte // ujung rentang input level utama (compact pointer)
+	inPlace bool   // GC blob: ganti file pada level yang sama tanpa compact pointer
 }
 
 // overlaps rentang [lo, hi] user key menyentuh rentang file.
@@ -289,10 +292,11 @@ func (e *Engine) maybeCompact() error {
 	if err != nil {
 		return err
 	}
-	if job == nil {
-		return nil
+	if job != nil {
+		return e.runCompaction(job)
 	}
-	return e.runCompaction(job)
+	_, err = e.gcOneBlob()
+	return err
 }
 
 func (e *Engine) l0Trigger() int {
@@ -313,6 +317,10 @@ func (e *Engine) targetSize() int64 {
 // kunci menang), tulis output terbagi per target size, lalu satu edit
 // manifest atomik (hapus input + pasang output + compact pointer).
 // Tombstone dibuang hanya bila output di level terbawah.
+//
+// Bila value separation aktif, nilai besar pada output ditulis ulang ke
+// file blob baru (satu file blob per SST output) dan blob lama yang
+// dirujuk input dihapus dari manifest dalam edit yang sama.
 func (e *Engine) runCompaction(job *compactionJob) error {
 	budget := e.opts.CompactionMemoryBytes
 	var used int64
@@ -329,6 +337,9 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 			return compactionBudgetError(used, budget)
 		}
 	}
+	version := e.vs.Current()
+	oldBlobs := map[uint64]struct{}{}
+	var observeErr error
 	srcs := make([]mergeSource, 0, len(job.inputs))
 	for _, f := range job.inputs {
 		s, err := openSSTSource(e.fs, f, e.opts.Keyring, e.blockCache)
@@ -338,17 +349,34 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 			}
 			return errs.Wrap(err, "IC1001", "buka sst input compaction")
 		}
-		srcs = append(srcs, s)
+		obs := &observedSource{mergeSource: s, onEntry: func(ik InternalKey, val []byte) {
+			if ik.Kind != sstable.KindBlobPtr {
+				return
+			}
+			p, derr := blob.DecodePtr(val)
+			if derr != nil {
+				if observeErr == nil {
+					observeErr = derr
+				}
+				return
+			}
+			oldBlobs[p.FileID] = struct{}{}
+		}}
+		srcs = append(srcs, obs)
 	}
-	it, err := mergeFromSources(srcs, SnapAll, job.outLvl >= maxLevel)
+	resolver := newBlobResolver(e.fs, version.Blobs, e.opts.Keyring)
+	it, err := mergeFromSourcesWithBlobs(srcs, SnapAll, job.outLvl >= maxLevel, resolver)
 	if err != nil {
 		return err
 	}
 	defer it.Close()
 
 	var metas []manifest.FileMeta
+	var blobMetas []manifest.BlobMeta
 	var b *sstable.Builder
 	var meta *manifest.FileMeta
+	var sink *blobSink
+	var sinks []*blobSink
 	var written int64
 	// Semua output yang sempat dipesan dilindungi sweep obsolete sampai
 	// edit manifest terpasang atau output dibersihkan.
@@ -370,14 +398,48 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		if b != nil && meta != nil {
 			b.Abort(e.fs, sstName(meta.FileID))
 		}
+		if sink != nil {
+			sink.Abort()
+		}
 		for i := range metas {
 			_ = e.fs.Remove(sstName(metas[i].FileID))
+		}
+		for _, s := range sinks {
+			s.Abort()
 		}
 		for _, rid := range reserved {
 			e.vs.UnreserveFileID(rid)
 		}
 	}()
 	id := reserveID()
+	startOutput := func(firstKey []byte) error {
+		name := sstName(id)
+		var err error
+		b, err = sstable.OpenBuilder(e.fs, name, sstable.Options{
+			BlockSize:   4096,
+			FileID:      id,
+			DBUUID:      e.opts.DBUUID,
+			BitsPerKey:  e.opts.BitsPerKey,
+			Compression: e.opts.CompressionByLevel[job.outLvl],
+			Keyring:     e.opts.Keyring,
+			Rnd:         e.opts.Rnd,
+		})
+		if err != nil {
+			return err
+		}
+		meta = &manifest.FileMeta{
+			Level:    job.outLvl,
+			FileID:   id,
+			Smallest: append([]byte(nil), firstKey...),
+		}
+		sink = newBlobSink(e.fs, e.vs, blob.Options{
+			DBUUID:  e.opts.DBUUID,
+			Keyring: e.opts.Keyring,
+			Rnd:     e.opts.Rnd,
+		})
+		id = reserveID()
+		return nil
+	}
 	finish := func() error {
 		if b == nil {
 			return nil
@@ -392,6 +454,13 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		if err != nil {
 			return err
 		}
+		blobMeta, blobUsed, err := sink.Finish()
+		if err != nil {
+			return err
+		}
+		if blobUsed {
+			blobMetas = append(blobMetas, blobMeta)
+		}
 		if budget > 0 {
 			cost := compactionOutputMetaBytes(meta.Smallest, meta.Largest)
 			if addBytesSat(used, cost) > budget {
@@ -400,7 +469,8 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 			used = addBytesSat(used, cost)
 		}
 		metas = append(metas, *meta)
-		b, meta, written = nil, nil, 0
+		sinks = append(sinks, sink)
+		b, meta, sink, written = nil, nil, nil, 0
 		return nil
 	}
 
@@ -412,33 +482,28 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 			}
 		}
 		if b == nil {
-			name := sstName(id)
-			b, err = sstable.OpenBuilder(e.fs, name, sstable.Options{
-				BlockSize:   4096,
-				FileID:      id,
-				DBUUID:      e.opts.DBUUID,
-				BitsPerKey:  e.opts.BitsPerKey,
-				Compression: e.opts.CompressionByLevel[job.outLvl],
-				Keyring:     e.opts.Keyring,
-				Rnd:         e.opts.Rnd,
-			})
-			if err != nil {
+			if err := startOutput(ik.User); err != nil {
 				return err
 			}
-			meta = &manifest.FileMeta{
-				Level:    job.outLvl,
-				FileID:   id,
-				Smallest: append([]byte(nil), ik.User...),
-			}
-			id = reserveID()
 		}
 		key := append(append([]byte(nil), ik.User...), 0, 0, 0, 0, 0, 0, 0, 0, 0)
 		binary.BigEndian.PutUint64(key[len(key)-9:len(key)-1], ik.Trailer)
-		key[len(key)-1] = ik.Kind
+		kind := ik.Kind
 		val := it.Value()
-		if ik.Kind == 2 {
+		if ik.Kind == sstable.KindTombstone || val == nil {
+			kind = sstable.KindTombstone
 			val = nil
+		} else if e.opts.BlobThresholdBytes > 0 && len(val) >= e.opts.BlobThresholdBytes {
+			ptr, err := sink.Append(ik.User, val, true)
+			if err != nil {
+				return err
+			}
+			kind = sstable.KindBlobPtr
+			val = ptr
+		} else {
+			kind = sstable.KindValue
 		}
+		key[len(key)-1] = kind
 		if err := b.Add(key, val); err != nil {
 			return err
 		}
@@ -455,6 +520,9 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	if err := it.Err(); err != nil {
 		return err
 	}
+	if observeErr != nil {
+		return observeErr
+	}
 	if err := finish(); err != nil {
 		return err
 	}
@@ -464,7 +532,16 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		edit.DeletedFiles = append(edit.DeletedFiles, manifest.FileMeta{Level: f.Level, FileID: f.FileID})
 	}
 	edit.NewFiles = metas
-	if job.largest != nil {
+	edit.NewBlobs = blobMetas
+	if len(oldBlobs) > 0 {
+		ids := make([]uint64, 0, len(oldBlobs))
+		for id := range oldBlobs {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		edit.DeletedBlobs = ids
+	}
+	if job.largest != nil && !job.inPlace {
 		edit.CompactPtrs = []manifest.CompactPointer{{Level: job.outLvl - 1, Key: append([]byte(nil), job.largest...)}}
 	}
 	if err := e.vs.Append(edit); err != nil {
@@ -482,6 +559,9 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	keepOutputs = true
 	for _, rid := range reserved {
 		e.vs.UnreserveFileID(rid)
+	}
+	for _, s := range sinks {
+		s.Commit()
 	}
 	// tanpa snapshot hidup → input sudah tidak dirujuk siapa pun
 	return e.vs.CleanObsolete()
