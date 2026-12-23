@@ -89,7 +89,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 4: Transaksi dan MVCC
 
-- [ ] HLC timestamp
+- [x] HLC timestamp — `internal/mvcc` (`hlc.go`): `Timestamp` 64-bit (48 bit milidetik Unix + 16 bit counter logis) dengan urutan numerik = urutan HLC, `MakeTimestamp`/`Physical`/`Logical`/`WallTime`/`String`; `Clock` thread-safe memakai `env.Clock` dengan `Now()` dan `Receive(remote)` aturan HLC standar, overflow logis menaikkan fisik, overflow total `ErrClockOverflow` tanpa mutasi, batas maju jam remote default 5 dtk (`ErrRemoteTooFarAhead`, state tidak berubah) dan `NewClockWithMaxOffset`; uji monotonisitas jam diam/mundur, penggabungan remote, penolakan offset, overflow, model acak deterministik, konkurensi `-race`, serta `docs/TRANSACTIONS_MVCC.md` dan ADR-0033
 - [ ] Versi MVCC + snapshot
 - [ ] Snapshot isolation + deteksi write-write
 - [ ] Read committed dan repeatable read (pemetaan protokol)
