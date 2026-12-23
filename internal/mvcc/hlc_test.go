@@ -64,7 +64,7 @@ func TestTimestamp_urutanNumerikMengikutiHLC(t *testing.T) {
 	a, _ := MakeTimestamp(100, 5)
 	b, _ := MakeTimestamp(100, 6)
 	c, _ := MakeTimestamp(101, 0)
-	if !(a < b && b < c) {
+	if a >= b || b >= c {
 		t.Fatalf("urutan salah: %d, %d, %d", a, b, c)
 	}
 	if got := b.String(); got != "100.6" {
