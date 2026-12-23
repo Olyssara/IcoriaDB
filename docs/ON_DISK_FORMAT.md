@@ -208,3 +208,29 @@ File sementara (`tmp/*.spill`) memakai header umum §3 (`file_type=8`, `format_v
 | Tengah WAL rusak | Berhenti start, minta `repair` |
 | Manifest rusak | Pakai manifest sebelumnya + replay WAL bila konsisten, jika tidak berhenti |
 | Tag AEAD gagal | Anggap tampering atau korupsi, error `IC7001`, audit event |
+
+## 15. Record katalog SQL
+
+Katalog SQL disimpan sebagai nilai KV pada key sistem `\x00icoria/sql/catalog` di database embedded, sehingga ikut terenkripsi dan durabel lewat WAL/batch yang sama dengan data pengguna. Satu record memuat seluruh state skema:
+
+```text
+magic "ICSQLCAT" (8 B) | uvarint(format_ver) | uvarint(version) |
+uvarint(next_table_id) | uvarint(next_index_id) | uvarint(jumlah_tabel) | tabel* |
+crc32c(payload) (4 B LE)
+
+tabel: id(varint) | schema(str) | nama(str) | jumlah_kolom(varint) | kolom*
+kolom: nama(str) | tipe(str) | jumlah_arg(varint) | arg(varint)* | flags(1) |
+       default(str)
+       | pk_flag(1) [key_constraint] | jumlah_unique(varint) | key_constraint*
+       | jumlah_check(varint) | {nama(str), expr(str)}*
+       | jumlah_fk(varint) | {nama(str), kolom(str)*, ref_schema(str),
+         ref_nama(str), ref_kolom(str)*}*
+       | jumlah_indeks(varint) | {id(varint), nama(str), unique(1), kolom(str)*}*
+
+key_constraint: nama(str) | jumlah_kolom(varint) | kolom(str)*
+str: panjang(varint) | byte UTF-8
+```
+
+- `format_ver` saat ini `1`. CRC32C dihitung atas seluruh payload sebelum 4 byte CRC; decoder menolak checksum salah (`IC1002`), magic/struktur/panjang rusak (`IC1003`), dan format lebih baru (`IC1006`).
+- `version` naik satu per transaksi DDL yang mengubah skema; `next_table_id`/`next_index_id` monoton dan tidak pernah dipakai ulang. Tabel diurutkan `(schema, nama)` saat disimpan. Satu batch `Store.Apply` menulis record ini secara atomik sehingga tidak ada keadaan setengah menerapkan multi-pernyataan.
+- Decoder memvalidasi invarian semantik (PK NOT NULL dan kolomnya ada, constraint/indeks merujuk kolom yang ada, FK cocok jumlah kolom dan merujuk unique/PK target) sebelum katalog diterima.
