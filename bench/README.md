@@ -160,3 +160,28 @@ Perbandingan utama:
   biaya pembukaan snapshot/iterator termasuk dalam ns/op scan.
 - Mesin dengan fsync nyata akan berbeda pada `PutSyncAlways`; bandingkan
   hanya di environment yang sama.
+
+## Evaluasi overhead metadata block cache
+
+`BlockCacheBytes` membatasi byte payload blok yang disimpan, bukan seluruh
+heap cache. Pengukuran ad-hoc pada container/Go yang sama memakai
+`internal/cache.New(16 MiB)` (16 shard default), mengisi cache dengan kunci
+unik 2x anggaran, lalu memanggil `runtime.GC()` dan membandingkan
+`runtime.MemStats.HeapAlloc` sebelum/sesudah terhadap `Cache.Bytes()`
+(median 3 run):
+
+| Ukuran blok | Payload tersimpan | Entri | Heap delta | Overhead vs payload |
+|---:|---:|---:|---:|---:|
+| 512 B | 16,769,024 B | 32,752 | ~20.59 MB | ~22.8% |
+| 4096 B | 16,711,680 B | 4,080 | ~17.20 MB | ~2.9% |
+| 16384 B | 16,515,072 B | 1,008 | ~16.65 MB | ~0.8% |
+
+Overhead berasal dari map/entry/key dan struktur LRU/sketch per shard
+(sekitar 116–120 B per entri pada ukuran blok ini, plus biaya tetap sketch).
+Ini adalah heap Go yang dilaporkan runtime, bukan RSS proses penuh
+(scavenger, metadata runtime, dan fragmentasi allocator tidak termasuk).
+
+Kebijakan sementara: `BlockCacheBytes` tetap opt-in (`0` = nonaktif) pada
+API langsung; `AutoMemoryProfile` mengisi anggaran cache dari profil S/M/L.
+Untuk workload dengan blok kecil, siapkan ruang heap sekitar 25% di atas
+anggaran payload; untuk blok 4 KiB overhead terukur sekitar 3%.
