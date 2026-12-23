@@ -72,7 +72,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] Uji kebocoran plaintext (canary scan semua file mentah) di CI — `TestCLI_encryptStatusCheck_danCanaryScan` memindai seluruh file mentah setelah migrasi inline+blob, dijalankan `go test ./...` di CI; canary test level paket untuk WAL/manifest/spill/blob
 - [x] `icoriadb encrypt`, `encryption status`, `check --verify-encryption` — `cmd/icoriadb` dengan loader master key (`--key-file`/`ICORIADB_MASTER_KEY_FILE`, 0400, di luar data dir, bukan symlink), `keys init`, verifikasi read-only `engine.Verify`/`manifest.Verify`/`blob.VerifyAll` (replay manifest/WAL, iterasi SST/blob, SHA-384, tag AEAD) + test CLI
 - [x] Benchmark mikro + baseline YCSB — paket `bench/` (API publik `kv/`: `BenchmarkMicro_*` dan `BenchmarkYCSB_WorkloadA–F`, workload scan memakai `SeekGE`, override env, `make bench-ycsb`, baseline terdokumentasi di `bench/README.md`; baseline throughput non-durable + `PutSyncAlways`, bukan klaim RSS/SLA)
-- [ ] **Rilis 0.1** (engine KV embedded)
+- [x] **Rilis 0.1** (engine KV embedded) — changelog `0.1.0`, status README, dan tag/release `v0.1.0` setelah PR di-merge
 
 ## Fase 3: SQL dasar
 
