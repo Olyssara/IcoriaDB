@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Olyssara/IcoriaDB/internal/config"
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/engine"
 	"github.com/Olyssara/IcoriaDB/internal/env"
@@ -106,20 +107,67 @@ type Options struct {
 	MasterKey []byte
 	// KEKVersion versi KEK; 0 = 1.
 	KEKVersion uint32
+	// AutoMemoryProfile mendeteksi RAM sadar cgroup, memilih profil S/M/L,
+	// menerapkan GOMEMLIMIT proses (~85% RAM), dan mengisi MemTableSize
+	// serta BlockCacheBytes yang nol. Nilai eksplisit nonzero menang.
+	// Deteksi RAM yang gagal menggagalkan Open dengan IC6002.
+	AutoMemoryProfile bool
+	// TotalRAMBytes override deteksi RAM untuk AutoMemoryProfile (0 = deteksi).
+	// Nilai negatif ditolak; tidak boleh diisi tanpa AutoMemoryProfile.
+	TotalRAMBytes int64
 }
 
 // DB database embedded.
 type DB struct {
-	fs      vfs.FS
-	e       *engine.Engine
-	lock    *lockFile
-	keyring *crypto.Keyring
+	fs            vfs.FS
+	e             *engine.Engine
+	lock          *lockFile
+	keyring       *crypto.Keyring
+	memoryProfile string
+	memoryLimit   int64
+	memTableSize  int64
+	blockCache    int64
 }
+
+// MemoryProfile mengembalikan profil auto memori S/M/L, atau "" bila
+// AutoMemoryProfile tidak dipakai.
+func (db *DB) MemoryProfile() string { return db.memoryProfile }
+
+// MemoryLimitBytes mengembalikan target GOMEMLIMIT yang diterapkan oleh
+// AutoMemoryProfile, atau 0 bila tidak dipakai.
+func (db *DB) MemoryLimitBytes() int64 { return db.memoryLimit }
 
 // Open membuka (atau membuat) database di dir.
 func Open(dir string, opts *Options) (*DB, error) {
 	if opts == nil {
 		opts = &Options{}
+	}
+	if opts.TotalRAMBytes != 0 && !opts.AutoMemoryProfile {
+		return nil, errs.New("IC2004", "TotalRAMBytes memerlukan AutoMemoryProfile", nil)
+	}
+	var budget config.MemoryBudget
+	memTableSize := opts.MemTableSize
+	blockCacheBytes := opts.BlockCacheBytes
+	if opts.AutoMemoryProfile {
+		ram := opts.TotalRAMBytes
+		if ram == 0 {
+			detected, err := config.DetectTotalRAM()
+			if err != nil {
+				return nil, err
+			}
+			ram = detected
+		}
+		var err error
+		budget, err = config.AutoMemoryBudget(ram)
+		if err != nil {
+			return nil, err
+		}
+		if memTableSize == 0 {
+			memTableSize = budget.MemTableSize
+		}
+		if blockCacheBytes == 0 {
+			blockCacheBytes = budget.BlockCacheBytes
+		}
 	}
 	fs := opts.FS
 	if fs == nil {
@@ -165,12 +213,12 @@ func Open(dir string, opts *Options) (*DB, error) {
 		}
 	}
 	e, err := engine.Open(fs, engine.Options{
-		MemTableSize:          opts.MemTableSize,
+		MemTableSize:          memTableSize,
 		MaxFlushBytes:         opts.MaxFlushBytes,
 		WriteStallTimeout:     opts.WriteStallTimeout,
 		SyncAlways:            opts.SyncAlways,
 		BitsPerKey:            opts.BitsPerKey,
-		BlockCacheBytes:       opts.BlockCacheBytes,
+		BlockCacheBytes:       blockCacheBytes,
 		CompressionByLevel:    opts.CompressionByLevel,
 		CompactionMemoryBytes: opts.CompactionMemoryBytes,
 		Keyring:               keyring,
@@ -184,7 +232,20 @@ func Open(dir string, opts *Options) (*DB, error) {
 		_ = lock.release(fs)
 		return nil, mapErr(err)
 	}
-	return &DB{fs: fs, e: e, lock: lock, keyring: keyring}, nil
+	db := &DB{
+		fs:           fs,
+		e:            e,
+		lock:         lock,
+		keyring:      keyring,
+		memTableSize: memTableSize,
+		blockCache:   blockCacheBytes,
+	}
+	if opts.AutoMemoryProfile {
+		config.ApplyGOMEMLIMIT(budget)
+		db.memoryProfile = string(budget.Profile)
+		db.memoryLimit = budget.MemoryLimitBytes
+	}
+	return db, nil
 }
 
 // Put tulis satu kunci (atomik, tahan crash).
