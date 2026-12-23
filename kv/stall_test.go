@@ -26,6 +26,13 @@ func TestDB_writeStallTimeout_requiresBackgroundFlush(t *testing.T) {
 	}
 }
 
+func TestDB_backgroundCompaction_requiresBackgroundFlush(t *testing.T) {
+	_, err := Open("bgcompaction", &Options{FS: vfs.NewMem(), BackgroundCompaction: true})
+	if !errs.Is(err, "IC2004") {
+		t.Fatalf("Open harus menolak BackgroundCompaction tanpa BackgroundFlush dengan IC2004, dapat %v", err)
+	}
+}
+
 func TestDB_mapErr_writeStallTimeout(t *testing.T) {
 	err := mapErr(errs.New("IC6003", "uji", nil))
 	if !errors.Is(err, ErrWriteStall) {
@@ -43,7 +50,7 @@ func TestDB_stats_initialSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := db.Stats()
-	if s.WriteStallCount != 0 || s.WriteStallTimeouts != 0 || s.WriteStallDuration != 0 || s.FlushInProgress {
+	if s.WriteStallCount != 0 || s.WriteStallTimeouts != 0 || s.WriteStallDuration != 0 || s.FlushInProgress || s.CompactionInProgress || s.CompactionJobs != 0 {
 		t.Fatalf("stats awal tidak nol: %+v", s)
 	}
 	if s.FlushBufferedBytes <= 0 {
