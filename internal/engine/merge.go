@@ -19,7 +19,7 @@ import (
 type InternalKey struct {
 	User    []byte
 	Trailer uint64 // ^commit_ts (DATA_ENCODING §1)
-	Kind    byte   // 1=value 2=tombstone
+	Kind    byte   // 1=value 2=tombstone 3=blob pointer
 }
 
 // SnapAll snapshot "semua versi": setiap entri terlihat.
@@ -58,6 +58,20 @@ type mergeSource interface {
 	// Close melepas sumber daya (blok, reader).
 	Close()
 	Err() error
+}
+
+// observedSource membungkus sumber dan mengamati setiap entri mentah yang
+// dimuat (termasuk versi yang nanti dilewati MergeIter). Dipakai compaction
+// untuk mengumpulkan blob yang dirujuk input.
+type observedSource struct {
+	mergeSource
+	onEntry func(InternalKey, []byte)
+}
+
+func (s *observedSource) Entry() (InternalKey, []byte) {
+	ik, val := s.mergeSource.Entry()
+	s.onEntry(ik, val)
+	return ik, val
 }
 
 // memSource adapter memtable.
@@ -214,6 +228,7 @@ type MergeIter struct {
 	last    []byte       // user key terakhir yang dipancarkan/ditolak
 	haveCur bool
 	err     error
+	blobs   *blobResolver
 }
 
 // Merge membuka iterator gabungan di atas memtable-memtable (boleh
@@ -258,16 +273,17 @@ func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, sn
 			srcs = append(srcs, s)
 		}
 	}
-	return mergeFromSources(srcs, snapTs, hideTombstones)
+	return mergeFromSourcesWithBlobs(srcs, snapTs, hideTombstones, newBlobResolver(fs, v.Blobs, keyring))
 }
 
-// mergeFromSources menggabungkan sumber-sumber terbuka; kepemilikan
-// berpindah — Close iterator menutup seluruh sumber (termasuk saat
-// gagal pembangunan heap).
-func mergeFromSources(srcs []mergeSource, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
+// mergeFromSourcesWithBlobs menggabungkan sumber-sumber terbuka; kepemilikan
+// berpindah — Close iterator menutup seluruh sumber dan resolver blob
+// (termasuk saat gagal pembangunan heap).
+func mergeFromSourcesWithBlobs(srcs []mergeSource, snapTs uint64, hideTombstones bool, resolver *blobResolver) (*MergeIter, error) {
 	m := &MergeIter{
 		snapTr:  ^snapTs,
 		hideDel: hideTombstones,
+		blobs:   resolver,
 	}
 	m.h = make(cursorHeap, 0, len(srcs))
 	m.sources = make([]mergeSource, 0, len(srcs))
@@ -297,7 +313,9 @@ func (m *MergeIter) inBounds(user []byte) bool {
 		return false
 	}
 	return true
-}                                     // Key kunci internal entri saat ini; Value nil = tombstone.
+}
+
+// Key kunci internal entri saat ini; Value nil = tombstone.
 func (m *MergeIter) Key() InternalKey { return m.cur.ikey }
 func (m *MergeIter) Value() []byte    { return m.cur.val }
 
@@ -315,7 +333,9 @@ func (m *MergeIter) Next() {
 		c := heap.Pop(&m.h).(*mergeCursor)
 		ik, val := c.ikey, c.val
 
-		if ik.Kind == 0 {
+		switch ik.Kind {
+		case sstable.KindValue, sstable.KindTombstone, sstable.KindBlobPtr:
+		default:
 			m.err = errs.New("IC1001", "kunci internal SST tidak sah", nil)
 			return
 		}
@@ -351,10 +371,26 @@ func (m *MergeIter) Next() {
 			m.advance(c)
 			continue
 		}
+		// Resolve nilai blob sebelum dipancarkan; nilai yang terlihat oleh
+		// pemanggil selalu berupa nilai penuh dengan kind VALUE.
+		kind := ik.Kind
+		if kind == sstable.KindBlobPtr {
+			if m.blobs == nil {
+				m.err = errs.New("IC1001", "pointer blob tanpa resolver", nil)
+				return
+			}
+			resolved, rerr := m.blobs.Resolve(ik.User, val)
+			if rerr != nil {
+				m.err = rerr
+				return
+			}
+			val = resolved
+			kind = sstable.KindValue
+		}
 		// pancarkan: salin user+value sebelum sumber maju
 		user := append([]byte(nil), ik.User...)
 		m.cur = &mergeCursor{
-			ikey: InternalKey{User: user, Trailer: ik.Trailer, Kind: ik.Kind},
+			ikey: InternalKey{User: user, Trailer: ik.Trailer, Kind: kind},
 			val:  append([]byte(nil), val...),
 		}
 		m.setLast(ik.User)
@@ -426,10 +462,14 @@ func (m *MergeIter) SeekGE(key []byte) bool {
 	return m.Valid()
 }
 
-// Close menutup semua sumber.
+// Close menutup semua sumber dan resolver blob.
 func (m *MergeIter) Close() {
 	for _, s := range m.sources {
 		s.Close()
+	}
+	if m.blobs != nil {
+		m.blobs.Close()
+		m.blobs = nil
 	}
 	m.sources = nil
 	m.h = nil

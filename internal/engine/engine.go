@@ -61,6 +61,9 @@ type Options struct {
 	// (estimasi akuntansi engine, bukan batas RSS proses). 0 = perilaku
 	// lama tanpa batas agar kompatibel; nilai negatif ditolak.
 	CompactionMemoryBytes int64
+	// BlobThresholdBytes > 0 memisahkan nilai >= ambang ke blob log
+	// (kind BLOB_PTR di SST); 0 = semua nilai inline (default). Negatif ditolak.
+	BlobThresholdBytes int
 	// Keyring mengenkripsi SST; nil mempertahankan mode plaintext lama.
 	Keyring *crypto.Keyring
 	// Rnd sumber nonce/DEK, replayable di simulasi; produksi harus CSPRNG.
@@ -120,6 +123,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 	if opts.WriteStallTimeout < 0 {
 		return nil, errs.New("IC2004", "WriteStallTimeout tidak boleh negatif", nil)
+	}
+	if opts.BlobThresholdBytes < 0 {
+		return nil, errs.New("IC2004", "BlobThresholdBytes tidak boleh negatif", nil)
 	}
 	if opts.WriteStallTimeout > 0 && opts.Env == nil {
 		return nil, errs.New("IC2004", "WriteStallTimeout memerlukan Env dan worker latar", nil)
@@ -608,10 +614,13 @@ func (e *Engine) dispatchFlush() error {
 	return e.worker.start(func() error {
 		_, err := FlushSSTable(entry.mt, e.vs, FlushOptions{
 			DBUUID: e.opts.DBUUID, BitsPerKey: e.opts.BitsPerKey,
-			Compression: e.opts.CompressionByLevel[0],
-			Keyring:     e.opts.Keyring, Rnd: e.opts.Rnd,
-			WALNumber: seg, LastSeq: entry.lastSeq,
-			writeLimiter: e.flushLimit,
+			Compression:        e.opts.CompressionByLevel[0],
+			Keyring:            e.opts.Keyring,
+			Rnd:                e.opts.Rnd,
+			BlobThresholdBytes: e.opts.BlobThresholdBytes,
+			WALNumber:          seg,
+			LastSeq:            entry.lastSeq,
+			writeLimiter:       e.flushLimit,
 		})
 		return err
 	})
@@ -645,13 +654,14 @@ func (e *Engine) flushOldest() error {
 	seg := e.wal.SegmentNum()
 	// FlushSSTable sudah mencatat LOG_NUMBER bersama NEW_FILE dalam satu edit.
 	_, err := FlushSSTable(oldest.mt, e.vs, FlushOptions{
-		DBUUID:      e.opts.DBUUID,
-		BitsPerKey:  e.opts.BitsPerKey,
-		Compression: e.opts.CompressionByLevel[0],
-		Keyring:     e.opts.Keyring,
-		Rnd:         e.opts.Rnd,
-		WALNumber:   seg,
-		LastSeq:     oldest.lastSeq,
+		DBUUID:             e.opts.DBUUID,
+		BitsPerKey:         e.opts.BitsPerKey,
+		Compression:        e.opts.CompressionByLevel[0],
+		Keyring:            e.opts.Keyring,
+		Rnd:                e.opts.Rnd,
+		BlobThresholdBytes: e.opts.BlobThresholdBytes,
+		WALNumber:          seg,
+		LastSeq:            oldest.lastSeq,
 	})
 	if err != nil {
 		return err
@@ -679,6 +689,8 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 	v := e.vs.Acquire()
 	e.mu.Unlock()
 	defer e.vs.Release(v)
+	resolver := newBlobResolver(e.fs, v.Blobs, e.opts.Keyring)
+	defer resolver.Close()
 
 	for _, mt := range mts {
 		if v2, ok := mt.Get(key); ok {
@@ -695,7 +707,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 		files := v.Files[lvl]
 		if lvl == 0 {
 			for i := len(files) - 1; i >= 0; i-- {
-				v2, tomb, found, err := e.getSST(files[i], key)
+				v2, tomb, found, err := e.getSST(files[i], key, resolver)
 				if err != nil {
 					return nil, false, err
 				}
@@ -715,7 +727,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 			if bytes.Compare(key, f.Smallest) < 0 || bytes.Compare(key, f.Largest) > 0 {
 				continue
 			}
-			v2, tomb, found, err := e.getSST(*f, key)
+			v2, tomb, found, err := e.getSST(*f, key, resolver)
 			if err != nil {
 				return nil, false, err
 			}
@@ -787,13 +799,30 @@ func (e *Engine) Stats() Stats {
 // berhenti pada tombstone (menutup versi SST lebih tua). Reader dipinjam
 // dari cache engine agar tidak membuka file dan memvalidasi CRC seluruh
 // file pada setiap Get; block cache dipasang sekali saat reader dibuka.
-func (e *Engine) getSST(meta manifest.FileMeta, key []byte) (value []byte, tombstone, found bool, err error) {
+func (e *Engine) getSST(meta manifest.FileMeta, key []byte, resolver *blobResolver) (value []byte, tombstone, found bool, err error) {
 	r, release, err := e.getReaderCache().acquire(meta.FileID)
 	if err != nil {
 		return nil, false, false, err
 	}
 	defer release()
-	return r.GetVisible(key, SnapAll)
+	value, kind, found, err := r.GetVisibleKind(key, SnapAll)
+	if err != nil || !found {
+		return nil, false, false, err
+	}
+	switch kind {
+	case sstable.KindTombstone:
+		return nil, true, true, nil
+	case sstable.KindValue:
+		return value, false, true, nil
+	case sstable.KindBlobPtr:
+		resolved, rerr := resolver.Resolve(key, value)
+		if rerr != nil {
+			return nil, false, false, rerr
+		}
+		return resolved, false, true, nil
+	default:
+		return nil, false, false, errs.New("IC1001", "kind entri SST tidak dikenal", nil)
+	}
 }
 
 // Snapshot memotong tampilan konsisten: memtable aktif dibekukan,

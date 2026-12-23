@@ -44,11 +44,18 @@ const (
 
 const compressionNone = CompressionNone
 
-// kind byte dalam internal key (ON_DISK_FORMAT §5).
+// Jenis entri dalam internal key (ON_DISK_FORMAT §5).
 const (
-	kindValue     = 1
-	kindTombstone = 2
-	kindBlobPtr   = 3
+	// KindValue nilai inline.
+	KindValue = 1
+	// KindTombstone penanda penghapusan.
+	KindTombstone = 2
+	// KindBlobPtr nilai berupa pointer blob (blob.Ptr.Encode).
+	KindBlobPtr = 3
+
+	kindValue     = KindValue
+	kindTombstone = KindTombstone
+	kindBlobPtr   = KindBlobPtr
 )
 
 // BlockHandle posisi blok dalam file: offset + panjang on-disk.

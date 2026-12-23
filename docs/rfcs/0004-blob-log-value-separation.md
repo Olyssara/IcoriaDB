@@ -1,6 +1,6 @@
 # RFC 0004: Blob Log (Value Separation) dan Garbage Collection
 
-- **Status:** Draf; bukan izin implementasi
+- **Status:** Diterima untuk implementasi opt-in; menunggu review manusia
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-22
 - **Area:** engine / sstable / manifest / format
@@ -45,6 +45,13 @@ Mengacu [ON_DISK_FORMAT.md](../ON_DISK_FORMAT.md) §7:
 - Setiap compaction memperbarui statistik `live_bytes` pada metadata blob (`NEW_BLOB`).
 - Ketika `live_bytes / size < 50%` dan tidak ada snapshot yang meminjam versi lama, job GC menulis ulang record hidup ke file blob baru, mengganti pointer SSTable terkait, lalu mencatat `DELETED_BLOB` dalam satu edit manifest atomik.
 - File lama baru dihapus setelah refcount versinya mencapai nol (`VersionSet.Release`).
+
+### Keputusan implementasi opt-in
+
+- Ambang default tetap `0` (semua inline); `BlobThresholdBytes > 0` mengaktifkan pemisahan nilai `>=` ambang.
+- Setiap flush/compaction output SST memakai paling banyak satu file blob sendiri; `NEW_BLOB`/`DELETED_BLOB` dipasang satu edit manifest bersama `NEW_FILE`/`DELETED_FILE`.
+- Compaction menulis ulang nilai hidup ke blob baru dan menghapus blob input lama; `GCBlobs` (engine/kv) dan GC otomatis tanpa snapshot menulis ulang blob dengan `live_bytes/size < 50%` (termasuk versi lama dalam satu SST), dengan retensi file lama sampai seluruh pin versi/snapshot dilepas.
+- Enkripsi blob mengikuti suite SST 1 (AES-256-GCM, DEK per file) dan aktif bila `Keyring` tersedia.
 
 ## 5. Rencana verifikasi
 

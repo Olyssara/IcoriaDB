@@ -2,7 +2,7 @@
 
 Spesifikasi enkripsi at-rest, in-transit, dan batas perlindungannya. Algoritma dan standar: [PQC.md](PQC.md). Format byte: [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md).
 
-> Status: **prototipe lokal**. SSTable mendukung AES-256-GCM per blok, DEK per file dibungkus Keyring, dan reader kompatibel dengan SST plaintext lama. Enkripsi belum wajib/default di seluruh database: WAL, manifest, blob, backup, CLI pengelolaan kunci, dan kebijakan mode belum diimplementasikan. TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
+> Status: **prototipe lokal**. SSTable dan blob log mendukung AES-256-GCM per blok/record, DEK per file dibungkus Keyring, dan reader kompatibel dengan SST/blob plaintext lama. Enkripsi belum wajib/default di seluruh database: WAL, manifest, backup, CLI pengelolaan kunci, dan kebijakan mode belum diimplementasikan. TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
 
 ## 1. Kebijakan: terenkripsi secara default
 

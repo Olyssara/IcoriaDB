@@ -157,12 +157,15 @@ Manifest baru dibuat saat ukuran > 64 MB atau saat start: ditulis penuh sebagai 
 ## 7. Blob log (value separation)
 
 ```text
-[header 64B] record*
+[header 64B] [wrapped_dek + padding 4KB bila terenkripsi] record*
 record: crc32c(4) | key_len(varint) | value_len(varint) | key | value [| tag(16)]
-pointer (di SST): file_id(varint) | offset(varint) | length(varint)
+pointer (di SST, kind 3): file_id(varint) | offset(varint) | length(varint)
 ```
 
-GC blob: tulis ulang record hidup ke file baru bila `live_bytes/size < 50%`, perbarui pointer lewat compaction.
+- Header memakai header umum §3 dengan `file_type=4`, `format_ver=1`; pointer offset/length mencakup seluruh record on-disk dan tidak boleh nol atau melewati ukuran file blob.
+- CRC32C dihitung atas `key_len‖value_len‖key‖value` (atau ciphertext bila terenkripsi). Mode terenkripsi memakai suite 1, DEK per file dibungkus Keyring, nonce `nonce_prefix‖uint32(offset)`, dan AAD `header‖file_id‖offset(8 BE)‖0x00‖key_len(varint)‖key`; `value_len` adalah panjang plaintext, tag 16 byte di akhir record.
+- Nilai dengan panjang >= `BlobThresholdBytes` (> 0) dipisahkan saat flush/compaction; setiap SST output memiliki paling banyak satu file blob sendiri dan `NEW_FILE` + `NEW_BLOB` ditulis dalam satu edit manifest. Compaction menulis ulang nilai hidup ke blob baru lalu mencatat `DELETED_BLOB` untuk blob lama.
+- GC blob: tulis ulang record hidup ke file baru bila `live_bytes/size < 50%`, perbarui pointer lewat compaction; file lama baru dihapus setelah tidak ada versi/snapshot terpin yang merujuknya.
 
 ## 8. Arsip WAL (untuk PITR)
 

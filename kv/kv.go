@@ -107,6 +107,9 @@ type Options struct {
 	// CompactionMemoryBytes batas logis memori kerja satu job compaction
 	// (estimasi akuntansi engine, bukan batas RSS). 0 = tanpa batas lama.
 	CompactionMemoryBytes int64
+	// BlobThresholdBytes > 0 memisahkan nilai besar ke blob log (value
+	// separation) dan menjalankannya lewat compaction; 0 = inline (default).
+	BlobThresholdBytes int
 	// MasterKey 32 byte mengaktifkan enkripsi SST; simpan di luar data dir.
 	// Kosong mempertahankan mode plaintext lama (belum aman untuk produksi).
 	MasterKey []byte
@@ -149,6 +152,9 @@ func Open(dir string, opts *Options) (*DB, error) {
 	}
 	if opts.TotalRAMBytes != 0 && !opts.AutoMemoryProfile {
 		return nil, errs.New("IC2004", "TotalRAMBytes memerlukan AutoMemoryProfile", nil)
+	}
+	if opts.BlobThresholdBytes < 0 {
+		return nil, errs.New("IC2004", "BlobThresholdBytes tidak boleh negatif", nil)
 	}
 	if opts.BackgroundCompaction && !opts.BackgroundFlush {
 		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan BackgroundFlush", nil)
@@ -229,6 +235,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 		BlockCacheBytes:       blockCacheBytes,
 		CompressionByLevel:    opts.CompressionByLevel,
 		CompactionMemoryBytes: opts.CompactionMemoryBytes,
+		BlobThresholdBytes:    opts.BlobThresholdBytes,
 		BackgroundCompaction:  opts.BackgroundCompaction,
 		Keyring:               keyring,
 		Rnd:                   rnd,
@@ -328,6 +335,15 @@ func (db *DB) Apply(b *Batch) error {
 // context.Canceled/DeadlineExceeded) tetap dapat diperiksa pemanggil.
 func (db *DB) ApplyContext(ctx context.Context, b *Batch) error {
 	return mapErr(db.e.CommitContext(ctx, &wal.Batch{Ops: b.ops}))
+}
+
+// GCBlobs menjalankan garbage collection blob log (nilai besar yang
+// dipisahkan ke blob/*.blob) dan mengembalikan jumlah job GC yang
+// dijalankan. Aman dipanggil saat ada snapshot; file lama dipertahankan
+// sampai snapshot dilepas.
+func (db *DB) GCBlobs() (int, error) {
+	n, err := db.e.GCBlobs()
+	return n, mapErr(err)
 }
 
 // Snapshot tampilan konsisten pada satu titik.
