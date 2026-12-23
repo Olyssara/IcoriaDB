@@ -71,8 +71,8 @@ func appendRowValue(dst []byte, dt DataType, v Value) ([]byte, error) {
 	case DataUUID:
 		return append(dst, v.UUID[:]...), nil
 	case DataNumeric:
-		if v.Num == nil {
-			return nil, errs.New("IC3010", "nilai numerik nil", nil)
+		if err := v.Num.validateRepresentable(); err != nil {
+			return nil, err
 		}
 		var sign byte
 		coeff := new(big.Int).Set(v.Num.coeff)
@@ -299,8 +299,8 @@ func appendKeyValue(dst []byte, dt DataType, v Value) ([]byte, error) {
 	case DataUUID:
 		return append(dst, v.UUID[:]...), nil
 	case DataNumeric:
-		if v.Num == nil {
-			return nil, errs.New("IC3010", "nilai numerik nil", nil)
+		if err := v.Num.validateRepresentable(); err != nil {
+			return nil, err
 		}
 		return appendNumericKey(dst, v.Num), nil
 	default:
@@ -484,6 +484,9 @@ func decodeNumericKey(b []byte) (Value, []byte, error) {
 		coeff.Neg(coeff)
 	}
 	if scale64 < 0 {
+		if int64(len(digits))+(-scale64) > maxDecimalDigits {
+			return Value{}, nil, errs.New("IC1003", "nilai NUMERIC kunci terlalu panjang", nil)
+		}
 		coeff.Mul(coeff, pow10(int(-scale64)))
 		scale64 = 0
 	}
