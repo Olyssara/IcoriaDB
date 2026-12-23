@@ -1,4 +1,4 @@
-.PHONY: all build test race lint fmt vet check fuzz-short crash-test bench compat hooks release-build clean
+.PHONY: all build test race lint fmt vet check fuzz-short crash-test bench bench-ycsb compat hooks release-build clean
 GO ?= go
 CRASH_ITERATIONS ?= 1
 PKG := github.com/Olyssara/IcoriaDB
@@ -38,6 +38,9 @@ crash-test:
 
 bench:
 	$(GO) test ./... -run '^$$' -bench . -benchmem
+
+bench-ycsb:
+	$(GO) test ./bench -run '^$$' -bench '^BenchmarkYCSB_' -benchtime=1000x -count=3 -benchmem
 
 compat:
 	@echo "TODO(Fase 5/6): uji kompatibilitas driver (tests/compat)"
