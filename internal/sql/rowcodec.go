@@ -74,7 +74,7 @@ func appendRowValue(dst []byte, dt DataType, v Value) ([]byte, error) {
 		if v.Num == nil {
 			return nil, errs.New("IC3010", "nilai numerik nil", nil)
 		}
-		sign := byte(1)
+		var sign byte
 		coeff := new(big.Int).Set(v.Num.coeff)
 		switch coeff.Sign() {
 		case -1:

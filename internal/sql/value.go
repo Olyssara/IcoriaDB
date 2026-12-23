@@ -264,27 +264,6 @@ func kindForDataType(dt DataType) (ValueKind, bool) {
 	}
 }
 
-func dataTypeForKind(k ValueKind) (DataType, bool) {
-	switch k {
-	case ValueInt:
-		return DataInt, true
-	case ValueBool:
-		return DataBool, true
-	case ValueText:
-		return DataText, true
-	case ValueBytes:
-		return DataBytes, true
-	case ValueTimestamp:
-		return DataTimestamp, true
-	case ValueNumeric:
-		return DataNumeric, true
-	case ValueUUID:
-		return DataUUID, true
-	default:
-		return DataTypeUnknown, false
-	}
-}
-
 const (
 	maxDecimalDigits = 10000
 	maxDecimalScale  = 10000
