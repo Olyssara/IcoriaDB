@@ -1,0 +1,36 @@
+# Fixture dasar sqllogictest dialek MySQL.
+statement ok
+CREATE TABLE produk (sku INT PRIMARY KEY, nama TEXT, harga INT)
+
+statement ok
+INSERT INTO produk VALUES (1, 'buku', 10000), (2, 'pensil', 3000)
+
+query IT rowsort
+SELECT sku, nama FROM produk WHERE harga >= 3000
+----
+1
+buku
+2
+pensil
+
+query I nosort
+SELECT COUNT(*) FROM produk
+----
+2
+
+statement ok
+PREPARE cari_produk (INT) AS SELECT nama FROM produk WHERE sku = ?
+
+query T nosort
+EXECUTE cari_produk (2)
+----
+pensil
+
+statement ok
+DEALLOCATE PREPARE cari_produk
+
+statement error IC3002
+EXECUTE cari_produk (1)
+
+query error IC3010
+SELECT * FROM produk WHERE sku = 'bukan-angka'

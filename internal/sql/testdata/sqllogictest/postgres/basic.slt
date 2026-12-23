@@ -1,0 +1,101 @@
+# Fixture dasar sqllogictest dialek PostgreSQL.
+statement ok
+CREATE TABLE pengguna (id INT PRIMARY KEY, nama TEXT NOT NULL, kota TEXT, umur INT)
+
+statement ok
+CREATE INDEX idx_pengguna_kota ON pengguna (kota)
+
+statement ok
+CREATE TABLE transaksi (id INT PRIMARY KEY, pengguna_id INT, jumlah INT)
+
+statement ok
+INSERT INTO pengguna VALUES (1, 'Ani', 'Bandung', 28), (2, 'Budi', 'Jakarta', 35), (3, 'Citra', 'Bandung', 22), (4, 'Dedi', NULL, 41)
+
+statement ok
+INSERT INTO transaksi VALUES (1, 1, 2), (2, 3, 1)
+
+query IT rowsort
+SELECT id, nama FROM pengguna WHERE id >= 2
+----
+2
+Budi
+3
+Citra
+4
+Dedi
+
+query TT rowsort
+SELECT nama, kota FROM pengguna
+----
+Ani
+Bandung
+Budi
+Jakarta
+Citra
+Bandung
+Dedi
+NULL
+
+query I valuesort
+SELECT umur FROM pengguna
+----
+22
+28
+35
+41
+
+query I nosort
+SELECT COUNT(*) FROM pengguna WHERE kota = 'Bandung'
+----
+2
+
+query TI rowsort
+SELECT nama, umur FROM pengguna WHERE kota IN ('Bandung', 'Jakarta') AND umur > 25
+----
+Ani
+28
+Budi
+35
+
+query TI rowsort
+SELECT p.nama, t.jumlah FROM pengguna p INNER JOIN transaksi t ON t.pengguna_id = p.id
+----
+Ani
+2
+Citra
+1
+
+query TI rowsort
+SELECT kota, COUNT(*) FROM pengguna GROUP BY kota
+----
+Bandung
+2
+Jakarta
+1
+NULL
+1
+
+statement ok
+UPDATE pengguna SET umur = umur + 1 WHERE nama = 'Ani'
+
+query I nosort
+SELECT umur FROM pengguna WHERE id = 1
+----
+29
+
+statement ok
+DELETE FROM pengguna WHERE kota = 'Jakarta'
+
+query I nosort
+SELECT COUNT(*) FROM pengguna
+----
+3
+
+statement error IC3005
+INSERT INTO pengguna VALUES (1, 'Duplikat', 'Bogor', 20)
+
+statement error IC3007
+INSERT INTO pengguna VALUES (5, NULL, 'Bogor', 20)
+
+query error IC3002
+SELECT * FROM tidak_ada
