@@ -15,12 +15,12 @@ type source struct {
 	rows     []*rowEnv
 }
 
-func (s *Session) buildFrom(ctx context.Context, from []FromClause, where Expr) (*source, error) {
+func (s *Session) buildFrom(ctx context.Context, from []FromClause, where Expr, params []Value) (*source, error) {
 	if len(from) == 0 {
 		return &source{rows: []*rowEnv{{}}}, nil
 	}
 	if len(from) == 1 && len(from[0].Joins) == 0 {
-		baseB, baseRows, err := s.scanTableWithFilter(ctx, from[0].Base, where)
+		baseB, baseRows, err := s.scanTableWithFilter(ctx, from[0].Base, where, params)
 		if err != nil {
 			return nil, err
 		}
@@ -34,7 +34,7 @@ func (s *Session) buildFrom(ctx context.Context, from []FromClause, where Expr) 
 		}
 		part := &source{bindings: []binding{baseB}, rows: baseRows}
 		for _, join := range clause.Joins {
-			part, err = s.applyJoin(ctx, part, join)
+			part, err = s.applyJoin(ctx, part, join, params)
 			if err != nil {
 				return nil, err
 			}
@@ -105,7 +105,7 @@ type equiKey struct {
 
 // applyJoin menjalankan satu JoinClause. Join ekuivalensi memakai hash
 // join; kondisi non-ekuivalensi/sisa kondisi dievaluasi pada kandidat.
-func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause) (*source, error) {
+func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause, params []Value) (*source, error) {
 	rightB, rightRows, err := s.scanTable(ctx, join.Table)
 	if err != nil {
 		return nil, err
@@ -153,7 +153,7 @@ func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause) 
 			return true, nil
 		}
 		combined := combineEnv(l, r, rightBindings)
-		v, err := evalExpr(join.On, combined, &evalCtx{})
+		v, err := evalExpr(join.On, combined, &evalCtx{params: params})
 		if err != nil {
 			return false, err
 		}
@@ -206,7 +206,7 @@ func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause) 
 	} else {
 		rightIndex := make(map[string][]int, len(rightRowsEnv))
 		for ri, r := range rightRowsEnv {
-			key, ok, err := evalJoinKey(keys, r, true)
+			key, ok, err := evalJoinKey(keys, r, true, params)
 			if err != nil {
 				return nil, err
 			}
@@ -217,7 +217,7 @@ func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause) 
 		}
 		for _, l := range left.rows {
 			matchedLeft := false
-			key, ok, err := evalJoinKey(keys, l, false)
+			key, ok, err := evalJoinKey(keys, l, false, params)
 			if err != nil {
 				return nil, err
 			}
@@ -383,14 +383,14 @@ func exprSides(e Expr, leftEnv, rightEnv *rowEnv) int {
 	}
 }
 
-func evalJoinKey(keys []equiKey, row *rowEnv, right bool) (string, bool, error) {
+func evalJoinKey(keys []equiKey, row *rowEnv, right bool, params []Value) (string, bool, error) {
 	var sb strings.Builder
 	for _, k := range keys {
 		expr := k.left
 		if right {
 			expr = k.right
 		}
-		v, err := evalExpr(expr, row, &evalCtx{})
+		v, err := evalExpr(expr, row, &evalCtx{params: params})
 		if err != nil {
 			return "", false, err
 		}
@@ -418,18 +418,18 @@ func truthy(v Value) (bool, error) {
 	return v.Bool, nil
 }
 
-func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt) (*Result, error) {
+func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Value) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if stmt == nil {
 		return nil, errs.New("IC3001", "SELECT nil", nil)
 	}
-	src, err := s.buildFrom(ctx, stmt.From, stmt.Where)
+	src, err := s.buildFrom(ctx, stmt.From, stmt.Where, params)
 	if err != nil {
 		return nil, err
 	}
-	baseCtx := &evalCtx{}
+	baseCtx := &evalCtx{params: params}
 
 	filtered := make([]*rowEnv, 0, len(src.rows))
 	for _, row := range src.rows {
@@ -479,7 +479,7 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt) (*Result, er
 	out := make([]outRow, 0, len(filtered))
 
 	appendProjected := func(env *rowEnv, agg *aggScope) error {
-		ec := &evalCtx{agg: agg}
+		ec := &evalCtx{params: params, agg: agg}
 		vals := make([]Value, len(layout))
 		for i, spec := range layout {
 			if spec.star {
@@ -553,7 +553,7 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt) (*Result, er
 			}
 			scope := &aggScope{rows: g.rows}
 			if stmt.Having != nil {
-				v, err := evalExpr(stmt.Having, rep, &evalCtx{agg: scope})
+				v, err := evalExpr(stmt.Having, rep, &evalCtx{params: params, agg: scope})
 				if err != nil {
 					return nil, err
 				}

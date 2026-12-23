@@ -68,13 +68,15 @@ func predicateColumn(e Expr, table Table, b binding) (string, bool) {
 }
 
 // predicateConst mengevaluasi ekspresi konstanta (tanpa referensi kolom)
-// dan memastikan tipenya sebanding dengan tipe kolom. Nilai NULL dan
-// parameter dilewati agar planner tidak mengubah semantik/error evaluasi.
-func predicateConst(e Expr, col Column) (Value, bool) {
+// dan memastikan tipenya sebanding dengan tipe kolom. Nilai NULL, parameter
+// tanpa nilai terikat, dan ekspresi yang gagal dievaluasi dilewati agar
+// planner tidak mengubah semantik/error evaluasi. Prepared statement yang
+// menyediakan parameter dapat memakai parameter sebagai batas indeks.
+func predicateConst(e Expr, col Column, ec *evalCtx) (Value, bool) {
 	if e == nil || containsColumnRef(e) || containsAggregate(e) {
 		return Value{}, false
 	}
-	v, err := evalExpr(e, nil, &evalCtx{})
+	v, err := evalExpr(e, nil, ec)
 	if err != nil || v.IsNull() {
 		return Value{}, false
 	}
@@ -121,10 +123,13 @@ func flipComparisonOp(op string) string {
 // collectSargablePredicates mengekstrak predikat perbandingan sargable
 // dari WHERE untuk satu tabel. Predikat yang tidak didukung diabaikan dan
 // tetap dievaluasi sebagai residual.
-func collectSargablePredicates(table Table, b binding, where Expr) map[string][]valuePredicate {
+func collectSargablePredicates(table Table, b binding, where Expr, ec *evalCtx) map[string][]valuePredicate {
 	preds := make(map[string][]valuePredicate)
 	if where == nil {
 		return preds
+	}
+	if ec == nil {
+		ec = &evalCtx{}
 	}
 	add := func(col string, op string, v Value) {
 		preds[col] = append(preds[col], valuePredicate{col: col, op: op, val: v})
@@ -140,14 +145,14 @@ func collectSargablePredicates(table Table, b binding, where Expr) map[string][]
 			}
 			if col, ok := predicateColumn(e.Left, table, b); ok {
 				column, _ := table.Column(col)
-				if v, ok := predicateConst(e.Right, column); ok {
+				if v, ok := predicateConst(e.Right, column, ec); ok {
 					add(col, op, v)
 				}
 				continue
 			}
 			if col, ok := predicateColumn(e.Right, table, b); ok {
 				column, _ := table.Column(col)
-				if v, ok := predicateConst(e.Left, column); ok {
+				if v, ok := predicateConst(e.Left, column, ec); ok {
 					add(col, flipComparisonOp(op), v)
 				}
 			}
@@ -160,10 +165,10 @@ func collectSargablePredicates(table Table, b binding, where Expr) map[string][]
 				continue
 			}
 			column, _ := table.Column(col)
-			if v, ok := predicateConst(e.Low, column); ok {
+			if v, ok := predicateConst(e.Low, column, ec); ok {
 				add(col, ">=", v)
 			}
-			if v, ok := predicateConst(e.High, column); ok {
+			if v, ok := predicateConst(e.High, column, ec); ok {
 				add(col, "<=", v)
 			}
 		case *InExpr:
@@ -182,7 +187,7 @@ func collectSargablePredicates(table Table, b binding, where Expr) map[string][]
 					valid = false
 					break
 				}
-				raw, err := evalExpr(item, nil, &evalCtx{})
+				raw, err := evalExpr(item, nil, ec)
 				if err != nil {
 					valid = false
 					break
@@ -237,11 +242,11 @@ func collectSargablePredicates(table Table, b binding, where Expr) map[string][]
 // planIndexScan memilih indeks terbaik untuk WHERE satu tabel dasar.
 // Aturan: utamakan jumlah kolom awalan dengan kesamaan, lalu keberadaan
 // batas rentang pada kolom berikutnya, lalu ID indeks terkecil.
-func planIndexScan(table Table, b binding, where Expr) (indexPlan, bool, error) {
+func planIndexScan(table Table, b binding, where Expr, params []Value) (indexPlan, bool, error) {
 	if where == nil || len(table.Indexes) == 0 {
 		return indexPlan{}, false, nil
 	}
-	preds := collectSargablePredicates(table, b, where)
+	preds := collectSargablePredicates(table, b, where, &evalCtx{params: params})
 	if len(preds) == 0 {
 		return indexPlan{}, false, nil
 	}

@@ -34,9 +34,10 @@ type Result struct {
 // Session lintas query. Executor saat ini memuat baris hasil scan ke
 // memori (prototipe Fase 3).
 type Session struct {
-	catalog *Catalog
-	store   Store
-	mapper  *KVMap
+	catalog  *Catalog
+	store    Store
+	mapper   *KVMap
+	prepared preparedState
 }
 
 // NewSession membuat Session dengan katalog dan store yang wajib ada.
@@ -48,7 +49,14 @@ func NewSession(catalog *Catalog, store Store) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Session{catalog: catalog, store: store, mapper: mapper}, nil
+	return &Session{
+		catalog: catalog,
+		store:   store,
+		mapper:  mapper,
+		prepared: preparedState{
+			items: make(map[string]*PreparedStatement),
+		},
+	}, nil
 }
 
 // Catalog mengembalikan katalog sesi.
@@ -69,12 +77,17 @@ func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (
 	if len(stmts) > 1 {
 		return nil, errs.New("IC3012", "ExecuteSQL hanya menerima satu pernyataan", nil)
 	}
-	return s.Execute(ctx, stmts[0])
+	return s.executeStmt(ctx, stmts[0], nil, dialect)
 }
 
 // Execute mengeksekusi pernyataan yang didukung executor: SELECT, DML
-// INSERT/UPDATE/DELETE, dan DDL CREATE/DROP TABLE.
+// INSERT/UPDATE/DELETE, DDL CREATE/DROP, serta PREPARE/EXECUTE/DEALLOCATE.
+// Untuk pernyataan berparameter gunakan Session.Prepare atau EXECUTE SQL.
 func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) {
+	return s.executeStmt(ctx, stmt, nil, Postgres)
+}
+
+func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Value, dialect Dialect) (*Result, error) {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}
@@ -83,27 +96,33 @@ func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) 
 	}
 	switch st := stmt.(type) {
 	case *SelectStmt:
-		return s.execSelect(ctx, st)
+		return s.execSelect(ctx, st, params)
 	case *InsertStmt:
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan INSERT nil", nil)
 		}
-		return s.execInsert(ctx, st)
+		return s.execInsert(ctx, st, params)
 	case *UpdateStmt:
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan UPDATE nil", nil)
 		}
-		return s.execUpdate(ctx, st)
+		return s.execUpdate(ctx, st, params)
 	case *DeleteStmt:
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan DELETE nil", nil)
 		}
-		return s.execDelete(ctx, st)
+		return s.execDelete(ctx, st, params)
 	case *CreateTableStmt, *DropTableStmt, *CreateIndexStmt, *DropIndexStmt:
 		if _, err := s.catalog.ApplyDDL(ctx, st); err != nil {
 			return nil, err
 		}
 		return &Result{}, nil
+	case *PrepareStmt:
+		return s.execPrepare(ctx, st, dialect)
+	case *ExecuteStmt:
+		return s.execExecute(ctx, st, params)
+	case *DeallocateStmt:
+		return s.execDeallocate(ctx, st)
 	case nil:
 		return nil, errs.New("IC3001", "pernyataan nil", nil)
 	default:
@@ -281,7 +300,7 @@ func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowE
 // scanTableWithFilter memakai planner aturan untuk memilih indeks
 // sekunder bila tersedia dan store mendukung range scan; jika tidak,
 // fallback ke scan penuh tabel. WHERE tetap dievaluasi ulang oleh executor.
-func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where Expr) (binding, []*rowEnv, error) {
+func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where Expr, params []Value) (binding, []*rowEnv, error) {
 	table, ok := s.catalog.LookupTable(ref.Name)
 	if !ok {
 		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)
@@ -289,7 +308,7 @@ func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where E
 	b := newBinding(ref, table)
 	var scanned []tableRow
 	usedIndex := false
-	if plan, ok, err := planIndexScan(table, b, where); err != nil {
+	if plan, ok, err := planIndexScan(table, b, where, params); err != nil {
 		return binding{}, nil, err
 	} else if ok {
 		if _, supports := s.store.(RangeScanner); supports {

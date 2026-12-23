@@ -365,6 +365,59 @@ func TestParser_createDropIndex(t *testing.T) {
 	}
 }
 
+func TestParser_prepareExecuteDeallocate(t *testing.T) {
+	prep := mustParseOne(t, "PREPARE cari (INT, TEXT) AS SELECT id FROM t WHERE id >= $1 AND nama = $2", Postgres).(*PrepareStmt)
+	if prep.Name != "cari" || len(prep.ParamTypes) != 2 || prep.ParamTypes[0].Name != "INT" || prep.ParamTypes[1].Name != "TEXT" {
+		t.Fatalf("prepare = %+v", prep)
+	}
+	body, ok := prep.Stmt.(*SelectStmt)
+	if !ok || len(body.Items) != 1 || body.Where == nil {
+		t.Fatalf("prepare body = %#v", prep.Stmt)
+	}
+	prepMy := mustParseOne(t, "PREPARE tambah AS INSERT INTO t (a, b) VALUES (?, ?) RETURNING a", MySQL).(*PrepareStmt)
+	if prepMy.Name != "tambah" || len(prepMy.ParamTypes) != 0 || prepMy.Stmt == nil {
+		t.Fatalf("prepare mysql = %+v", prepMy)
+	}
+	exec := mustParseOne(t, "EXECUTE cari (1, 'x')", Postgres).(*ExecuteStmt)
+	if exec.Name != "cari" || len(exec.Args) != 2 {
+		t.Fatalf("execute = %+v", exec)
+	}
+	execNoArgs := mustParseOne(t, "EXECUTE cari", Postgres).(*ExecuteStmt)
+	if execNoArgs.Name != "cari" || len(execNoArgs.Args) != 0 {
+		t.Fatalf("execute tanpa argumen = %+v", execNoArgs)
+	}
+	execEmpty := mustParseOne(t, "EXECUTE cari ()", Postgres).(*ExecuteStmt)
+	if execEmpty.Name != "cari" || len(execEmpty.Args) != 0 {
+		t.Fatalf("execute () = %+v", execEmpty)
+	}
+	deal := mustParseOne(t, "DEALLOCATE PREPARE cari", Postgres).(*DeallocateStmt)
+	if deal.Name != "cari" || deal.All {
+		t.Fatalf("deallocate = %+v", deal)
+	}
+	dealNoPrep := mustParseOne(t, "DEALLOCATE cari", MySQL).(*DeallocateStmt)
+	if dealNoPrep.Name != "cari" || dealNoPrep.All {
+		t.Fatalf("deallocate mysql = %+v", dealNoPrep)
+	}
+	dealAll := mustParseOne(t, "DEALLOCATE ALL", Postgres).(*DeallocateStmt)
+	if !dealAll.All || dealAll.Name != "" {
+		t.Fatalf("deallocate all = %+v", dealAll)
+	}
+	for _, src := range []string{
+		"PREPARE p AS CREATE TABLE t (a INT)",
+		"PREPARE p AS PREPARE q AS SELECT 1",
+		"PREPARE p () AS SELECT 1",
+		"PREPARE p SELECT 1",
+		"EXECUTE",
+		"EXECUTE p (1,",
+		"DEALLOCATE",
+		"DEALLOCATE PREPARE",
+	} {
+		if _, err := Parse(src, Postgres); err == nil {
+			t.Fatalf("sintaks %q seharusnya error", src)
+		}
+	}
+}
+
 func TestParser_dialek(t *testing.T) {
 	// Backtick hanya MySQL.
 	my := mustParseOne(t, "SELECT `x` FROM `t` WHERE x = ?", MySQL).(*SelectStmt)
@@ -455,6 +508,10 @@ func FuzzParse(f *testing.F) {
 		{"CREATE UNIQUE INDEX IF NOT EXISTS idx_t_n ON t (n)", 0},
 		{"DROP INDEX IF EXISTS idx_t_n", 1},
 		{"DROP TABLE IF EXISTS t", 0},
+		{"PREPARE cari (INT, TEXT) AS SELECT id FROM t WHERE id = $1 AND nama = $2", 0},
+		{"PREPARE tambah AS INSERT INTO t (a) VALUES (?)", 1},
+		{"EXECUTE cari (1, 'x'); DEALLOCATE PREPARE cari", 0},
+		{"DEALLOCATE ALL", 1},
 		{"SELECT `a` FROM t WHERE x = ? # c\n", 1},
 		{"SELECT 'tidak ditutup", 0},
 		{"SELECT (1 + (2 * 3))", 0},

@@ -18,11 +18,11 @@ type dmlExec struct {
 	cache   map[uint64][]tableRow
 }
 
-func (s *Session) newDMLExec(ctx context.Context) *dmlExec {
+func (s *Session) newDMLExec(ctx context.Context, params []Value) *dmlExec {
 	return &dmlExec{
 		session: s,
 		ctx:     ctx,
-		ec:      &evalCtx{},
+		ec:      &evalCtx{params: params},
 		cache:   make(map[uint64][]tableRow),
 	}
 }
@@ -117,7 +117,8 @@ func (d *dmlExec) evalDefaultValue(col Column) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	v, err := evalExpr(expr, nil, d.ec)
+	// Ekspresi katalog tidak boleh membaca parameter bind pernyataan DML.
+	v, err := evalExpr(expr, nil, &evalCtx{})
 	if err != nil {
 		return Value{}, fmt.Errorf("DEFAULT kolom %s: %w", col.Name, err)
 	}
@@ -476,7 +477,7 @@ func (d *dmlExec) validateTableRows(table Table, finalRows []tableRow) error {
 	if err := validateUniqueConstraints(table, finalRows); err != nil {
 		return err
 	}
-	if err := validateCheckConstraints(table, finalRows, d.ec); err != nil {
+	if err := validateCheckConstraints(table, finalRows, &evalCtx{}); err != nil {
 		return err
 	}
 	if err := d.validateLocalForeignKeys(table, finalRows); err != nil {
@@ -668,8 +669,8 @@ func (d *dmlExec) buildReturningResult(table Table, alias string, items []Select
 	return &Result{Columns: columns, Rows: out}, nil
 }
 
-func (s *Session) execInsert(ctx context.Context, stmt *InsertStmt) (*Result, error) {
-	d := s.newDMLExec(ctx)
+func (s *Session) execInsert(ctx context.Context, stmt *InsertStmt, params []Value) (*Result, error) {
+	d := s.newDMLExec(ctx, params)
 	table, err := d.lookupTable(stmt.Table)
 	if err != nil {
 		return nil, err
@@ -758,8 +759,8 @@ type updateChange struct {
 	old tableRow
 }
 
-func (s *Session) execUpdate(ctx context.Context, stmt *UpdateStmt) (*Result, error) {
-	d := s.newDMLExec(ctx)
+func (s *Session) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Value) (*Result, error) {
+	d := s.newDMLExec(ctx, params)
 	table, err := d.lookupTable(stmt.Table)
 	if err != nil {
 		return nil, err
@@ -868,8 +869,8 @@ func (s *Session) execUpdate(ctx context.Context, stmt *UpdateStmt) (*Result, er
 	return res, nil
 }
 
-func (s *Session) execDelete(ctx context.Context, stmt *DeleteStmt) (*Result, error) {
-	d := s.newDMLExec(ctx)
+func (s *Session) execDelete(ctx context.Context, stmt *DeleteStmt, params []Value) (*Result, error) {
+	d := s.newDMLExec(ctx, params)
 	table, err := d.lookupTable(stmt.Table)
 	if err != nil {
 		return nil, err

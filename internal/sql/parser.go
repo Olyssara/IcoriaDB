@@ -165,6 +165,12 @@ func (p *parser) parseStatement() Statement {
 		return p.parseCreate()
 	case "DROP":
 		return p.parseDrop()
+	case "PREPARE":
+		return p.parsePrepare()
+	case "EXECUTE":
+		return p.parseExecute()
+	case "DEALLOCATE":
+		return p.parseDeallocate()
 	default:
 		p.fail("pernyataan %s belum didukung", p.cur().Lit)
 		return nil
@@ -850,6 +856,85 @@ func (p *parser) parseDropIndex() *DropIndexStmt {
 	if p.matchKeyword("ON") {
 		stmt.Table = p.parseQualifiedName()
 	}
+	return stmt
+}
+
+func (p *parser) parsePrepare() *PrepareStmt {
+	p.expectKeyword("PREPARE")
+	stmt := &PrepareStmt{}
+	name, ok := p.expectIdent()
+	if !ok {
+		return stmt
+	}
+	stmt.Name = name
+	if p.matchPunct("(") {
+		if p.cur().IsPunct(")") {
+			p.fail("daftar tipe parameter PREPARE tidak boleh kosong")
+			return stmt
+		}
+		for {
+			typ := p.parseTypeName()
+			if p.err != nil {
+				return stmt
+			}
+			stmt.ParamTypes = append(stmt.ParamTypes, typ)
+			if !p.matchPunct(",") {
+				break
+			}
+		}
+		if !p.expectPunct(")") {
+			return stmt
+		}
+	}
+	if !p.expectKeyword("AS") {
+		return stmt
+	}
+	body := p.parseStatement()
+	if p.err != nil {
+		return stmt
+	}
+	switch body.(type) {
+	case *SelectStmt, *InsertStmt, *UpdateStmt, *DeleteStmt:
+		stmt.Stmt = body
+	default:
+		p.fail("PREPARE hanya mendukung SELECT, INSERT, UPDATE, atau DELETE")
+	}
+	return stmt
+}
+
+func (p *parser) parseExecute() *ExecuteStmt {
+	p.expectKeyword("EXECUTE")
+	stmt := &ExecuteStmt{}
+	name, ok := p.expectIdent()
+	if !ok {
+		return stmt
+	}
+	stmt.Name = name
+	if p.matchPunct("(") {
+		if p.matchPunct(")") {
+			return stmt
+		}
+		stmt.Args = p.parseExprList()
+		if p.err != nil {
+			return stmt
+		}
+		p.expectPunct(")")
+	}
+	return stmt
+}
+
+func (p *parser) parseDeallocate() *DeallocateStmt {
+	p.expectKeyword("DEALLOCATE")
+	p.matchKeyword("PREPARE")
+	if p.matchKeyword("ALL") {
+		return &DeallocateStmt{All: true}
+	}
+	stmt := &DeallocateStmt{}
+	name, ok := p.expectIdent()
+	if !ok {
+		return stmt
+	}
+	stmt.Name = name
 	return stmt
 }
 

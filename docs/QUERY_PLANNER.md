@@ -20,8 +20,13 @@ bentuk predikat dan definisi indeks sekunder di katalog (lihat ADR-0030).
     ulang oleh `WHERE`).
 - `konstanta` adalah ekspresi tanpa referensi kolom/agregat yang dapat
   dievaluasi planner dan tipenya sebanding dengan tipe kolom. Nilai NULL,
-  parameter `$n`/`?`, dan ekspresi yang gagal dievaluasi tidak dipakai untuk
-  memilih indeks agar error/semantik asli tetap ditangani evaluator `WHERE`.
+  parameter yang tidak tersedia/nilai terikatnya tidak dapat dievaluasi, dan
+  ekspresi yang gagal dievaluasi tidak dipakai untuk memilih indeks agar
+  error/semantik asli tetap ditangani evaluator `WHERE`. Pada prepared
+  statement, parameter yang sudah terikat (`$n`, atau `?` yang dinomori
+  ulang saat prepare) dievaluasi sebagai konstanta sehingga predicate
+  berparameter tetap dapat memakai indeks. Lihat
+  [PREPARED_STATEMENTS.md](PREPARED_STATEMENTS.md).
 
 ## Aturan pemilihan indeks
 
