@@ -80,6 +80,9 @@ type Options struct {
 	// BackgroundFlush mengaktifkan satu worker flush latar. Saat satu
 	// memtable immutable tertahan, commit menunggu batas byte tersedia.
 	BackgroundFlush bool
+	// BackgroundCompaction menjalankan satu job compaction di worker latar
+	// (memerlukan BackgroundFlush agar Env tersedia; default sinkron).
+	BackgroundCompaction bool
 	// MaxFlushBytes batas logis active + immutable; 0 = 2*MemTableSize.
 	// Hanya berlaku saat BackgroundFlush aktif.
 	MaxFlushBytes int64
@@ -146,6 +149,9 @@ func Open(dir string, opts *Options) (*DB, error) {
 	}
 	if opts.TotalRAMBytes != 0 && !opts.AutoMemoryProfile {
 		return nil, errs.New("IC2004", "TotalRAMBytes memerlukan AutoMemoryProfile", nil)
+	}
+	if opts.BackgroundCompaction && !opts.BackgroundFlush {
+		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan BackgroundFlush", nil)
 	}
 	var budget config.MemoryBudget
 	memTableSize := opts.MemTableSize
@@ -223,6 +229,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 		BlockCacheBytes:       blockCacheBytes,
 		CompressionByLevel:    opts.CompressionByLevel,
 		CompactionMemoryBytes: opts.CompactionMemoryBytes,
+		BackgroundCompaction:  opts.BackgroundCompaction,
 		Keyring:               keyring,
 		Rnd:                   rnd,
 		Env:                   workerEnv,
@@ -406,24 +413,28 @@ func (it *Iterator) Close() { it.m.Close() }
 
 // Stats snapshot metrik flush dan write stall database.
 type Stats struct {
-	WriteStallCount    uint64
-	WriteStallDuration time.Duration
-	WriteStallTimeouts uint64
-	WriteStallCanceled uint64
-	FlushBufferedBytes int64
-	FlushInProgress    bool
+	WriteStallCount      uint64
+	WriteStallDuration   time.Duration
+	WriteStallTimeouts   uint64
+	WriteStallCanceled   uint64
+	FlushBufferedBytes   int64
+	FlushInProgress      bool
+	CompactionInProgress bool
+	CompactionJobs       uint64
 }
 
 // Stats mengembalikan snapshot metrik operabilitas flush/write stall.
 func (db *DB) Stats() Stats {
 	s := db.e.Stats()
 	return Stats{
-		WriteStallCount:    s.WriteStallCount,
-		WriteStallDuration: s.WriteStallDuration,
-		WriteStallTimeouts: s.WriteStallTimeouts,
-		WriteStallCanceled: s.WriteStallCanceled,
-		FlushBufferedBytes: s.FlushBufferedBytes,
-		FlushInProgress:    s.FlushInProgress,
+		WriteStallCount:      s.WriteStallCount,
+		WriteStallDuration:   s.WriteStallDuration,
+		WriteStallTimeouts:   s.WriteStallTimeouts,
+		WriteStallCanceled:   s.WriteStallCanceled,
+		FlushBufferedBytes:   s.FlushBufferedBytes,
+		FlushInProgress:      s.FlushInProgress,
+		CompactionInProgress: s.CompactionInProgress,
+		CompactionJobs:       s.CompactionJobs,
 	}
 }
 

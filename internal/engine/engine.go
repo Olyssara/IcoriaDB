@@ -35,8 +35,11 @@ type Options struct {
 	FlushRateBytesPerSecond int64
 	// FlushBurstBytes kapasitas awal/refill limiter flush; 0 = tidak dikonfigurasi.
 	FlushBurstBytes int64
-	// Env pemilik goroutine flush latar; nil = flush sinkron.
+	// Env pemilik goroutine flush/compaction latar; nil = flush sinkron.
 	Env env.Env
+	// BackgroundCompaction menjalankan satu job compaction di worker latar
+	// (memerlukan Env; default false mempertahankan compaction sinkron).
+	BackgroundCompaction bool
 	// SyncAlways true = fsync WAL tiap commit (default, aman crash).
 	SyncAlways bool
 	// DBUUID identitas database (header SST); nol = lewati pemeriksaan.
@@ -84,19 +87,21 @@ type Engine struct {
 	vs   *VersionSet
 	opts Options
 
-	mu          sync.Mutex
-	readersOnce sync.Once
-	seq         uint64 // commit ts terakhir (HLC logis Fase 1)
-	active      *memtable.Memtable
-	imm         []immEntry // tertua di depan
-	closed      bool
-	walErr      error // durability WAL ambigu; perlu reopen sebelum menulis lagi
-	flushErr    error // error persistensi flush; perlu reopen agar WAL direplay
-	worker      *flushWorker
-	flushLimit  *flushWriteLimiter
-	blockCache  *blockcache.Cache
-	readers     *readerCache
-	compactErr  error
+	mu             sync.Mutex
+	readersOnce    sync.Once
+	seq            uint64 // commit ts terakhir (HLC logis Fase 1)
+	active         *memtable.Memtable
+	imm            []immEntry // tertua di depan
+	closed         bool
+	walErr         error // durability WAL ambigu; perlu reopen sebelum menulis lagi
+	flushErr       error // error persistensi flush; perlu reopen agar WAL direplay
+	worker         *flushWorker
+	flushLimit     *flushWriteLimiter
+	blockCache     *blockcache.Cache
+	readers        *readerCache
+	compactErr     error
+	compactWorker  *flushWorker
+	compactionJobs uint64
 
 	stallCount    uint64
 	stallDuration time.Duration
@@ -118,6 +123,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	}
 	if opts.WriteStallTimeout > 0 && opts.Env == nil {
 		return nil, errs.New("IC2004", "WriteStallTimeout memerlukan Env dan worker latar", nil)
+	}
+	if opts.BackgroundCompaction && opts.Env == nil {
+		return nil, errs.New("IC2004", "BackgroundCompaction memerlukan Env", nil)
 	}
 	for _, compression := range opts.CompressionByLevel {
 		if !sstable.ValidCompression(compression) {
@@ -216,6 +224,9 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	e.readers = newReaderCache(fs, opts.Keyring, e.blockCache, defaultCachedReaders)
 	if opts.Env != nil {
 		e.worker = newFlushWorker(opts.Env)
+		if opts.BackgroundCompaction {
+			e.compactWorker = newFlushWorker(opts.Env)
+		}
 		if opts.FlushRateBytesPerSecond > 0 {
 			e.flushLimit = newFlushWriteLimiter(opts.Env.Clock(), opts.FlushRateBytesPerSecond, opts.FlushBurstBytes)
 		}
@@ -378,6 +389,10 @@ func (e *Engine) CommitContext(ctx context.Context, b *wal.Batch) error {
 		if e.flushErr != nil {
 			e.mu.Unlock()
 			return errs.Wrap(e.flushErr, "IC1001", "flush gagal; buka ulang sebelum menulis")
+		}
+		if err := e.pollCompactionLocked(); err != nil {
+			e.mu.Unlock()
+			return wrapCompactionError(err)
 		}
 		if e.compactErr != nil {
 			err := wrapCompactionError(e.compactErr)
@@ -737,12 +752,17 @@ type Stats struct {
 	FlushBufferedBytes int64
 	// FlushInProgress true bila worker flush latar sedang berjalan.
 	FlushInProgress bool
+	// CompactionInProgress true bila worker compaction latar sedang berjalan.
+	CompactionInProgress bool
+	// CompactionJobs jumlah job compaction latar yang selesai sukses.
+	CompactionJobs uint64
 }
 
 // Stats mengembalikan snapshot metrik flush dan write stall.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	_ = e.pollCompactionLocked()
 	s := Stats{
 		WriteStallCount:    e.stallCount,
 		WriteStallDuration: e.stallDuration,
@@ -755,6 +775,10 @@ func (e *Engine) Stats() Stats {
 	if e.worker != nil {
 		s.FlushInProgress = e.worker.isRunning()
 	}
+	if e.compactWorker != nil {
+		s.CompactionInProgress = e.compactWorker.isRunning()
+	}
+	s.CompactionJobs = e.compactionJobs
 	return s
 }
 
@@ -841,6 +865,18 @@ func (e *Engine) Close() error {
 			}
 			if werr := e.finishFlush(); err == nil {
 				err = werr
+			}
+		}
+	}
+	if e.compactWorker != nil {
+		_ = e.compactWorker.wait()
+		if done, werr := e.compactWorker.takeResult(); done {
+			if werr != nil {
+				if e.compactErr == nil {
+					e.compactErr = werr
+				}
+			} else {
+				e.compactionJobs++
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 # RFC 0001: Flush dan Compaction Latar Berbatas
 
-- **Status:** Draf; limiter write SST opt-in diimplementasikan pada PR terkait, RFC menunggu review maintainer
+- **Status:** Draf; implementasi awal flush latar, limiter write SST, API context write stall, dan compaction latar opt-in tersedia; promosi default menunggu review maintainer, crash soak, dan benchmark
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-21
 - **Area:** engine
@@ -114,16 +114,24 @@ keputusan manifest diketahui.
    diuji dengan recovery dari WAL; fault directory/rename dan crash di tiap
    transisi masih diperlukan.
 3. Implementasikan worker compaction, limiter, dan observabilitas terpisah.
+   Worker compaction opt-in (`BackgroundCompaction`) sudah diimplementasikan
+   dengan validasi input aktif sebelum instal edit, drain `Close`, statistik
+   `CompactionInProgress`/`CompactionJobs`, fault create, dan uji konkurensi
+   commit/snapshot; limiter compaction belum.
 4. Promosikan default hanya setelah crash soak, batas memori, dan benchmark lulus.
 
 ## 8. Risiko dan pertanyaan terbuka
 
 1. Apakah API `Commit` boleh menunggu tanpa batas saat disk lambat, atau perlu
-   API context baru? Saat ini `Commit` tidak menerima context.
+   API context baru? Saat ini `Commit` tetap default tanpa batas demi kompatibilitas,
+   sedangkan `Engine.CommitContext`/`kv.DB.ApplyContext`/`PutContext`/`DeleteContext`
+   menyediakan pembatalan per operasi saat menunggu kapasitas flush.
 2. Bagaimana memilih limit antrean: byte tetap, proporsi anggaran memori, atau
    keduanya? Apa default profil S/M/L?
 3. Apakah Close selalu drain tanpa tenggat, atau menerima context/deadline baru?
-   Bagaimana objek Engine dipakai setelah Close gagal?
+   Bagaimana objek Engine dipakai setelah Close gagal? Implementasi saat ini
+   mempertahankan `Close` drain tanpa tenggat dan mengembalikan error drain;
+   objek dianggap tidak dapat dipakai lagi setelah `Close` dipanggil.
 4. Apakah error flush membuat Engine menolak commit segera, atau tetap menerima
    sampai debt mencapai hard limit? Syarat WAL retention harus dibuktikan.
 5. Bagaimana snapshot panjang membatasi pembersihan file dan memori compaction?
