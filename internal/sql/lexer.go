@@ -417,5 +417,5 @@ func isIdentStart(c byte, dialect Dialect) bool {
 }
 
 func isIdentContinue(c byte) bool {
-	return isIdentStart(c, Postgres) || c == '$'
+	return isDigit(c) || isIdentStart(c, Postgres) || c == '$'
 }

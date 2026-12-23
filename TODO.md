@@ -76,7 +76,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 3: SQL dasar
 
-- [ ] Lexer dan parser (dialek pg dan mysql) — lexer selesai: `internal/sql` (`token.go`, `lexer.go`) dengan posisi token, kata kunci, identifier terkutip (`"..."` PG, backtick MySQL), string/escape (`''`, backslash MySQL, `E'...'` PG), komentar (`--`, `#` MySQL, blok bersarang PG), parameter (`$n` PG, `?` MySQL), angka desimal/ilmiah/hex MySQL, operator multi-karakter, token error, uji table-driven + `FuzzLexer`; parser menyusul
+- [x] Lexer dan parser (dialek pg dan mysql) — `internal/sql` (`token.go`, `lexer.go`, `ast.go`, `parser.go`): posisi token, kata kunci, identifier terkutip (`"..."` PG, backtick MySQL), string/escape (`''`, backslash MySQL, `E'...'` PG), komentar (`--`, `#` MySQL, blok bersarang PG), parameter (`$n` PG, `?` MySQL), angka desimal/ilmiah/hex MySQL, operator multi-karakter dan token error; parser rekursif-turunan dengan AST untuk SELECT (DISTINCT, JOIN ON/USING, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET), INSERT/UPDATE/DELETE (RETURNING), CREATE/DROP TABLE (constraint kolom/tabel, tipe dasar), ekspresi (precedence OR/AND/NOT, perbandingan, IS, BETWEEN, IN, LIKE/ILIKE, aritmetika, CAST/`::`, fungsi, parameter, literal); error sintaks berposisi; uji table-driven + `FuzzLexer` + `FuzzParse` (1,1 juta eksekusi)
 - [ ] AST, katalog skema berversi, DDL transaksional
 - [ ] Pemetaan tabel/indeks → KV
 - [ ] Tipe data dasar (INT, TEXT, BOOL, TIMESTAMP, NUMERIC, BYTEA, UUID)

@@ -79,6 +79,18 @@ func TestLexer_posisiToken(t *testing.T) {
 	}
 }
 
+func TestLexer_identifierBerisiAngka(t *testing.T) {
+	got := lexAll(t, "t1 users_2 x$y", Postgres)
+	if len(got) != 3 || got[0].Lit != "t1" || got[1].Lit != "users_2" || got[2].Lit != "x$y" {
+		t.Fatalf("token = %+v", got)
+	}
+	for _, tok := range got {
+		if tok.Type != TokenIdent {
+			t.Fatalf("token %q bertipe %s, mau IDENT", tok.Lit, tok.Type)
+		}
+	}
+}
+
 func TestLexer_angka(t *testing.T) {
 	got := lexAll(t, "123 12.5 .5 1e10 1e-3 0xFF", MySQL)
 	lits := make([]string, 0, len(got))
