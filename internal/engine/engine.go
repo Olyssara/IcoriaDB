@@ -79,17 +79,19 @@ type Engine struct {
 	vs   *VersionSet
 	opts Options
 
-	mu         sync.Mutex
-	seq        uint64 // commit ts terakhir (HLC logis Fase 1)
-	active     *memtable.Memtable
-	imm        []immEntry // tertua di depan
-	closed     bool
-	walErr     error // durability WAL ambigu; perlu reopen sebelum menulis lagi
-	flushErr   error // error persistensi flush; perlu reopen agar WAL direplay
-	worker     *flushWorker
-	flushLimit *flushWriteLimiter
-	blockCache *blockcache.Cache
-	compactErr error
+	mu          sync.Mutex
+	readersOnce sync.Once
+	seq         uint64 // commit ts terakhir (HLC logis Fase 1)
+	active      *memtable.Memtable
+	imm         []immEntry // tertua di depan
+	closed      bool
+	walErr      error // durability WAL ambigu; perlu reopen sebelum menulis lagi
+	flushErr    error // error persistensi flush; perlu reopen agar WAL direplay
+	worker      *flushWorker
+	flushLimit  *flushWriteLimiter
+	blockCache  *blockcache.Cache
+	readers     *readerCache
+	compactErr  error
 }
 
 // Open membuka database: manifest → sweep yatim → recovery WAL →
@@ -195,6 +197,7 @@ func Open(fs vfs.FS, opts Options) (*Engine, error) {
 	if opts.BlockCacheBytes > 0 {
 		e.blockCache = blockcache.New(opts.BlockCacheBytes)
 	}
+	e.readers = newReaderCache(fs, opts.Keyring, e.blockCache, defaultCachedReaders)
 	if opts.Env != nil {
 		e.worker = newFlushWorker(opts.Env)
 		if opts.FlushRateBytesPerSecond > 0 {
@@ -209,6 +212,17 @@ func maxSeq(a, b uint64) uint64 {
 		return a
 	}
 	return b
+}
+
+// getReaderCache mengembalikan cache reader engine; inisialisasi malas
+// menjaga fixture Engine yang dibangun langsung di test tetap bekerja.
+func (e *Engine) getReaderCache() *readerCache {
+	e.readersOnce.Do(func() {
+		if e.readers == nil {
+			e.readers = newReaderCache(e.fs, e.opts.Keyring, e.blockCache, defaultCachedReaders)
+		}
+	})
+	return e.readers
 }
 
 // applyBatch memasukkan operasi batch ke memtable: satu kunci sekali —
@@ -605,7 +619,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 		files := v.Files[lvl]
 		if lvl == 0 {
 			for i := len(files) - 1; i >= 0; i-- {
-				v2, tomb, found, err := getSST(e.fs, files[i], key, e.opts.Keyring, e.blockCache)
+				v2, tomb, found, err := e.getSST(files[i], key)
 				if err != nil {
 					return nil, false, err
 				}
@@ -625,7 +639,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 			if bytes.Compare(key, f.Smallest) < 0 || bytes.Compare(key, f.Largest) > 0 {
 				continue
 			}
-			v2, tomb, found, err := getSST(e.fs, *f, key, e.opts.Keyring, e.blockCache)
+			v2, tomb, found, err := e.getSST(*f, key)
 			if err != nil {
 				return nil, false, err
 			}
@@ -650,21 +664,15 @@ func (e *Engine) BlockCacheStats() (hits, misses, bytes int64) {
 
 // getSST versi terbaru kunci (snap penuh) dari satu SST; bloom menyaring
 // sebelum blok. Tombstone dibedakan dari ketiadaan — pemanggil wajib
-// berhenti pada tombstone (menutup versi SST lebih tua).
-// ponytail: reader dibuka per panggilan — ceiling = I/O open per Get;
-// cache ber-refcount (terkait VersionSet) menyusul bersama compaction.
-func getSST(fs vfs.FS, meta manifest.FileMeta, key []byte, keyring *crypto.Keyring, caches ...*blockcache.Cache) (value []byte, tombstone, found bool, err error) {
-	r, err := sstable.OpenReader(fs, sstName(meta.FileID), keyring)
+// berhenti pada tombstone (menutup versi SST lebih tua). Reader dipinjam
+// dari cache engine agar tidak membuka file dan memvalidasi CRC seluruh
+// file pada setiap Get; block cache dipasang sekali saat reader dibuka.
+func (e *Engine) getSST(meta manifest.FileMeta, key []byte) (value []byte, tombstone, found bool, err error) {
+	r, release, err := e.getReaderCache().acquire(meta.FileID)
 	if err != nil {
 		return nil, false, false, err
 	}
-	defer func() { _ = r.Close() }()
-	if len(caches) > 1 {
-		return nil, false, false, errs.New("IC1001", "maksimal satu block cache", nil)
-	}
-	if len(caches) == 1 {
-		r.SetBlockCache(caches[0], meta.FileID)
-	}
+	defer release()
 	return r.GetVisible(key, SnapAll)
 }
 
@@ -712,7 +720,7 @@ func (s *Snapshot) Release() {
 // (setengah-terbuka: lower ≤ kunci < upper). Iterator belum terposisi —
 // panggil First() (kontrak EMBEDDED_API.md).
 func (s *Snapshot) NewIterator(lower, upper []byte) (*MergeIter, error) {
-	m, err := mergeWithCache(s.e.fs, s.version, s.mems, s.snapTs, true, s.e.opts.Keyring, s.e.blockCache)
+	m, err := mergeWithCache(s.e.fs, s.version, s.mems, s.snapTs, true, s.e.opts.Keyring, s.e.blockCache, s.e.getReaderCache())
 	if err != nil {
 		return nil, err
 	}
@@ -745,6 +753,9 @@ func (e *Engine) Close() error {
 	}
 	if lerr := e.log.Close(); err == nil {
 		err = lerr
+	}
+	if rerr := e.getReaderCache().Close(); err == nil {
+		err = rerr
 	}
 	if err == nil && e.compactErr != nil {
 		err = wrapCompactionError(e.compactErr)

@@ -85,9 +85,10 @@ func (s *memSource) Err() error {
 
 // sstSource adapter SST; memegang reader agar blok tetap hidup.
 type sstSource struct {
-	r       *sstable.Reader
-	it      *sstable.TableIter
-	seekBuf []byte
+	r             *sstable.Reader
+	it            *sstable.TableIter
+	releaseReader func()
+	seekBuf       []byte
 }
 
 func openSSTSource(fs vfs.FS, meta manifest.FileMeta, keyring *crypto.Keyring, caches ...*blockcache.Cache) (*sstSource, error) {
@@ -141,9 +142,35 @@ func (s *sstSource) SeekGE(user []byte) bool {
 	return s.it.Seek(s.seekBuf)
 }
 
+// openCachedSSTSource membuka adapter SST dengan reader pinjaman cache
+// engine; Close melepas pin tanpa menutup reader yang masih dipakai.
+func openCachedSSTSource(readers *readerCache, meta manifest.FileMeta) (*sstSource, error) {
+	r, release, err := readers.acquire(meta.FileID)
+	if err != nil {
+		return nil, err
+	}
+	it, err := r.Iter()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &sstSource{r: r, it: it, releaseReader: release}, nil
+}
+
 func (s *sstSource) Close() {
-	s.it.Close()
-	_ = s.r.Close()
+	if s.it != nil {
+		s.it.Close()
+		s.it = nil
+	}
+	if s.releaseReader != nil {
+		s.releaseReader()
+		s.releaseReader = nil
+		return
+	}
+	if s.r != nil {
+		_ = s.r.Close()
+		s.r = nil
+	}
 }
 
 func (s *sstSource) Err() error { return s.it.Err() }
@@ -200,10 +227,10 @@ func Merge(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint
 	if len(keyrings) == 1 {
 		keyring = keyrings[0]
 	}
-	return mergeWithCache(fs, v, mts, snapTs, hideTombstones, keyring, nil)
+	return mergeWithCache(fs, v, mts, snapTs, hideTombstones, keyring, nil, nil)
 }
 
-func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool, keyring *crypto.Keyring, cache *blockcache.Cache) (*MergeIter, error) {
+func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, snapTs uint64, hideTombstones bool, keyring *crypto.Keyring, cache *blockcache.Cache, readers *readerCache) (*MergeIter, error) {
 	var srcs []mergeSource
 	for _, mt := range mts {
 		if mt != nil && !mt.Empty() {
@@ -212,7 +239,16 @@ func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, sn
 	}
 	for lvl := range v.Files {
 		for i := range v.Files[lvl] {
-			s, err := openSSTSource(fs, v.Files[lvl][i], keyring, cache)
+			meta := v.Files[lvl][i]
+			var (
+				s   *sstSource
+				err error
+			)
+			if readers != nil {
+				s, err = openCachedSSTSource(readers, meta)
+			} else {
+				s, err = openSSTSource(fs, meta, keyring, cache)
+			}
 			if err != nil {
 				for _, x := range srcs {
 					x.Close()
