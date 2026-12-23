@@ -21,6 +21,15 @@ Database dinilai dari data yang tidak hilang. Pengujian adalah fitur utama, buka
 | Enkripsi at-rest | Uji penanda (canary) memindai semua file mentah, entropi, tamper, nonce | Lihat ENCRYPTION.md bagian 10 |
 | Keamanan | `govulncheck`, SAST, fuzz protokol, pen-test | Rilis |
 
+## Sqllogictest dasar
+
+`internal/sql/sqllogictest_test.go` menjalankan fixture `.slt` di
+`internal/sql/testdata/sqllogictest/{postgres,mysql}` terhadap
+`Session.ExecuteSQL` + KV memori, dengan dukungan `statement ok`/`error`,
+`query` (tipe `I`/`R`/`T`, `nosort`/`rowsort`/`valuesort`), `query error`,
+pelaporan baris mismatch, dan normalisasi `NULL`/bool/numerik. Cakupan direktif
+dan batasannya ada di [SQLLOGICTEST.md](SQLLOGICTEST.md).
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`
