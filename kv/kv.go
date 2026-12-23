@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
 	"github.com/Olyssara/IcoriaDB/internal/engine"
@@ -31,6 +32,8 @@ var (
 	ErrCorruption = errors.New("kv: data korup")
 	// ErrIO kegagalan I/O (disk penuh, dsb.).
 	ErrIO = errors.New("kv: kesalahan I/O")
+	// ErrWriteStall timeout menunggu antrean flush penuh; commit dapat diulang.
+	ErrWriteStall = errors.New("kv: timeout write stall")
 )
 
 // mapErr menerjemahkan kode internal ke sentinel publik.
@@ -47,6 +50,8 @@ func mapErr(err error) error {
 		return fmt.Errorf("%w: %w", ErrIO, err)
 	case errs.Is(err, "IC4002"):
 		return fmt.Errorf("%w: %w", ErrClosed, err)
+	case errs.Is(err, "IC6003"):
+		return fmt.Errorf("%w: %w", ErrWriteStall, err)
 	}
 	return err
 }
@@ -75,6 +80,10 @@ type Options struct {
 	// MaxFlushBytes batas logis active + immutable; 0 = 2*MemTableSize.
 	// Hanya berlaku saat BackgroundFlush aktif.
 	MaxFlushBytes int64
+	// WriteStallTimeout batas tunggu commit saat antrean flush latar penuh.
+	// 0 = tanpa batas (default); hanya berlaku saat BackgroundFlush aktif.
+	// Timeout dibungkus ErrWriteStall dan commit dapat diulang.
+	WriteStallTimeout time.Duration
 	// SyncAlways fsync WAL tiap commit (default true). false hanya
 	// untuk pengujian — commit bisa hilang saat crash.
 	SyncAlways bool
@@ -158,6 +167,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 	e, err := engine.Open(fs, engine.Options{
 		MemTableSize:          opts.MemTableSize,
 		MaxFlushBytes:         opts.MaxFlushBytes,
+		WriteStallTimeout:     opts.WriteStallTimeout,
 		SyncAlways:            opts.SyncAlways,
 		BitsPerKey:            opts.BitsPerKey,
 		BlockCacheBytes:       opts.BlockCacheBytes,
@@ -313,6 +323,27 @@ func (it *Iterator) Err() error { return mapErr(it.m.Err()) }
 
 // Close tutup iterator.
 func (it *Iterator) Close() { it.m.Close() }
+
+// Stats snapshot metrik flush dan write stall database.
+type Stats struct {
+	WriteStallCount    uint64
+	WriteStallDuration time.Duration
+	WriteStallTimeouts uint64
+	FlushBufferedBytes int64
+	FlushInProgress    bool
+}
+
+// Stats mengembalikan snapshot metrik operabilitas flush/write stall.
+func (db *DB) Stats() Stats {
+	s := db.e.Stats()
+	return Stats{
+		WriteStallCount:    s.WriteStallCount,
+		WriteStallDuration: s.WriteStallDuration,
+		WriteStallTimeouts: s.WriteStallTimeouts,
+		FlushBufferedBytes: s.FlushBufferedBytes,
+		FlushInProgress:    s.FlushInProgress,
+	}
+}
 
 // Close flush + tutup database dan lepaskan kunci.
 func (db *DB) Close() error {
