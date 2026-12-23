@@ -533,11 +533,20 @@ func (p *parser) parseOptionalReturning() []SelectItem {
 	return p.parseSelectItems()
 }
 
-func (p *parser) parseCreate() *CreateTableStmt {
+func (p *parser) parseCreate() Statement {
 	p.expectKeyword("CREATE")
-	if !p.expectKeyword("TABLE") {
+	switch {
+	case p.matchKeyword("TABLE"):
+		return p.parseCreateTable()
+	case p.cur().IsKeyword("UNIQUE"), p.cur().IsKeyword("INDEX"):
+		return p.parseCreateIndex()
+	default:
+		p.fail("CREATE hanya mendukung TABLE atau INDEX, dapat %s", describeToken(p.cur()))
 		return nil
 	}
+}
+
+func (p *parser) parseCreateTable() *CreateTableStmt {
 	stmt := &CreateTableStmt{}
 	if p.matchKeyword("IF") {
 		p.expectKeyword("NOT")
@@ -565,6 +574,51 @@ func (p *parser) parseCreate() *CreateTableStmt {
 			}
 			stmt.Columns = append(stmt.Columns, col)
 		}
+		if !p.matchPunct(",") {
+			break
+		}
+	}
+	p.expectPunct(")")
+	return stmt
+}
+
+func (p *parser) parseCreateIndex() *CreateIndexStmt {
+	stmt := &CreateIndexStmt{}
+	if p.matchKeyword("UNIQUE") {
+		stmt.Unique = true
+	}
+	if !p.expectKeyword("INDEX") {
+		return stmt
+	}
+	if p.matchKeyword("IF") {
+		if !p.expectKeyword("NOT") {
+			return stmt
+		}
+		if !p.expectKeyword("EXISTS") {
+			return stmt
+		}
+		stmt.IfNotExists = true
+	}
+	stmt.Name = p.parseQualifiedName()
+	if p.err != nil {
+		return stmt
+	}
+	if !p.expectKeyword("ON") {
+		return stmt
+	}
+	stmt.Table = p.parseQualifiedName()
+	if p.err != nil {
+		return stmt
+	}
+	if !p.expectPunct("(") {
+		return stmt
+	}
+	for {
+		col, ok := p.expectIdent()
+		if !ok {
+			return stmt
+		}
+		stmt.Columns = append(stmt.Columns, col)
 		if !p.matchPunct(",") {
 			break
 		}
@@ -750,11 +804,20 @@ func (p *parser) parseIdentList() []string {
 	return cols
 }
 
-func (p *parser) parseDrop() *DropTableStmt {
+func (p *parser) parseDrop() Statement {
 	p.expectKeyword("DROP")
-	if !p.expectKeyword("TABLE") {
+	switch {
+	case p.matchKeyword("TABLE"):
+		return p.parseDropTable()
+	case p.matchKeyword("INDEX"):
+		return p.parseDropIndex()
+	default:
+		p.fail("DROP hanya mendukung TABLE atau INDEX, dapat %s", describeToken(p.cur()))
 		return nil
 	}
+}
+
+func (p *parser) parseDropTable() *DropTableStmt {
 	stmt := &DropTableStmt{}
 	if p.matchKeyword("IF") {
 		p.expectKeyword("EXISTS")
@@ -770,6 +833,24 @@ func (p *parser) parseDrop() *DropTableStmt {
 			return stmt
 		}
 	}
+}
+
+func (p *parser) parseDropIndex() *DropIndexStmt {
+	stmt := &DropIndexStmt{}
+	if p.matchKeyword("IF") {
+		if !p.expectKeyword("EXISTS") {
+			return stmt
+		}
+		stmt.IfExists = true
+	}
+	stmt.Name = p.parseQualifiedName()
+	if p.err != nil {
+		return stmt
+	}
+	if p.matchKeyword("ON") {
+		stmt.Table = p.parseQualifiedName()
+	}
+	return stmt
 }
 
 func (p *parser) parseExprList() []Expr {

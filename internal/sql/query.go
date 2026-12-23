@@ -15,9 +15,16 @@ type source struct {
 	rows     []*rowEnv
 }
 
-func (s *Session) buildFrom(ctx context.Context, from []FromClause) (*source, error) {
+func (s *Session) buildFrom(ctx context.Context, from []FromClause, where Expr) (*source, error) {
 	if len(from) == 0 {
 		return &source{rows: []*rowEnv{{}}}, nil
+	}
+	if len(from) == 1 && len(from[0].Joins) == 0 {
+		baseB, baseRows, err := s.scanTableWithFilter(ctx, from[0].Base, where)
+		if err != nil {
+			return nil, err
+		}
+		return &source{bindings: []binding{baseB}, rows: baseRows}, nil
 	}
 	var cur *source
 	for i, clause := range from {
@@ -418,7 +425,7 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt) (*Result, er
 	if stmt == nil {
 		return nil, errs.New("IC3001", "SELECT nil", nil)
 	}
-	src, err := s.buildFrom(ctx, stmt.From)
+	src, err := s.buildFrom(ctx, stmt.From, stmt.Where)
 	if err != nil {
 		return nil, err
 	}

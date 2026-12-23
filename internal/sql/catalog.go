@@ -306,6 +306,18 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (uint64, err
 			} else {
 				ch, err = applyDropTable(&next, s)
 			}
+		case *CreateIndexStmt:
+			if s == nil {
+				err = errs.New("IC3012", "pernyataan CREATE INDEX nil", nil)
+			} else {
+				ch, err = applyCreateIndex(&next, s)
+			}
+		case *DropIndexStmt:
+			if s == nil {
+				err = errs.New("IC3012", "pernyataan DROP INDEX nil", nil)
+			} else {
+				ch, err = applyDropIndex(&next, s)
+			}
 		default:
 			err = errs.New("IC3012", fmt.Sprintf("pernyataan %T belum didukung sebagai DDL", stmt), nil)
 		}
@@ -324,12 +336,16 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (uint64, err
 	}
 	next.version = c.state.version + 1
 	sortTables(next.tables)
+	puts, deletes, err := collectIndexMaintenance(ctx, c.store, c.state, next)
+	if err != nil {
+		return c.state.version, err
+	}
 	data, err := encodeCatalog(next)
 	if err != nil {
 		return c.state.version, fmt.Errorf("sql: encode katalog: %w", err)
 	}
-	puts := []KeyValue{{Key: CatalogKey(), Value: data}}
-	if err := c.store.Apply(ctx, puts, nil); err != nil {
+	puts = append([]KeyValue{{Key: CatalogKey(), Value: data}}, puts...)
+	if err := c.store.Apply(ctx, puts, deletes); err != nil {
 		return c.state.version, fmt.Errorf("sql: simpan katalog: %w", err)
 	}
 	c.state = next
@@ -717,4 +733,259 @@ func applyDropTable(st *catalogState, stmt *DropTableStmt) (bool, error) {
 	}
 	st.tables = kept
 	return true, nil
+}
+
+// indexObjectName menormalisasi nama indeks terhadap schema tabel.
+// Nama satu bagian memakai schema tabel; nama dua bagian harus cocok.
+func indexObjectName(table Table, name QualifiedName) (string, error) {
+	switch len(name) {
+	case 1:
+		if name[0] == "" {
+			return "", errs.New("IC3001", "nama indeks kosong", nil)
+		}
+		return name[0], nil
+	case 2:
+		if name[0] == "" || name[1] == "" {
+			return "", errs.New("IC3001", "nama indeks tidak lengkap", nil)
+		}
+		if name[0] != table.Schema() {
+			return "", errs.New("IC3001", "schema indeks "+name[0]+" tidak cocok dengan schema tabel "+table.Schema(), nil)
+		}
+		return name[1], nil
+	default:
+		return "", errs.New("IC3001", "nama indeks maksimal dua bagian (schema.indeks)", nil)
+	}
+}
+
+func findIndexByName(tables []Table, schema, name string) (int, int) {
+	for ti := range tables {
+		if tables[ti].Schema() != schema {
+			continue
+		}
+		for ii := range tables[ti].Indexes {
+			if tables[ti].Indexes[ii].Name == name {
+				return ti, ii
+			}
+		}
+	}
+	return -1, -1
+}
+
+func applyCreateIndex(st *catalogState, stmt *CreateIndexStmt) (bool, error) {
+	tableName, err := normalizeTableName(stmt.Table)
+	if err != nil {
+		return false, err
+	}
+	ti := findTableIndex(st.tables, tableName)
+	if ti < 0 {
+		return false, errs.New("IC3002", "tabel "+strings.Join(tableName, ".")+" tidak ada", nil)
+	}
+	table := &st.tables[ti]
+	idxName, err := indexObjectName(*table, stmt.Name)
+	if err != nil {
+		return false, err
+	}
+	existingTable, _ := findIndexByName(st.tables, table.Schema(), idxName)
+	if existingTable >= 0 {
+		if stmt.IfNotExists {
+			return false, nil
+		}
+		return false, errs.New("IC3004", "indeks "+table.Schema()+"."+idxName+" sudah ada", nil)
+	}
+	colIndex := make(map[string]struct{}, len(table.Columns))
+	for _, c := range table.Columns {
+		colIndex[c.Name] = struct{}{}
+	}
+	cols, err := validateKeyColumns(stmt.Columns, colIndex)
+	if err != nil {
+		return false, err
+	}
+	table.Indexes = append(table.Indexes, Index{
+		ID:      st.nextIndexID,
+		Name:    idxName,
+		Columns: cols,
+		Unique:  stmt.Unique,
+	})
+	st.nextIndexID++
+	return true, nil
+}
+
+func applyDropIndex(st *catalogState, stmt *DropIndexStmt) (bool, error) {
+	if len(stmt.Table) > 0 {
+		tableName, err := normalizeTableName(stmt.Table)
+		if err != nil {
+			return false, err
+		}
+		ti := findTableIndex(st.tables, tableName)
+		if ti < 0 {
+			if stmt.IfExists {
+				return false, nil
+			}
+			return false, errs.New("IC3002", "tabel "+strings.Join(tableName, ".")+" tidak ada", nil)
+		}
+		table := &st.tables[ti]
+		idxName, err := indexObjectName(*table, stmt.Name)
+		if err != nil {
+			return false, err
+		}
+		for ii := range table.Indexes {
+			if table.Indexes[ii].Name == idxName {
+				table.Indexes = append(table.Indexes[:ii], table.Indexes[ii+1:]...)
+				return true, nil
+			}
+		}
+		if stmt.IfExists {
+			return false, nil
+		}
+		return false, errs.New("IC3002", "indeks "+table.Schema()+"."+idxName+" tidak ada", nil)
+	}
+	name, err := normalizeIndexName(stmt.Name)
+	if err != nil {
+		return false, err
+	}
+	ti, ii := findIndexByName(st.tables, name[0], name[1])
+	if ti < 0 {
+		if stmt.IfExists {
+			return false, nil
+		}
+		return false, errs.New("IC3002", "indeks "+strings.Join(name, ".")+" tidak ada", nil)
+	}
+	table := &st.tables[ti]
+	table.Indexes = append(table.Indexes[:ii], table.Indexes[ii+1:]...)
+	return true, nil
+}
+
+func normalizeIndexName(q QualifiedName) (QualifiedName, error) {
+	switch len(q) {
+	case 1:
+		if q[0] == "" {
+			return nil, errs.New("IC3001", "nama indeks kosong", nil)
+		}
+		return QualifiedName{DefaultSchema, q[0]}, nil
+	case 2:
+		if q[0] == "" || q[1] == "" {
+			return nil, errs.New("IC3001", "nama indeks tidak lengkap", nil)
+		}
+		return QualifiedName{q[0], q[1]}, nil
+	default:
+		return nil, errs.New("IC3001", "nama indeks maksimal dua bagian (schema.indeks)", nil)
+	}
+}
+
+// collectIndexMaintenance membangun puts/deletes entri indeks untuk
+// CREATE/DROP INDEX dalam batch DDL yang sama dengan record katalog:
+// indeks baru di-backfill dari baris yang ada (dan divalidasi bila UNIQUE),
+// sedangkan indeks yang dihapus membersihkan seluruh entrinya.
+func collectIndexMaintenance(ctx context.Context, store Store, oldState, newState catalogState) ([]KeyValue, [][]byte, error) {
+	oldTables := make(map[uint64]Table, len(oldState.tables))
+	for _, t := range oldState.tables {
+		oldTables[t.ID] = t
+	}
+	newTables := make(map[uint64]Table, len(newState.tables))
+	for _, t := range newState.tables {
+		newTables[t.ID] = t
+	}
+	var (
+		puts    []KeyValue
+		deletes [][]byte
+	)
+	deleteIndexEntries := func(idx Index) error {
+		prefix, err := EncodeIndexPrefix(idx.ID)
+		if err != nil {
+			return err
+		}
+		scanner, ok := store.(PrefixScanner)
+		if !ok {
+			return errs.New("IC3012", "store tidak mendukung scan rentang untuk DROP INDEX", nil)
+		}
+		return scanner.ScanPrefix(ctx, prefix, func(key, value []byte) (bool, error) {
+			deletes = append(deletes, append([]byte(nil), key...))
+			return true, nil
+		})
+	}
+	// Indeks yang dihapus (lewat DROP INDEX atau DROP TABLE) dibersihkan
+	// seluruh entrinya dalam batch DDL yang sama dengan record katalog.
+	for _, oldT := range oldState.tables {
+		newT, still := newTables[oldT.ID]
+		if !still {
+			for _, oldIdx := range oldT.Indexes {
+				if err := deleteIndexEntries(oldIdx); err != nil {
+					return nil, nil, err
+				}
+			}
+			continue
+		}
+		kept := make(map[uint64]struct{}, len(newT.Indexes))
+		for _, idx := range newT.Indexes {
+			kept[idx.ID] = struct{}{}
+		}
+		for _, oldIdx := range oldT.Indexes {
+			if _, ok := kept[oldIdx.ID]; ok {
+				continue
+			}
+			if err := deleteIndexEntries(oldIdx); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	// Indeks baru pada tabel yang sudah ada: backfill dari baris yang ada.
+	for _, newT := range newState.tables {
+		oldT, existed := oldTables[newT.ID]
+		if !existed {
+			continue
+		}
+		oldIdxIDs := make(map[uint64]struct{}, len(oldT.Indexes))
+		for _, idx := range oldT.Indexes {
+			oldIdxIDs[idx.ID] = struct{}{}
+		}
+		var rows []tableRow
+		loaded := false
+		for _, newIdx := range newT.Indexes {
+			if _, ok := oldIdxIDs[newIdx.ID]; ok {
+				continue
+			}
+			if !loaded {
+				var err error
+				rows, err = scanRowsFromStore(ctx, store, newT)
+				if err != nil {
+					return nil, nil, err
+				}
+				loaded = true
+			}
+			if newIdx.Unique {
+				if err := validateUniqueIndexBackfill(newT, newIdx, rows); err != nil {
+					return nil, nil, err
+				}
+			}
+			for _, row := range rows {
+				key, err := IndexEntryKey(newT, newIdx, row.vals, row.loc)
+				if err != nil {
+					return nil, nil, err
+				}
+				puts = append(puts, KeyValue{Key: key, Value: []byte{indexEntryFormatVersion}})
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	return puts, deletes, nil
+}
+
+func validateUniqueIndexBackfill(table Table, idx Index, rows []tableRow) error {
+	seen := make(map[string]struct{}, len(rows))
+	for i, row := range rows {
+		key, hasNull, err := encodeKeyAt(table, idx.Columns, row.vals)
+		if err != nil {
+			return err
+		}
+		if hasNull {
+			continue
+		}
+		if _, dup := seen[string(key)]; dup {
+			return errs.New("IC3005", fmt.Sprintf("duplikat unique indeks %s pada tabel %s baris %d", idx.Name, tableLabel(table), i), nil)
+		}
+		seen[string(key)] = struct{}{}
+	}
+	return nil
 }

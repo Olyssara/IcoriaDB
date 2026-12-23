@@ -1,10 +1,12 @@
 package sql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"sync"
 	"testing"
 
@@ -52,6 +54,38 @@ func (m *memStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte)
 		m.data[string(p.Key)] = append([]byte(nil), p.Value...)
 	}
 	m.applies++
+	return nil
+}
+
+func (m *memStore) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	keys := make([]string, 0, len(m.data))
+	for k := range m.data {
+		if bytes.HasPrefix([]byte(k), prefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	snap := make(map[string][]byte, len(keys))
+	for _, k := range keys {
+		snap[k] = append([]byte(nil), m.data[k]...)
+	}
+	m.mu.Unlock()
+	for _, k := range keys {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cont, err := fn([]byte(k), snap[k])
+		if err != nil {
+			return err
+		}
+		if !cont {
+			break
+		}
+	}
 	return nil
 }
 

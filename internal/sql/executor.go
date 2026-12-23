@@ -14,6 +14,12 @@ type PrefixScanner interface {
 	ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error
 }
 
+// RangeScanner antarmuka opsional Store untuk memindai rentang kunci
+// setengah-terbuka [lower, upper). Dipakai planner untuk range scan indeks.
+type RangeScanner interface {
+	ScanRange(ctx context.Context, lower, upper []byte, fn func(key, value []byte) (bool, error)) error
+}
+
 // Result hasil eksekusi pernyataan SQL. Untuk SELECT/RETURNING, Columns
 // dan Rows berisi baris hasil. RowsAffected berisi jumlah baris yang
 // ditulis oleh DML.
@@ -93,7 +99,7 @@ func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) 
 			return nil, errs.New("IC3001", "pernyataan DELETE nil", nil)
 		}
 		return s.execDelete(ctx, st)
-	case *CreateTableStmt, *DropTableStmt:
+	case *CreateTableStmt, *DropTableStmt, *CreateIndexStmt, *DropIndexStmt:
 		if _, err := s.catalog.ApplyDDL(ctx, st); err != nil {
 			return nil, err
 		}
@@ -209,11 +215,11 @@ type tableRow struct {
 	vals []Value
 }
 
-// scanRowsForTable membaca seluruh baris satu tabel dari prefix KV-nya,
+// scanRowsFromStore membaca seluruh baris satu tabel dari prefix KV-nya,
 // memvalidasi kunci terhadap skema dan mencocokkan locator primary key
-// dengan payload.
-func (s *Session) scanRowsForTable(ctx context.Context, table Table) ([]tableRow, error) {
-	scanner, ok := s.store.(PrefixScanner)
+// dengan payload. Dipakai executor, DML, dan DDL (backfill indeks).
+func scanRowsFromStore(ctx context.Context, store Store, table Table) ([]tableRow, error) {
+	scanner, ok := store.(PrefixScanner)
 	if !ok {
 		return nil, errs.New("IC3012", "store tidak mendukung scan rentang", nil)
 	}
@@ -249,6 +255,11 @@ func (s *Session) scanRowsForTable(ctx context.Context, table Table) ([]tableRow
 	return rows, nil
 }
 
+// scanRowsForTable membaca seluruh baris satu tabel melalui Session.
+func (s *Session) scanRowsForTable(ctx context.Context, table Table) ([]tableRow, error) {
+	return scanRowsFromStore(ctx, s.store, table)
+}
+
 // scanTable membaca seluruh baris satu tabel menjadi lingkungan evaluasi.
 func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
 	table, ok := s.catalog.LookupTable(ref.Name)
@@ -260,6 +271,42 @@ func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowE
 		return binding{}, nil, err
 	}
 	b := newBinding(ref, table)
+	rows := make([]*rowEnv, len(scanned))
+	for i := range scanned {
+		rows[i] = &rowEnv{bindings: []binding{b}, vals: scanned[i].vals}
+	}
+	return b, rows, nil
+}
+
+// scanTableWithFilter memakai planner aturan untuk memilih indeks
+// sekunder bila tersedia dan store mendukung range scan; jika tidak,
+// fallback ke scan penuh tabel. WHERE tetap dievaluasi ulang oleh executor.
+func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where Expr) (binding, []*rowEnv, error) {
+	table, ok := s.catalog.LookupTable(ref.Name)
+	if !ok {
+		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)
+	}
+	b := newBinding(ref, table)
+	var scanned []tableRow
+	usedIndex := false
+	if plan, ok, err := planIndexScan(table, b, where); err != nil {
+		return binding{}, nil, err
+	} else if ok {
+		if _, supports := s.store.(RangeScanner); supports {
+			scanned, err = s.scanIndexPlan(ctx, table, plan)
+			if err != nil {
+				return binding{}, nil, err
+			}
+			usedIndex = true
+		}
+	}
+	if !usedIndex {
+		var err error
+		scanned, err = s.scanRowsForTable(ctx, table)
+		if err != nil {
+			return binding{}, nil, err
+		}
+	}
 	rows := make([]*rowEnv, len(scanned))
 	for i := range scanned {
 		rows[i] = &rowEnv{bindings: []binding{b}, vals: scanned[i].vals}

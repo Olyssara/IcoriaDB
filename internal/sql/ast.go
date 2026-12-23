@@ -254,3 +254,24 @@ type DropTableStmt struct {
 }
 
 func (*DropTableStmt) stmtNode() {}
+
+// CreateIndexStmt pernyataan CREATE [UNIQUE] INDEX.
+type CreateIndexStmt struct {
+	Unique      bool
+	IfNotExists bool
+	Name        QualifiedName
+	Table       QualifiedName
+	Columns     []string
+}
+
+func (*CreateIndexStmt) stmtNode() {}
+
+// DropIndexStmt pernyataan DROP INDEX. Table opsional untuk sintaks MySQL
+// DROP INDEX nama ON tabel.
+type DropIndexStmt struct {
+	IfExists bool
+	Name     QualifiedName
+	Table    QualifiedName
+}
+
+func (*DropIndexStmt) stmtNode() {}

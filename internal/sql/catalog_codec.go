@@ -185,6 +185,7 @@ func validateDecodedCatalog(st *catalogState) error {
 	colSets := make(map[string]map[string]struct{}, len(st.tables))
 	seenTableIDs := make(map[uint64]struct{}, len(st.tables))
 	seenIndexIDs := make(map[uint64]struct{})
+	seenIndexNames := make(map[string]struct{})
 	for i := range st.tables {
 		t := &st.tables[i]
 		if t.ID == 0 || t.ID >= st.nextTableID {
@@ -229,7 +230,6 @@ func validateDecodedCatalog(st *catalogState) error {
 				return err
 			}
 		}
-		seenIdxNames := make(map[string]struct{}, len(t.Indexes))
 		for _, idx := range t.Indexes {
 			if idx.ID == 0 || idx.ID >= st.nextIndexID {
 				return errs.New("IC1003", "ID indeks katalog di luar rentang", nil)
@@ -238,10 +238,14 @@ func validateDecodedCatalog(st *catalogState) error {
 				return errs.New("IC1003", "ID indeks katalog duplikat", nil)
 			}
 			seenIndexIDs[idx.ID] = struct{}{}
-			if _, dup := seenIdxNames[idx.Name]; dup {
+			if idx.Name == "" {
+				return errs.New("IC1003", "nama indeks katalog kosong", nil)
+			}
+			idxKey := tableKey(QualifiedName{t.Schema(), idx.Name})
+			if _, dup := seenIndexNames[idxKey]; dup {
 				return errs.New("IC1003", "nama indeks katalog duplikat", nil)
 			}
-			seenIdxNames[idx.Name] = struct{}{}
+			seenIndexNames[idxKey] = struct{}{}
 			if err := validateStoredColumns(idx.Columns, cols); err != nil {
 				return err
 			}
