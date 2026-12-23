@@ -241,6 +241,18 @@ func TestDB_iteratorBounds_setengahTerbuka(t *testing.T) {
 	if len(got) != 3 || got[0] != "user:1" || got[2] != "user:3" {
 		t.Fatalf("bounds: %v", got)
 	}
+	if !it.SeekGE([]byte("user:2")) || string(it.Key()) != "user:2" {
+		t.Fatalf("SeekGE dalam bounds: valid=%v key=%q", it.Valid(), it.Key())
+	}
+	if it.SeekGE([]byte("user;")) || it.Valid() {
+		t.Fatal("SeekGE di atas upper harus tidak valid")
+	}
+	if !it.SeekGE([]byte("user:0")) || string(it.Key()) != "user:1" {
+		t.Fatalf("SeekGE di bawah lower: valid=%v key=%q", it.Valid(), it.Key())
+	}
+	if err := it.Err(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDB_reopen_dataBertahan(t *testing.T) {
