@@ -1,0 +1,130 @@
+# Baseline Benchmark IcoriaDB
+
+Paket `bench/` berisi baseline benchmark mikro dan profil beban bergaya
+[YCSB](https://github.com/brianfrankcooper/YCSB) untuk engine KV embedded.
+Benchmark memakai API publik `kv/` (tanpa akses internal engine) agar
+mengukur perilaku yang benar-benar dilihat pengguna library.
+
+Semua angka adalah baseline relatif pada mesin yang sama, **bukan janji
+SLA**. Jalankan ulang di mesin target sebelum membandingkan perubahan.
+
+## Perintah
+
+```bash
+# semua benchmark repo
+make bench
+
+# benchmark mikro + YCSB (default)
+go test ./bench -run '^$' -bench . -benchtime=1000x -count=3 -benchmem
+
+# hanya YCSB
+make bench-ycsb
+
+# variasi ukuran data / filesystem
+ICORIA_BENCH_RECORDS=10000 ICORIA_BENCH_VALUE_SIZE=200 \
+  go test ./bench -run '^$' -bench 'BenchmarkYCSB_Workload[ABC]' \
+  -benchtime=1000x -count=3 -benchmem
+ICORIA_BENCH_FS=mem go test ./bench -run '^$' -bench 'BenchmarkYCSB_' \
+  -benchtime=1000x -count=1 -benchmem
+```
+
+Variabel environment:
+
+| Variabel | Default | Arti |
+|---|---|---|
+| `ICORIA_BENCH_RECORDS` | `5000` | jumlah record awal YCSB |
+| `ICORIA_BENCH_VALUE_SIZE` | `100` | ukuran value (byte) |
+| `ICORIA_BENCH_FS` | `os` | `os` = temp dir nyata; `mem` = `vfs.MemFS` |
+
+`-benchtime=1000x` dipakai agar jumlah operasi tetap dan operasi insert
+tidak membuat dataset membengkak tanpa batas. Untuk YCSB, baseline
+memakai `SyncAlways=false` (throughput, bukan jaminan crash), `MemTableSize`
+64 KiB, `BlockCacheBytes=0`, dan compaction default. Baseline durable
+satu-commit mengikuti `BenchmarkMicro_PutSyncAlways`.
+
+## Workload YCSB
+
+Key berbentuk `user` + 16 digit indeks sehingga urutan leksikografis =
+urutan numerik. Distribusi `zipfian` theta 0.99 untuk A/B/C/E/F; D
+memakai `latest` (indeks terbesar paling sering, approksim YCSB `latest`).
+Workload E memindai 100 entri mulai dari lower bound memakai `SeekGE`.
+
+| Workload | Proporsi operasi |
+|---|---|
+| A | 50% read, 50% update |
+| B | 95% read, 5% update |
+| C | 100% read |
+| D | 95% read (latest), 5% insert |
+| E | 95% scan 100 entri (zipfian), 5% insert |
+| F | 50% read, 50% read-modify-write |
+
+## Benchmark mikro
+
+| Benchmark | Fokus |
+|---|---|
+| `BenchmarkMicro_PutMemtable` | Put WAL+memtable tanpa flush/fsync |
+| `BenchmarkMicro_GetMemtable` | Get dari memtable |
+| `BenchmarkMicro_GetSST/cache-off` | Get SST tanpa block cache |
+| `BenchmarkMicro_GetSST/cache-on` | Get SST dengan cache 1 MiB |
+| `BenchmarkMicro_ScanSeek` | snapshot + iterator `SeekGE` + 100 entri dari SST |
+| `BenchmarkMicro_BatchApply/size=1,16,64` | latensi batch per commit (ns/op = batch) |
+| `BenchmarkMicro_PutSyncAlways` | Put durable dengan fsync WAL pada OSFS |
+
+## Hasil baseline
+
+Diambil 2026-12-23 pada Linux amd64 (container), Intel Xeon Gold 6252
+2.10 GHz, `GOMAXPROCS=4`, Go 1.26.0, `-benchtime=1000x -count=3 -benchmem`.
+Micro memakai MemFS kecuali `PutSyncAlways` (OSFS temp dir); YCSB memakai
+OSFS temp dir. Angka adalah median 3 run; format `ns/op` lalu `B/op` dan
+`allocs/op`. Ini snapshot relatif, bukan SLA.
+
+| Benchmark | ns/op | B/op | allocs/op |
+|---|---:|---:|---:|
+| `Micro_PutMemtable` | 1922 | 1118 | 8 |
+| `Micro_GetMemtable` | 1021 | 112 | 1 |
+| `Micro_GetSST/cache-off` | 298977 | 81861 | 77 |
+| `Micro_GetSST/cache-on` | 291220 | 77557 | 76 |
+| `Micro_ScanSeek` | 365459 | 121933 | 392 |
+| `Micro_BatchApply/size=1` | 1715 | 1222 | 9 |
+| `Micro_BatchApply/size=16` | 49262 | 32790 | 56 |
+| `Micro_BatchApply/size=64` | 175360 | 148820 | 163 |
+| `Micro_PutSyncAlways` | 832436 | 826 | 8 |
+| `YCSB_WorkloadA` | 515835 | 61250 | 48 |
+| `YCSB_WorkloadB` | 413100 | 156719 | 110 |
+| `YCSB_WorkloadC` | 489584 | 217980 | 152 |
+| `YCSB_WorkloadD` | 202426 | 97732 | 57 |
+| `YCSB_WorkloadE` | 934830 | 367432 | 734 |
+| `YCSB_WorkloadF` | 649716 | 124256 | 91 |
+
+Metrik tambahan YCSB: D ±0.046 insert/op; E ±0.949 scan/op,
+±94.82 entries/op, ±0.051 insert/op (ternormalisasi per operasi).
+
+Pembacaan awal:
+
+- Baseline ini sengaja merekam kondisi sebelum optimasi lanjutan. Get/scan
+  dari SST masih membuka `Reader` per panggilan dan memvalidasi CRC seluruh
+  file, sehingga `GetSST`, `ScanSeek`, dan YCSB didominasi biaya buka
+  reader + validasi, bukan hanya lookup blok. Block cache baru terlihat
+  kecil pengaruhnya sampai reader dapat dipakai ulang.
+- Workload E ±0.95 ms/op untuk scan 100 entri (termasuk buka snapshot dan
+  iterator); ini kandidat utama optimasi reader/iterator.
+- `PutSyncAlways` menunjukkan batas satu commit durable (fsync WAL) pada
+  filesystem container ini; nilainya bergantung kuat pada storage.
+
+## Catatan metodologi
+
+- Benchmark memakai `testing.B` dan `-benchmem`; alokasi per operasi
+  termasuk operasi API publik (mis. `Get` menyalin value).
+- YCSB tidak durable (`SyncAlways=false`) dan tidak memakai block cache;
+  hasilnya bukan batas durabilitas atau RSS.
+- Setup dataset (seed batch) dan `Close` tidak dihitung dalam timer.
+- `BenchmarkMicro_PutMemtable` dan `BatchApply` memakai MemFS dengan
+  pertumbuhan kapasitas geometris; tanpa itu biaya salin file O(n²)
+  mendominasi.
+- Workload D memakai approksim `latest` atas kunci awal (bukan sliding
+  window insert YCSB asli); kunci hasil insert D/E tidak ikut dipilih
+  sampai reopen. Workload E memakai Zipfian untuk titik awal scan.
+- Workload E memakai snapshot per scan (kontrak API iterator saat ini);
+  biaya pembukaan snapshot/iterator termasuk dalam ns/op scan.
+- Mesin dengan fsync nyata akan berbeda pada `PutSyncAlways`; bandingkan
+  hanya di environment yang sama.
