@@ -1,0 +1,234 @@
+package sql
+
+import (
+	"bytes"
+	"context"
+	"strings"
+
+	"github.com/Olyssara/IcoriaDB/internal/errs"
+)
+
+// PrefixScanner antarmuka opsional Store untuk memindai rentang kunci.
+// KVStore mengimplementasikannya di atas snapshot engine.
+type PrefixScanner interface {
+	ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error
+}
+
+// Result hasil eksekusi pernyataan SELECT.
+type Result struct {
+	Columns []string
+	Rows    [][]Value
+}
+
+// Session menjalankan query SQL di atas katalog dan store tertentu.
+// Session tidak menyimpan state transaksi; pemanggil dapat memakai ulang
+// Session lintas query. Executor saat ini memuat baris hasil scan ke
+// memori (prototipe Fase 3).
+type Session struct {
+	catalog *Catalog
+	store   Store
+	mapper  *KVMap
+}
+
+// NewSession membuat Session dengan katalog dan store yang wajib ada.
+func NewSession(catalog *Catalog, store Store) (*Session, error) {
+	if catalog == nil || store == nil {
+		return nil, errs.New("IC2004", "katalog atau store Session nil", nil)
+	}
+	mapper, err := NewKVMap(store)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{catalog: catalog, store: store, mapper: mapper}, nil
+}
+
+// Catalog mengembalikan katalog sesi.
+func (s *Session) Catalog() *Catalog { return s.catalog }
+
+// Mapper mengembalikan pemetaan KV sesi.
+func (s *Session) Mapper() *KVMap { return s.mapper }
+
+// ExecuteSQL mem-parse src lalu mengeksekusi satu pernyataan SELECT.
+func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (*Result, error) {
+	stmts, err := Parse(src, dialect)
+	if err != nil {
+		return nil, err
+	}
+	if len(stmts) == 0 {
+		return nil, errs.New("IC3001", "tidak ada pernyataan SQL", nil)
+	}
+	if len(stmts) > 1 {
+		return nil, errs.New("IC3012", "ExecuteSQL hanya menerima satu pernyataan", nil)
+	}
+	return s.Execute(ctx, stmts[0])
+}
+
+// Execute mengeksekusi pernyataan yang didukung executor. Saat ini SELECT
+// dan DDL CREATE/DROP TABLE didukung; DML menyusul di lapisan eksekusi
+// terpisah.
+func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) {
+	if s == nil || s.catalog == nil || s.store == nil {
+		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch st := stmt.(type) {
+	case *SelectStmt:
+		return s.execSelect(ctx, st)
+	case *CreateTableStmt, *DropTableStmt:
+		if _, err := s.catalog.ApplyDDL(ctx, st); err != nil {
+			return nil, err
+		}
+		return &Result{}, nil
+	case nil:
+		return nil, errs.New("IC3001", "pernyataan nil", nil)
+	default:
+		return nil, errs.New("IC3012", "pernyataan belum didukung executor", nil)
+	}
+}
+
+// binding mendeskripsikan satu binding tabel dalam lingkungan evaluasi.
+type binding struct {
+	alias   string // alias eksplisit atau nama objek tabel
+	object  string // nama objek tabel tanpa schema
+	full    string // schema.objek
+	columns []string
+}
+
+func newBinding(ref TableRef, table Table) binding {
+	alias := ref.Alias
+	if alias == "" {
+		alias = table.ObjectName()
+	}
+	return binding{
+		alias:   alias,
+		object:  table.ObjectName(),
+		full:    strings.Join(table.Name, "."),
+		columns: columnNames(table.Columns),
+	}
+}
+
+func columnNames(cols []Column) []string {
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		out[i] = c.Name
+	}
+	return out
+}
+
+// rowEnv lingkungan satu baris hasil scan/gabung: binding beserta nilai.
+type rowEnv struct {
+	bindings []binding
+	vals     []Value
+	prefer   map[string]int // kolom USING yang sudah digabung untuk referensi tanpa kualifier
+}
+
+// nullRowEnv membuat lingkungan dengan binding yang sama dan seluruh nilai
+// NULL; dipakai outer join dan agregasi tanpa baris masukan.
+func nullRowEnv(bindings []binding) *rowEnv {
+	n := 0
+	for _, b := range bindings {
+		n += len(b.columns)
+	}
+	vals := make([]Value, n)
+	for i := range vals {
+		vals[i] = NullValue()
+	}
+	return &rowEnv{bindings: append([]binding(nil), bindings...), vals: vals}
+}
+
+// resolveColumn mencari indeks nilai untuk referensi kolom. parts berisi
+// satu bagian (nama kolom), dua bagian (tabel.kolom), atau tiga bagian
+// (schema.tabel.kolom).
+func (r *rowEnv) resolveColumn(parts []string) (int, error) {
+	if len(parts) == 0 {
+		return 0, errs.New("IC3003", "referensi kolom kosong", nil)
+	}
+	colName := parts[len(parts)-1]
+	qualifier := ""
+	if len(parts) > 1 {
+		qualifier = strings.Join(parts[:len(parts)-1], ".")
+	}
+	if qualifier == "" && r.prefer != nil {
+		if idx, ok := r.prefer[colName]; ok && idx < len(r.vals) {
+			return idx, nil
+		}
+	}
+	found := -1
+	offset := 0
+	for _, b := range r.bindings {
+		if qualifier != "" && qualifier != b.alias && qualifier != b.object && qualifier != b.full {
+			offset += len(b.columns)
+			continue
+		}
+		for j, name := range b.columns {
+			if name != colName {
+				continue
+			}
+			if found >= 0 {
+				return 0, errs.New("IC3003", "kolom ambigu: "+colName, nil)
+			}
+			found = offset + j
+		}
+		offset += len(b.columns)
+	}
+	if found < 0 {
+		name := colName
+		if qualifier != "" {
+			name = qualifier + "." + colName
+		}
+		return 0, errs.New("IC3003", "kolom tidak ada: "+name, nil)
+	}
+	if found >= len(r.vals) {
+		return 0, errs.New("IC1003", "lingkungan baris tidak konsisten", nil)
+	}
+	return found, nil
+}
+
+// scanTable membaca seluruh baris satu tabel dari prefix KV-nya, memvalidasi
+// kunci terhadap skema, lalu men-decode payload baris.
+func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
+	table, ok := s.catalog.LookupTable(ref.Name)
+	if !ok {
+		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)
+	}
+	scanner, ok := s.store.(PrefixScanner)
+	if !ok {
+		return binding{}, nil, errs.New("IC3012", "store tidak mendukung scan rentang", nil)
+	}
+	prefix, err := EncodeTablePrefix(table.ID)
+	if err != nil {
+		return binding{}, nil, err
+	}
+	b := newBinding(ref, table)
+	rows := make([]*rowEnv, 0, 16)
+	err = scanner.ScanPrefix(ctx, prefix, func(key, value []byte) (bool, error) {
+		loc, err := ParseRowKeyForTable(table, key)
+		if err != nil {
+			return false, err
+		}
+		vals, err := DecodeRow(table.Columns, value)
+		if err != nil {
+			return false, err
+		}
+		if table.PrimaryKey != nil {
+			want, err := MakePrimaryKeyLocator(table, vals)
+			if err != nil {
+				return false, err
+			}
+			if !bytes.Equal(loc.KeyTuple, want.KeyTuple) {
+				return false, errs.New("IC1003", "kunci baris tidak cocok dengan primary key payload", nil)
+			}
+		}
+		rows = append(rows, &rowEnv{
+			bindings: []binding{b},
+			vals:     vals,
+		})
+		return true, nil
+	})
+	if err != nil {
+		return binding{}, nil, err
+	}
+	return b, rows, nil
+}

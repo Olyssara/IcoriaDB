@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/kv"
 )
 
@@ -39,4 +40,40 @@ func (s *KVStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) 
 		b.Delete(k)
 	}
 	return s.DB.ApplyContext(ctx, b)
+}
+
+// ScanPrefix memindai seluruh entri dengan awalan prefix dalam urutan
+// kunci menaik. Snapshot dipakai agar hasil konsisten; callback harus
+// menyalin key/value yang disimpan setelah kembali. Mengembalikan false
+// dari callback menghentikan iterasi lebih awal tanpa error.
+func (s *KVStore) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error {
+	if s == nil || s.DB == nil {
+		return errs.New("IC2004", "DB KV nil", nil)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	snap, err := s.DB.NewSnapshot()
+	if err != nil {
+		return err
+	}
+	defer snap.Release()
+	it, err := snap.NewIterator(prefix, PrefixEnd(prefix))
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+	for it.First(); it.Valid(); it.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cont, err := fn(it.Key(), it.Value())
+		if err != nil {
+			return err
+		}
+		if !cont {
+			break
+		}
+	}
+	return it.Err()
 }
