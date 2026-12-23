@@ -14,10 +14,13 @@ type PrefixScanner interface {
 	ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error
 }
 
-// Result hasil eksekusi pernyataan SELECT.
+// Result hasil eksekusi pernyataan SQL. Untuk SELECT/RETURNING, Columns
+// dan Rows berisi baris hasil. RowsAffected berisi jumlah baris yang
+// ditulis oleh DML.
 type Result struct {
-	Columns []string
-	Rows    [][]Value
+	Columns      []string
+	Rows         [][]Value
+	RowsAffected int64
 }
 
 // Session menjalankan query SQL di atas katalog dan store tertentu.
@@ -48,7 +51,7 @@ func (s *Session) Catalog() *Catalog { return s.catalog }
 // Mapper mengembalikan pemetaan KV sesi.
 func (s *Session) Mapper() *KVMap { return s.mapper }
 
-// ExecuteSQL mem-parse src lalu mengeksekusi satu pernyataan SELECT.
+// ExecuteSQL mem-parse src lalu mengeksekusi satu pernyataan SQL.
 func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (*Result, error) {
 	stmts, err := Parse(src, dialect)
 	if err != nil {
@@ -63,9 +66,8 @@ func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (
 	return s.Execute(ctx, stmts[0])
 }
 
-// Execute mengeksekusi pernyataan yang didukung executor. Saat ini SELECT
-// dan DDL CREATE/DROP TABLE didukung; DML menyusul di lapisan eksekusi
-// terpisah.
+// Execute mengeksekusi pernyataan yang didukung executor: SELECT, DML
+// INSERT/UPDATE/DELETE, dan DDL CREATE/DROP TABLE.
 func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
@@ -76,6 +78,21 @@ func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) 
 	switch st := stmt.(type) {
 	case *SelectStmt:
 		return s.execSelect(ctx, st)
+	case *InsertStmt:
+		if st == nil {
+			return nil, errs.New("IC3001", "pernyataan INSERT nil", nil)
+		}
+		return s.execInsert(ctx, st)
+	case *UpdateStmt:
+		if st == nil {
+			return nil, errs.New("IC3001", "pernyataan UPDATE nil", nil)
+		}
+		return s.execUpdate(ctx, st)
+	case *DeleteStmt:
+		if st == nil {
+			return nil, errs.New("IC3001", "pernyataan DELETE nil", nil)
+		}
+		return s.execDelete(ctx, st)
 	case *CreateTableStmt, *DropTableStmt:
 		if _, err := s.catalog.ApplyDDL(ctx, st); err != nil {
 			return nil, err
@@ -186,23 +203,25 @@ func (r *rowEnv) resolveColumn(parts []string) (int, error) {
 	return found, nil
 }
 
-// scanTable membaca seluruh baris satu tabel dari prefix KV-nya, memvalidasi
-// kunci terhadap skema, lalu men-decode payload baris.
-func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
-	table, ok := s.catalog.LookupTable(ref.Name)
-	if !ok {
-		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)
-	}
+// tableRow satu baris beserta locatornya.
+type tableRow struct {
+	loc  RowLocator
+	vals []Value
+}
+
+// scanRowsForTable membaca seluruh baris satu tabel dari prefix KV-nya,
+// memvalidasi kunci terhadap skema dan mencocokkan locator primary key
+// dengan payload.
+func (s *Session) scanRowsForTable(ctx context.Context, table Table) ([]tableRow, error) {
 	scanner, ok := s.store.(PrefixScanner)
 	if !ok {
-		return binding{}, nil, errs.New("IC3012", "store tidak mendukung scan rentang", nil)
+		return nil, errs.New("IC3012", "store tidak mendukung scan rentang", nil)
 	}
 	prefix, err := EncodeTablePrefix(table.ID)
 	if err != nil {
-		return binding{}, nil, err
+		return nil, err
 	}
-	b := newBinding(ref, table)
-	rows := make([]*rowEnv, 0, 16)
+	rows := make([]tableRow, 0, 16)
 	err = scanner.ScanPrefix(ctx, prefix, func(key, value []byte) (bool, error) {
 		loc, err := ParseRowKeyForTable(table, key)
 		if err != nil {
@@ -221,14 +240,29 @@ func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowE
 				return false, errs.New("IC1003", "kunci baris tidak cocok dengan primary key payload", nil)
 			}
 		}
-		rows = append(rows, &rowEnv{
-			bindings: []binding{b},
-			vals:     vals,
-		})
+		rows = append(rows, tableRow{loc: loc, vals: vals})
 		return true, nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// scanTable membaca seluruh baris satu tabel menjadi lingkungan evaluasi.
+func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
+	table, ok := s.catalog.LookupTable(ref.Name)
+	if !ok {
+		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)
+	}
+	scanned, err := s.scanRowsForTable(ctx, table)
+	if err != nil {
 		return binding{}, nil, err
+	}
+	b := newBinding(ref, table)
+	rows := make([]*rowEnv, len(scanned))
+	for i := range scanned {
+		rows[i] = &rowEnv{bindings: []binding{b}, vals: scanned[i].vals}
 	}
 	return b, rows, nil
 }
