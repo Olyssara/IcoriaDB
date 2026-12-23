@@ -276,12 +276,6 @@ func mergeWithCache(fs vfs.FS, v *manifest.Version, mts []*memtable.Memtable, sn
 	return mergeFromSourcesWithBlobs(srcs, snapTs, hideTombstones, newBlobResolver(fs, v.Blobs, keyring))
 }
 
-// mergeFromSources menggabungkan sumber-sumber terbuka tanpa resolusi blob
-// (dipakai pengujian unit yang tidak memakai value separation).
-func mergeFromSources(srcs []mergeSource, snapTs uint64, hideTombstones bool) (*MergeIter, error) {
-	return mergeFromSourcesWithBlobs(srcs, snapTs, hideTombstones, nil)
-}
-
 // mergeFromSourcesWithBlobs menggabungkan sumber-sumber terbuka; kepemilikan
 // berpindah — Close iterator menutup seluruh sumber dan resolver blob
 // (termasuk saat gagal pembangunan heap).

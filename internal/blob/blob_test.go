@@ -3,6 +3,7 @@ package blob
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -25,7 +26,7 @@ func readTestFile(t *testing.T, fs vfs.FS, name string) []byte {
 		t.Fatal(err)
 	}
 	buf := make([]byte, st.Size)
-	if _, err := f.ReadAt(buf, 0); err != nil && err != io.EOF {
+	if _, err := f.ReadAt(buf, 0); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
 	return buf

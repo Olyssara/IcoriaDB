@@ -531,7 +531,7 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 		}
 		key := append(append([]byte(nil), ik.User...), 0, 0, 0, 0, 0, 0, 0, 0, 0)
 		binary.BigEndian.PutUint64(key[len(key)-9:len(key)-1], ik.Trailer)
-		kind := ik.Kind
+		var kind byte
 		val := it.Value()
 		if ik.Kind == sstable.KindTombstone || val == nil {
 			kind = sstable.KindTombstone
