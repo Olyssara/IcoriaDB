@@ -5,6 +5,10 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+### Added
+
+- Lexer SQL `internal/sql` untuk dialek PostgreSQL dan MySQL: token dengan posisi byte/baris/kolom, kata kunci case-insensitive, identifier terkutip (`"..."` dan backtick MySQL dengan escape ganda), literal string (`''`, backslash MySQL, `E'...'` PostgreSQL), komentar (`--` dengan aturan whitespace MySQL, `#` MySQL, blok bersarang PostgreSQL), parameter (`$n` PostgreSQL, `?` MySQL), angka desimal/ilmiah/hex MySQL, operator multi-karakter, serta token error untuk input tak valid; uji table-driven dan fuzz `FuzzLexer`.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
