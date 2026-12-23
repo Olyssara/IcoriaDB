@@ -34,6 +34,10 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - Kerangka repo: CI GitHub Actions, template PR/issue, CODEOWNERS, git hooks, Makefile, stub `cmd/icoriadb`.
 - Paket `internal/config`: anggaran memori, auto-profil S/M/L (deteksi RAM sadar cgroup), dan helper `GOMEMLIMIT` (~85% batas).
 
+### Changed
+
+- Benchmark mikro dan YCSB diperbarui setelah cache reader SST ber-refcount: `bench/README.md` kini mencatat baseline awal dan hasil terkini (GetSST ~28x, ScanSeek ~5.6x, YCSB WorkloadC ~11 µs/op), dengan catatan bahwa angka tersebut belum mengukur RSS proses maupun overhead metadata block cache.
+
 ### Fixed
 
 - `vfs.MemFS.WriteAt` menumbuhkan kapasitas file secara geometris dan menolkan celah sparse, menghilangkan penyalinan seluruh isi file O(n²) pada setiap append yang membuat benchmark tulis mikro tidak valid.
