@@ -156,9 +156,25 @@ func (f *memFile) WriteAt(p []byte, off int64) (int, error) {
 	}
 	end := off + int64(len(p))
 	if end > int64(len(f.data)) {
-		grown := make([]byte, end)
-		copy(grown, f.data)
-		f.data = grown
+		if end > int64(cap(f.data)) {
+			// kapasitas tumbuh geometris; tanpa ini tiap append menyalin
+			// seluruh isi file (O(n^2)) dan benchmark Put tidak valid.
+			newCap := int64(cap(f.data)) * 2
+			if newCap < end {
+				newCap = end
+			}
+			if newCap < 64 {
+				newCap = 64
+			}
+			grown := make([]byte, end, newCap)
+			copy(grown, f.data)
+			f.data = grown
+		} else {
+			// reslice dalam kapasitas: nolkan area yang belum pernah ditulis.
+			old := len(f.data)
+			f.data = f.data[:end]
+			clear(f.data[old:])
+		}
 	}
 	copy(f.data[off:], p)
 	return len(p), nil
