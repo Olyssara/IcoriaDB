@@ -432,7 +432,7 @@ func TestExecutor_errorDanValidasi(t *testing.T) {
 		{`SELECT -(-9223372036854775807 - 1)`, "IC3011"},
 		{`SELECT 9223372036854775807 + 1`, "IC3011"},
 		{`SELECT CAST('x' AS INT)`, "IC3010"},
-		{`INSERT INTO users VALUES (1)`, "IC3012"},
+		{`INSERT INTO users VALUES (1)`, "IC3001"},
 	}
 	for _, tc := range cases {
 		_, err := s.ExecuteSQL(ctx, tc.src, Postgres)
@@ -453,8 +453,11 @@ func TestExecutor_errorDanValidasi(t *testing.T) {
 	if res, err := s.Execute(ctx, mustParseOne(t, `CREATE TABLE sementara (x INT)`, Postgres)); err != nil || res == nil {
 		t.Fatalf("DDL via Execute: res=%v err=%v", res, err)
 	}
-	if _, err := s.Execute(ctx, &InsertStmt{}); !errs.Is(err, "IC3012") {
-		t.Fatalf("DML belum didukung error = %v", err)
+	if _, err := s.Execute(ctx, &InsertStmt{}); !errs.Is(err, "IC3002") {
+		t.Fatalf("INSERT tabel kosong error = %v", err)
+	}
+	if _, err := s.Execute(ctx, &unsupportedStmt{}); !errs.Is(err, "IC3012") {
+		t.Fatalf("pernyataan belum didukung error = %v", err)
 	}
 
 	// Context batal.
@@ -600,3 +603,7 @@ func TestEvalExpr_parameterDanLiteralDefault(t *testing.T) {
 		t.Fatalf("literal kind error = %v", err)
 	}
 }
+
+type unsupportedStmt struct{}
+
+func (*unsupportedStmt) stmtNode() {}

@@ -22,6 +22,11 @@ const (
 	keyPrefixIndex byte = 0x02
 )
 
+// indexEntryFormatVersion byte versi payload entri indeks. Engine KV
+// memperlakukan nilai kosong sebagai tombstone, sehingga entri indeks
+// wajib memiliki payload minimal satu byte.
+const indexEntryFormatVersion byte = 1
+
 // LocatorKind asal locator baris pada kunci.
 type LocatorKind uint8
 
@@ -502,7 +507,7 @@ func (m *KVMap) PutIndexEntry(ctx context.Context, table Table, index Index, row
 	if err != nil {
 		return err
 	}
-	return m.store.Apply(ctx, []KeyValue{{Key: key, Value: []byte{}}}, nil)
+	return m.store.Apply(ctx, []KeyValue{{Key: key, Value: []byte{indexEntryFormatVersion}}}, nil)
 }
 
 // DeleteIndexEntry menghapus entri indeks sekunder untuk satu baris.

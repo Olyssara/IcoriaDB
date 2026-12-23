@@ -288,7 +288,7 @@ func TestKVMap_rowDanIndex(t *testing.T) {
 	}
 	ikey, _ := IndexEntryKey(table, idx, row, loc)
 	snap := store.snapshot()
-	if v, ok := snap[string(ikey)]; !ok || len(v) != 0 {
+	if v, ok := snap[string(ikey)]; !ok || len(v) != 1 || v[0] != indexEntryFormatVersion {
 		t.Fatalf("entri indeks = %v, %v", v, ok)
 	}
 	if err := m.DeleteIndexEntry(ctx, table, idx, row, loc); err != nil {
