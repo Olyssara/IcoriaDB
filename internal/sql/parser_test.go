@@ -712,6 +712,16 @@ func checkParserStatement(stmt Statement) error {
 		if err := checkParserOptionalExpr(s.Offset, "OFFSET"); err != nil {
 			return err
 		}
+		if s.Lock != nil {
+			switch s.Lock.Strength {
+			case "UPDATE", "SHARE":
+			default:
+				return fmt.Errorf("SELECT lock strength tidak dikenal: %q", s.Lock.Strength)
+			}
+			if s.Lock.Nowait && s.Lock.SkipLocked {
+				return fmt.Errorf("SELECT lock tidak boleh NOWAIT dan SKIP LOCKED sekaligus")
+			}
+		}
 	case *InsertStmt:
 		if err := checkParserQualifiedName(s.Table); err != nil {
 			return err
@@ -1170,6 +1180,10 @@ func FuzzParse(f *testing.F) {
 	}{
 		{"SELECT 1", 0},
 		{"SELECT DISTINCT a, COUNT(*) FROM t JOIN u ON t.id = u.id WHERE a >= $1 ORDER BY a DESC LIMIT 10", 0},
+		{"SELECT id FROM t WHERE id = $1 FOR UPDATE", 0},
+		{"SELECT id FROM t ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", 1},
+		{"SELECT id FROM t FOR SHARE NOWAIT", 0},
+		{"SELECT id FROM t FOR UPDATE SKIP", 1},
 		{"INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y') RETURNING a", 0},
 		{"UPDATE t SET a = a + 1 WHERE id = $1; DELETE FROM t WHERE id = $2", 0},
 		{"CREATE TABLE IF NOT EXISTS t (id INT PRIMARY KEY, n VARCHAR(10) NOT NULL)", 1},

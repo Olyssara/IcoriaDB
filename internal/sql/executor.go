@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
 )
 
 // PrefixScanner antarmuka opsional Store untuk memindai rentang kunci.
@@ -37,11 +38,28 @@ type Session struct {
 	catalog  *Catalog
 	store    Store
 	mapper   *KVMap
+	tx       *txn.Txn
 	prepared preparedState
 }
 
 // NewSession membuat Session dengan katalog dan store yang wajib ada.
+// Session ini tidak terikat transaksi; SELECT FOR UPDATE/SHARE memerlukan
+// NewSessionWithTransaction.
 func NewSession(catalog *Catalog, store Store) (*Session, error) {
+	return newSession(catalog, store, nil)
+}
+
+// NewSessionWithTransaction membuat Session yang terikat pada transaksi
+// untuk penguncian baris SELECT FOR UPDATE/SHARE. Store data tetap store
+// yang diberikan; integrasi penuh store transaksi menyusul.
+func NewSessionWithTransaction(catalog *Catalog, store Store, tx *txn.Txn) (*Session, error) {
+	if tx == nil {
+		return nil, errs.New("IC2004", "transaksi Session nil", nil)
+	}
+	return newSession(catalog, store, tx)
+}
+
+func newSession(catalog *Catalog, store Store, tx *txn.Txn) (*Session, error) {
 	if catalog == nil || store == nil {
 		return nil, errs.New("IC2004", "katalog atau store Session nil", nil)
 	}
@@ -53,6 +71,7 @@ func NewSession(catalog *Catalog, store Store) (*Session, error) {
 		catalog: catalog,
 		store:   store,
 		mapper:  mapper,
+		tx:      tx,
 		prepared: preparedState{
 			items: make(map[string]*PreparedStatement),
 		},
@@ -64,6 +83,14 @@ func (s *Session) Catalog() *Catalog { return s.catalog }
 
 // Mapper mengembalikan pemetaan KV sesi.
 func (s *Session) Mapper() *KVMap { return s.mapper }
+
+// Transaction mengembalikan transaksi yang terikat pada Session (boleh nil).
+func (s *Session) Transaction() *txn.Txn {
+	if s == nil {
+		return nil
+	}
+	return s.tx
+}
 
 // ExecuteSQL mem-parse src lalu mengeksekusi satu pernyataan SQL.
 func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (*Result, error) {
@@ -164,6 +191,7 @@ type rowEnv struct {
 	bindings []binding
 	vals     []Value
 	prefer   map[string]int // kolom USING yang sudah digabung untuk referensi tanpa kualifier
+	rowKey   []byte         // kunci baris KV untuk penguncian SELECT FOR UPDATE/SHARE
 }
 
 // nullRowEnv membuat lingkungan dengan binding yang sama dan seluruh nilai
@@ -279,6 +307,18 @@ func (s *Session) scanRowsForTable(ctx context.Context, table Table) ([]tableRow
 	return scanRowsFromStore(ctx, s.store, table)
 }
 
+func scannedRowsEnv(table Table, b binding, scanned []tableRow) ([]*rowEnv, error) {
+	rows := make([]*rowEnv, len(scanned))
+	for i := range scanned {
+		key, err := RowKeyFor(table.ID, scanned[i].loc)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = &rowEnv{bindings: []binding{b}, vals: scanned[i].vals, rowKey: key}
+	}
+	return rows, nil
+}
+
 // scanTable membaca seluruh baris satu tabel menjadi lingkungan evaluasi.
 func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
 	table, ok := s.catalog.LookupTable(ref.Name)
@@ -290,9 +330,9 @@ func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowE
 		return binding{}, nil, err
 	}
 	b := newBinding(ref, table)
-	rows := make([]*rowEnv, len(scanned))
-	for i := range scanned {
-		rows[i] = &rowEnv{bindings: []binding{b}, vals: scanned[i].vals}
+	rows, err := scannedRowsEnv(table, b, scanned)
+	if err != nil {
+		return binding{}, nil, err
 	}
 	return b, rows, nil
 }
@@ -326,9 +366,9 @@ func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where E
 			return binding{}, nil, err
 		}
 	}
-	rows := make([]*rowEnv, len(scanned))
-	for i := range scanned {
-		rows[i] = &rowEnv{bindings: []binding{b}, vals: scanned[i].vals}
+	rows, err := scannedRowsEnv(table, b, scanned)
+	if err != nil {
+		return binding{}, nil, err
 	}
 	return b, rows, nil
 }

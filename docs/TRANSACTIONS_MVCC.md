@@ -125,12 +125,61 @@ umum PostgreSQL. Pemetaan ke SQLSTATE protokol (`ErrWriteConflict` sebagai
 kelas serialization failure `40001`) dilakukan lapisan wire di Fase 5.
 Lihat [ADR-0036](DECISIONS.md).
 
+## Lock manager dan penguncian baris SELECT
+
+`internal/txn/lock.go` menyediakan `LockManager` yang dapat dipakai langsung
+maupun melalui `Manager.LockManager()` dan `Txn.Lock`. Kunci diidentifikasi
+oleh byte key (untuk SQL, kunci baris KV hasil `RowKeyFor`) dan dimiliki oleh
+ID transaksi.
+
+- Mode kunci: `LockShared` (kompatibel dengan `LockShared` lain) dan
+  `LockExclusive` (memerlukan akses tunggal). Pemilik yang sama boleh meminta
+  ulang kunci yang kompatibel; permintaan `LockExclusive` atas `LockShared`
+  miliknya sendiri melakukan upgrade dan menunggu pemegang shared lain.
+- Kebijakan tunggu: `WaitBlock` menunggu sampai kunci tersedia atau context
+  selesai, `WaitNoWait` langsung gagal `ErrLockNotAvailable`, dan
+  `WaitSkipLocked` langsung gagal `ErrLockSkipped` tanpa membatalkan transaksi.
+- Antrean tunggu per kunci dibangunkan saat pemilik melepas kunci. Pelepasan
+  terjadi otomatis ketika transaksi `Commit()` (termasuk commit tanpa tulisan),
+  `Rollback()`, abort akibat konflik tulis, atau abort akibat deadlock. Context
+  yang dibatalkan menghapus waiter dari antrean tanpa melepas kunci yang sudah
+  dimiliki.
+- Deadlock dideteksi sebelum menunggu dengan membangun graf tunggu dari
+  pemegang kunci dan seluruh waiter aktif. Bila permintaan membentuk siklus yang
+  melibatkan peminta, peminta diperlakukan sebagai korban: seluruh kuncinya
+  dilepas, waiternya dibatalkan, transaksi di-abort, dan `Lock` mengembalikan
+  `ErrDeadlock`. Graf ini juga menangkap deadlock tiga transaksi dan deadlock
+  akibat upgrade shared ke exclusive.
+- Validasi argumen: pemilik nol `ErrInvalidLockOwner`, key kosong
+  `ErrEmptyKey`, mode/kebijakan asing `ErrInvalidLockMode`/`ErrInvalidWaitPolicy`,
+  dan transaksi yang sudah selesai `ErrTxnClosed`.
+
+### SELECT FOR UPDATE/SHARE di SQL
+
+Parser menerima klausa `FOR UPDATE` atau `FOR SHARE` setelah `LIMIT`/`OFFSET`
+dengan opsi `NOWAIT` atau `SKIP LOCKED` (tidak bersamaan); AST menyimpannya
+sebagai `SelectStmt.Lock` (`LockClause`). Executor hanya mendukung penguncian
+untuk satu tabel tanpa JOIN, `DISTINCT`, `GROUP BY`, `HAVING`, atau agregat,
+dan memerlukan `Session` yang terikat transaksi lewat
+`NewSessionWithTransaction`; tanpa transaksi atau untuk bentuk yang belum
+didukung dikembalikan `IC3012`. `Session.Execute` memetakan `FOR UPDATE` ke
+`LockExclusive` dan `FOR SHARE` ke `LockShared`; `SKIP LOCKED` melewati baris
+yang terkunci sehingga `LIMIT`/`OFFSET` dihitung dari baris yang berhasil
+dikunci, sedangkan `NOWAIT` gagal `IC2003`. Deadlock dipetakan ke `IC2002`,
+transaksi tidak aktif ke `IC2008`, dan pembatalan context ke `IC3013`.
+Penguncian dilakukan setelah filter, urutan, dan proyeksi sehingga hanya baris
+kandidat hasil query yang dikunci. Eksekusi SQL masih memakai store data
+terpisah dari `internal/txn.Txn`; penguncian melindungi baris antar-session
+yang berbagi lock manager, tetapi belum mengubah isolasi baca/tulis SQL.
+
 ### Batasan saat ini
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
 lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
 ke engine LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot
 belum memiliki pin/watermark untuk GC, transaksi belum memiliki read-set
-tracking/SSI, lock, atau savepoint, dan `SERIALIZABLE` belum dapat dimulai.
-Lihat [ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
-[ADR-0035](DECISIONS.md), dan [ADR-0036](DECISIONS.md).
+tracking/SSI atau savepoint, dan `SERIALIZABLE` belum dapat dimulai.
+`SELECT FOR UPDATE` belum mendukung JOIN, subquery, `OF tabel`, atau multi-tabel,
+dan lock manager belum dipersistenkan. Lihat [ADR-0033](DECISIONS.md),
+[ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md),
+[ADR-0036](DECISIONS.md), dan [ADR-0037](DECISIONS.md).

@@ -4,11 +4,13 @@ package txn
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Olyssara/IcoriaDB/internal/mvcc"
 )
@@ -83,7 +85,9 @@ func ParseIsolationLevel(name string) (IsolationLevel, error) {
 type Manager struct {
 	clock    *mvcc.Clock
 	store    *mvcc.Store
+	locks    *LockManager
 	commitMu sync.Mutex
+	nextTxn  atomic.Uint64
 }
 
 // NewManager membuat Manager dengan store kosong. clock nil memakai jam
@@ -95,7 +99,16 @@ func NewManager(clock *mvcc.Clock) *Manager {
 	return &Manager{
 		clock: clock,
 		store: mvcc.NewStore(),
+		locks: NewLockManager(),
 	}
+}
+
+// LockManager mengembalikan lock manager yang dipakai transaksi manager.
+func (m *Manager) LockManager() *LockManager {
+	if m == nil {
+		return nil
+	}
+	return m.locks
 }
 
 // Snapshot mengembalikan snapshot state terbaru untuk pembacaan di luar
@@ -131,6 +144,7 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 	snap := m.store.Snapshot()
 	return &Txn{
 		manager:   m,
+		id:        m.nextTxn.Add(1),
 		isolation: level,
 		startTS:   snap.Timestamp(),
 		snapshot:  snap,
@@ -157,6 +171,7 @@ type writeOp struct {
 // dalamnya aman dibaca bersamaan dengan commit transaksi lain.
 type Txn struct {
 	manager   *Manager
+	id        uint64
 	isolation IsolationLevel
 	startTS   mvcc.Timestamp
 	snapshot  *mvcc.Snapshot // dipakai RepeatableRead; ReadCommitted membaca snapshot baru
@@ -258,6 +273,28 @@ func (t *Txn) Delete(key []byte) error {
 	return nil
 }
 
+// Lock meminta kunci pada key untuk transaksi ini. Mode LockShared
+// kompatibel dengan pembaca lain, sedangkan LockExclusive memerlukan akses
+// tunggal. Bila kunci tidak tersedia, policy menentukan apakah menunggu
+// (WaitBlock), gagal ErrLockNotAvailable (WaitNoWait), atau gagal
+// ErrLockSkipped (WaitSkipLocked). Deadlock yang melibatkan transaksi ini
+// membatalkan transaksi, melepas seluruh kuncinya, dan mengembalikan
+// ErrDeadlock. Seluruh kunci dilepas otomatis saat commit, rollback, atau
+// abort.
+func (t *Txn) Lock(ctx context.Context, key []byte, mode LockMode, policy WaitPolicy) error {
+	if t == nil || t.manager == nil || t.state != stateActive {
+		return ErrTxnClosed
+	}
+	if len(key) == 0 {
+		return ErrEmptyKey
+	}
+	err := t.manager.locks.Acquire(ctx, t.id, key, mode, policy)
+	if errors.Is(err, ErrDeadlock) {
+		t.abort()
+	}
+	return err
+}
+
 // Scan mengembalikan pasangan kunci/nilai yang terlihat transaksi dalam
 // rentang setengah-terbuka [lower, upper) terurut kunci menaik, termasuk
 // tulisan lokal yang menimpa atau menghapus baris snapshot.
@@ -319,6 +356,7 @@ func (t *Txn) Rollback() {
 		t.state = stateAborted
 		t.writes = nil
 		t.order = nil
+		t.releaseLocks()
 	}
 }
 
@@ -335,6 +373,8 @@ func (t *Txn) Commit() error {
 	if len(t.order) == 0 {
 		t.state = stateCommitted
 		t.writes = nil
+		t.order = nil
+		t.releaseLocks()
 		return nil
 	}
 
@@ -377,6 +417,7 @@ func (t *Txn) Commit() error {
 	t.state = stateCommitted
 	t.writes = nil
 	t.order = nil
+	t.releaseLocks()
 	return nil
 }
 
@@ -384,4 +425,11 @@ func (t *Txn) abort() {
 	t.state = stateAborted
 	t.writes = nil
 	t.order = nil
+	t.releaseLocks()
+}
+
+func (t *Txn) releaseLocks() {
+	if t != nil && t.manager != nil && t.manager.locks != nil && t.id != 0 {
+		t.manager.locks.Release(t.id)
+	}
 }

@@ -278,6 +278,27 @@ func (p *parser) parseSelect() *SelectStmt {
 			return stmt
 		}
 	}
+	if p.matchKeyword("FOR") {
+		lock := &LockClause{}
+		switch {
+		case p.matchKeyword("UPDATE"):
+			lock.Strength = "UPDATE"
+		case p.matchKeyword("SHARE"):
+			lock.Strength = "SHARE"
+		default:
+			p.fail("FOR hanya mendukung UPDATE atau SHARE, dapat %s", describeToken(p.cur()))
+			return stmt
+		}
+		if p.matchKeyword("NOWAIT") {
+			lock.Nowait = true
+		} else if p.matchKeyword("SKIP") {
+			if !p.expectKeyword("LOCKED") {
+				return stmt
+			}
+			lock.SkipLocked = true
+		}
+		stmt.Lock = lock
+	}
 	return stmt
 }
 

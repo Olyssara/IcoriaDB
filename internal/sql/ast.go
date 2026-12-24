@@ -155,6 +155,14 @@ type FromClause struct {
 	Joins []JoinClause
 }
 
+// LockClause klausa penguncian baris SELECT FOR UPDATE/SHARE beserta
+// kebijakan tunggunya. Strength bernilai "UPDATE" atau "SHARE".
+type LockClause struct {
+	Strength   string
+	Nowait     bool
+	SkipLocked bool
+}
+
 // SelectStmt pernyataan SELECT.
 type SelectStmt struct {
 	Distinct bool
@@ -166,6 +174,7 @@ type SelectStmt struct {
 	OrderBy  []OrderBy
 	Limit    Expr
 	Offset   Expr
+	Lock     *LockClause
 }
 
 func (*SelectStmt) stmtNode() {}
