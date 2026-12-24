@@ -114,16 +114,52 @@ perilaku transaksi (`ParseIsolationLevel`, `IsolationLevel.String`):
 |---|---|---|
 | `READ COMMITTED`, `READ UNCOMMITTED` | `ReadCommitted` | `Get`/`Scan` mengambil snapshot commit terbaru pada setiap operasi; read-your-writes tetap menimpa snapshot; konflik tulis tetap diperiksa terhadap snapshot awal transaksi |
 | `REPEATABLE READ`, `SNAPSHOT ISOLATION` | `RepeatableRead` | Satu snapshot dipakai seluruh transaksi (snapshot isolation / first-committer-wins) |
-| `SERIALIZABLE` | `Serializable` | Dikenali untuk pemetaan protokol, tetapi `BeginWithIsolation` menolak `ErrUnsupportedIsolation` sampai SSI tersedia |
+| `SERIALIZABLE` | `Serializable` | Snapshot isolation ditambah pelacakan read set dan validasi graf ketergantungan serialisasi saat commit (SSI); siklus dibatalkan dengan `ErrSerializationFailure` |
 
 `Manager.BeginWithIsolation(level)` memvalidasi level (`ErrInvalidIsolation`
-untuk nilai tak dikenal, `ErrUnsupportedIsolation` untuk `Serializable`) dan
-`Txn.IsolationLevel()` mengembalikan level aktif. `Manager.Begin()` tetap
-setara `RepeatableRead` agar perilaku snapshot isolation sebelumnya tidak
-berubah. `READ UNCOMMITTED` dipetakan ke `ReadCommitted` mengikuti perilaku
-umum PostgreSQL. Pemetaan ke SQLSTATE protokol (`ErrWriteConflict` sebagai
-kelas serialization failure `40001`) dilakukan lapisan wire di Fase 5.
-Lihat [ADR-0036](DECISIONS.md).
+untuk nilai tak dikenal) dan `Txn.IsolationLevel()` mengembalikan level aktif.
+`Manager.Begin()` tetap setara `RepeatableRead` agar perilaku snapshot
+isolation sebelumnya tidak berubah. `READ UNCOMMITTED` dipetakan ke
+`ReadCommitted` mengikuti perilaku umum PostgreSQL. Seluruh level yang dikenal
+dapat dimulai; `ErrUnsupportedIsolation` dipertahankan untuk kompatibilitas API.
+Pemetaan ke SQLSTATE protokol (`ErrWriteConflict`/`ErrSerializationFailure`
+sebagai kelas serialization failure `40001`) dilakukan lapisan wire di Fase 5.
+Lihat [ADR-0036](DECISIONS.md) dan [ADR-0038](DECISIONS.md).
+
+## SSI untuk SERIALIZABLE
+
+Transaksi `Serializable` memakai snapshot `RepeatableRead` ditambah pelacakan
+read set dan validasi graf ketergantungan serialisasi saat commit
+(*Serializable Snapshot Isolation* berbasis graf konflik):
+
+- `Get` mencatat kunci yang dibaca (termasuk kunci yang tidak ditemukan/tombstone)
+  ke read set; `Scan` mencatat rentang setengah-terbuka `[lower, upper)` yang
+  dibaca, sehingga kunci baru yang muncul di rentang tersebut juga dianggap
+  berkonflik. Pembacaan yang dilayani tulisan lokal tidak menambah read set.
+  Batas rentang disalin saat `Scan` sehingga mutasi buffer pemanggil tidak
+  memengaruhi validasi.
+- Setiap transaksi `Serializable` yang commit direkam di `Manager` bersama
+  `startTS`, `commitTS` (nol untuk transaksi hanya-baca), read set, dan write
+  set. Saat commit, manajer membentuk graf ketergantungan atas record yang
+  dipertahankan ditambah record baru, lalu menolak commit dengan
+  `ErrSerializationFailure` bila terbentuk siklus. Tulisan tidak diterapkan,
+  transaksi menjadi *aborted*, kunci dilepas, dan registry dibersihkan.
+- Tepi graf mengikuti konflik serialisasi: *write-read* (penulis commit sebelum
+  snapshot pembaca dan pembaca membaca kuncinya), *write-write* (dua penulis
+  kunci sama dalam urutan commit), dan *read-write* (pembaca melihat versi
+  sebelum penulis menulis kunci yang dibacanya). Kombinasi ini menangkap
+  *write skew* dua transaksi, anomali read-only, serta siklus yang melibatkan
+  `Scan`/kunci absen, sementara transaksi yang dapat diserialkan tetap commit.
+- First-committer-wins tetap berlaku untuk konflik tulis-menulis kunci yang
+  sama; transaksi tanpa tulisan divalidasi terhadap graf yang sama tetapi tidak
+  mengalokasikan timestamp. Pemangkasan `pruneSSILocked` mempertahankan record yang
+  dapat dicapai dari penulis yang commit setelah snapshot transaksi
+  `Serializable` aktif dan membuang record lain agar pemakaian memori tidak
+  tumbuh tanpa batas.
+- SSI hanya berlaku di antara transaksi `Serializable`; transaksi `ReadCommitted`
+  dan `RepeatableRead` tetap memakai perilaku snapshot isolation masing-masing
+  dan tidak ikut divalidasi sebagai bagian graf. Lihat
+  [ADR-0038](DECISIONS.md).
 
 ## Lock manager dan penguncian baris SELECT
 
@@ -177,9 +213,9 @@ yang berbagi lock manager, tetapi belum mengubah isolasi baca/tulis SQL.
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
 lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
 ke engine LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot
-belum memiliki pin/watermark untuk GC, transaksi belum memiliki read-set
-tracking/SSI atau savepoint, dan `SERIALIZABLE` belum dapat dimulai.
-`SELECT FOR UPDATE` belum mendukung JOIN, subquery, `OF tabel`, atau multi-tabel,
-dan lock manager belum dipersistenkan. Lihat [ADR-0033](DECISIONS.md),
-[ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md),
-[ADR-0036](DECISIONS.md), dan [ADR-0037](DECISIONS.md).
+belum memiliki pin/watermark untuk GC, transaksi belum memiliki savepoint,
+dan record SSI masih disimpan di memori proses. `SELECT FOR UPDATE` belum
+mendukung JOIN, subquery, `OF tabel`, atau multi-tabel, dan lock manager belum
+dipersistenkan. Lihat [ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
+[ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md), [ADR-0037](DECISIONS.md),
+dan [ADR-0038](DECISIONS.md).

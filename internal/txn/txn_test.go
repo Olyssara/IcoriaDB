@@ -454,15 +454,13 @@ func TestManager_beginWithIsolation_validasi(t *testing.T) {
 			t.Fatalf("BeginWithIsolation(%d) = %v, %v; mau ErrInvalidIsolation", level, tx, err)
 		}
 	}
-	if tx, err := m.BeginWithIsolation(Serializable); tx != nil || !errors.Is(err, ErrUnsupportedIsolation) {
-		t.Fatalf("BeginWithIsolation(Serializable) = %v, %v; mau ErrUnsupportedIsolation", tx, err)
-	}
 	for _, tc := range []struct {
 		level IsolationLevel
 		want  string
 	}{
 		{ReadCommitted, "read committed"},
 		{RepeatableRead, "repeatable read"},
+		{Serializable, "serializable"},
 	} {
 		tx, err := m.BeginWithIsolation(tc.level)
 		if err != nil {

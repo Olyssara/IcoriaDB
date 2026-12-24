@@ -26,8 +26,12 @@ var (
 	// ErrInvalidIsolation menandai nama/level isolasi yang tidak dikenal.
 	ErrInvalidIsolation = errors.New("txn: level isolasi tidak dikenal")
 	// ErrUnsupportedIsolation menandai level isolasi yang dikenali tetapi
-	// implementasinya belum tersedia (SERIALIZABLE menunggu SSI).
+	// implementasinya belum tersedia. Seluruh level yang dikenal saat ini
+	// sudah dapat dimulai; error dipertahankan untuk kompatibilitas API.
 	ErrUnsupportedIsolation = errors.New("txn: level isolasi belum didukung")
+	// ErrSerializationFailure menandai transaksi SERIALIZABLE yang dibatalkan
+	// karena akan membentuk siklus ketergantungan serialisasi (SSI).
+	ErrSerializationFailure = errors.New("txn: kegagalan serialisasi")
 )
 
 // IsolationLevel level isolasi transaksi yang dipetakan dari nama SQL dan
@@ -42,8 +46,9 @@ const (
 	// RepeatableRead memakai satu snapshot untuk seluruh transaksi
 	// (snapshot isolation / first-committer-wins).
 	RepeatableRead
-	// Serializable dikenali untuk pemetaan protokol tetapi belum didukung
-	// sampai implementasi SSI tersedia.
+	// Serializable memakai snapshot isolation dengan pelacakan read set
+	// (key dan rentang Scan) serta validasi graf ketergantungan serialisasi
+	// saat commit (SSI); transaksi yang membentuk siklus dibatalkan.
 	Serializable
 )
 
@@ -88,6 +93,10 @@ type Manager struct {
 	locks    *LockManager
 	commitMu sync.Mutex
 	nextTxn  atomic.Uint64
+
+	ssiMu        sync.Mutex
+	ssiActive    map[uint64]mvcc.Timestamp
+	ssiCommitted []*ssiRecord
 }
 
 // NewManager membuat Manager dengan store kosong. clock nil memakai jam
@@ -97,9 +106,10 @@ func NewManager(clock *mvcc.Clock) *Manager {
 		clock = mvcc.NewClock(nil)
 	}
 	return &Manager{
-		clock: clock,
-		store: mvcc.NewStore(),
-		locks: NewLockManager(),
+		clock:     clock,
+		store:     mvcc.NewStore(),
+		locks:     NewLockManager(),
+		ssiActive: make(map[uint64]mvcc.Timestamp),
 	}
 }
 
@@ -130,14 +140,28 @@ func (m *Manager) Begin() *Txn {
 }
 
 // BeginWithIsolation memulai transaksi dengan level isolasi tertentu.
-// Serializable dikenali untuk pemetaan protokol tetapi ditolak
-// ErrUnsupportedIsolation sampai SSI tersedia; nilai lain ditolak
-// ErrInvalidIsolation.
+// Serializable memakai snapshot RepeatableRead ditambah pelacakan read set
+// dan validasi SSI saat commit. Nilai tak dikenal ditolak ErrInvalidIsolation.
 func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 	switch level {
 	case ReadCommitted, RepeatableRead:
 	case Serializable:
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedIsolation, level)
+		// Snapshot dan registrasi aktif harus atomik terhadap commit
+		// Serializable agar record yang dipangkas prune tidak dibutuhkan
+		// oleh transaksi yang baru mendaftar.
+		m.ssiMu.Lock()
+		snap := m.store.Snapshot()
+		tx := &Txn{
+			manager:   m,
+			id:        m.nextTxn.Add(1),
+			isolation: level,
+			startTS:   snap.Timestamp(),
+			snapshot:  snap,
+			writes:    make(map[string]writeOp),
+		}
+		m.ssiActive[tx.id] = tx.startTS
+		m.ssiMu.Unlock()
+		return tx, nil
 	default:
 		return nil, fmt.Errorf("%w: %d", ErrInvalidIsolation, level)
 	}
@@ -174,11 +198,16 @@ type Txn struct {
 	id        uint64
 	isolation IsolationLevel
 	startTS   mvcc.Timestamp
-	snapshot  *mvcc.Snapshot // dipakai RepeatableRead; ReadCommitted membaca snapshot baru
+	snapshot  *mvcc.Snapshot // dipakai RepeatableRead/Serializable; ReadCommitted membaca snapshot baru
 	writes    map[string]writeOp
 	order     []string
 	state     txnState
 	commitTS  mvcc.Timestamp
+
+	// readKeys/readRanges hanya diisi dan diakses oleh goroutine pemilik
+	// transaksi; setelah commit record-nya menjadi immutable di Manager.
+	readKeys   map[string]struct{}
+	readRanges []ssiRange
 }
 
 // IsolationLevel mengembalikan level isolasi transaksi.
@@ -230,7 +259,11 @@ func (t *Txn) Get(key []byte) ([]byte, error) {
 		}
 		return append([]byte(nil), op.value...), nil
 	}
-	return t.readSnapshot().Get(key)
+	val, err := t.readSnapshot().Get(key)
+	if err == nil || errors.Is(err, mvcc.ErrNotFound) {
+		t.recordReadKey(key)
+	}
+	return val, err
 }
 
 // Set menyangga penulisan nilai pada transaksi. Nilai kosong sah dan
@@ -309,6 +342,7 @@ func (t *Txn) Scan(lower, upper []byte) ([]mvcc.KeyValue, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.recordReadRange(lower, upper)
 	if len(t.order) == 0 {
 		return base, nil
 	}
@@ -353,10 +387,7 @@ func (t *Txn) Rollback() {
 		return
 	}
 	if t.state == stateActive {
-		t.state = stateAborted
-		t.writes = nil
-		t.order = nil
-		t.releaseLocks()
+		t.abort()
 	}
 }
 
@@ -364,11 +395,16 @@ func (t *Txn) Rollback() {
 // menulis, setiap kunci yang ditulis diperiksa terhadap versi terbaru:
 // versi dengan timestamp lebih besar dari snapshot berarti transaksi lain
 // sudah commit lebih dulu, sehingga commit gagal ErrWriteConflict tanpa
-// menulis apa pun dan transaksi menjadi aborted. Transaksi tanpa tulisan
-// selesai tanpa mengalokasikan timestamp.
+// menulis apa pun dan transaksi menjadi aborted. Transaksi Serializable
+// juga memvalidasi graf ketergantungan serialisasi dan gagal
+// ErrSerializationFailure bila akan membentuk siklus. Transaksi tanpa
+// tulisan selesai tanpa mengalokasikan timestamp.
 func (t *Txn) Commit() error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
+	}
+	if t.isolation == Serializable {
+		return t.commitSerializable()
 	}
 	if len(t.order) == 0 {
 		t.state = stateCommitted
@@ -421,7 +457,90 @@ func (t *Txn) Commit() error {
 	return nil
 }
 
+// commitSerializable menjalankan commit transaksi SERIALIZABLE di bawah
+// commitMu lalu ssiMu. Validasi graf dilakukan sebelum store.Commit sehingga
+// kegagalan SSI tidak meninggalkan tulisan sebagian.
+func (t *Txn) commitSerializable() error {
+	m := t.manager
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
+
+	m.ssiMu.Lock()
+	if t.state != stateActive {
+		m.ssiMu.Unlock()
+		return ErrTxnClosed
+	}
+	fail := func(err error) error {
+		t.ssiAbortLocked(m)
+		m.ssiMu.Unlock()
+		t.releaseLocks()
+		return err
+	}
+
+	snapTS := t.startTS
+	for _, k := range t.order {
+		latest, ok := m.store.LatestTimestamp([]byte(k))
+		if ok && latest > snapTS {
+			return fail(fmt.Errorf("%w: snapshot=%s versi terbaru=%s",
+				ErrWriteConflict, snapTS, latest))
+		}
+	}
+
+	hasWrites := len(t.order) > 0
+	var ts mvcc.Timestamp
+	if hasWrites {
+		var err error
+		ts, err = m.clock.Now()
+		if err != nil {
+			return fail(fmt.Errorf("txn: ambil timestamp commit: %w", err))
+		}
+	}
+	record := t.newSSIRecord(ts)
+	records := make([]*ssiRecord, len(m.ssiCommitted)+1)
+	copy(records, m.ssiCommitted)
+	records[len(m.ssiCommitted)] = record
+	if hasSSICycle(records) {
+		return fail(fmt.Errorf("%w: transaksi=%d", ErrSerializationFailure, t.id))
+	}
+
+	if hasWrites {
+		mutations := make([]mvcc.Mutation, 0, len(t.order))
+		for _, k := range t.order {
+			op := t.writes[k]
+			if op.deleted {
+				mutations = append(mutations, mvcc.Delete(op.key))
+				continue
+			}
+			mutations = append(mutations, mvcc.Put(op.key, op.value))
+		}
+		if err := m.store.Commit(ts, mutations); err != nil {
+			return fail(fmt.Errorf("txn: commit: %w", err))
+		}
+	}
+
+	m.ssiCommitted = append(m.ssiCommitted, record)
+	t.commitTS = ts
+	t.state = stateCommitted
+	t.writes = nil
+	t.order = nil
+	t.readKeys = nil
+	t.readRanges = nil
+	delete(m.ssiActive, t.id)
+	m.pruneSSILocked()
+	m.ssiMu.Unlock()
+	t.releaseLocks()
+	return nil
+}
+
 func (t *Txn) abort() {
+	if t != nil && t.manager != nil && t.isolation == Serializable && t.id != 0 {
+		m := t.manager
+		m.ssiMu.Lock()
+		t.ssiAbortLocked(m)
+		m.ssiMu.Unlock()
+		t.releaseLocks()
+		return
+	}
 	t.state = stateAborted
 	t.writes = nil
 	t.order = nil
