@@ -275,6 +275,38 @@ kandidat hasil query yang dikunci. Eksekusi SQL masih memakai store data
 terpisah dari `internal/txn.Txn`; penguncian melindungi baris antar-session
 yang berbagi lock manager, tetapi belum mengubah isolasi baca/tulis SQL.
 
+## Checker isolasi dan history acak
+
+`internal/txn/isolation.go` menyediakan checker history transaksi untuk
+menguji implementasi di atas `Manager` sekaligus menjadi oracle pengujian
+isolasi (ADR-0041):
+
+- `HistoryEvent` merekam `Begin`, `Read` (nilai/tidak ditemukan), `Write`
+  (nilai atau tombstone), `Scan` (rentang dan baris), `Commit`, serta `Abort`
+  dalam satu total order. `CheckHistory(events, level)` memvalidasi struktur
+  history dan mengembalikan daftar `Anomaly` deterministik; history bersih
+  menghasilkan daftar kosong.
+- Pemeriksaan baca membandingkan setiap `Get`/`Scan` dengan snapshot yang
+  seharusnya terlihat: commit sebelum `Begin` untuk `RepeatableRead` dan
+  `Serializable`, atau commit terbaru sebelum setiap operasi baca untuk
+  `ReadCommitted`; tulisan lokal transaksi (read-your-writes) di-overlay pada
+  snapshot dan rentang `Scan`. `CheckHistory` mendeteksi dirty read (nilai
+  tulisan transaksi lain yang belum commit/abort), non-repeatable read,
+  phantom read, read skew, dan pelanggaran first-committer-wins
+  (`AnomalyWriteConflict`) pada semua level.
+- Untuk `Serializable`, checker membangun graf ketergantungan serialisasi
+  (write-read, write-write, dan read-write termasuk rentang `Scan`) atas
+  transaksi yang commit lalu melaporkan `AnomalySerializationCycle` bila ada
+  siklus; write skew dan anomali read-only tetap diizinkan pada
+  `RepeatableRead` karena merupakan perilaku sah snapshot isolation.
+- Uji `TestTxn_randomHistorySesuaiLevelIsolasi` menjalankan history acak
+  deterministik ber-seed (`env.Sim`, `env.Rand`) dengan beberapa transaksi
+  aktif, campuran `Get`/`Scan`/`Set`/`Delete`, commit/rollback/konflik, dan GC
+  berkala untuk `ReadCommitted`, `RepeatableRead`, serta `Serializable`, lalu
+  memastikan `CheckHistory` tidak menemukan anomali. Uji unit terpisah
+  membuktikan setiap jenis anomali dan history tidak valid memang terdeteksi
+  sehingga checker tidak sekadar selalu lulus.
+
 ### Batasan saat ini
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
@@ -286,5 +318,5 @@ dan belum dipersistenkan. `SELECT FOR UPDATE` belum mendukung JOIN, subquery,
 `OF tabel`, atau multi-tabel, dan lock manager belum dipersistenkan. Lihat
 [ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
 [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md), [ADR-0037](DECISIONS.md),
-[ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md), dan
-[ADR-0040](DECISIONS.md).
+[ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
+[ADR-0040](DECISIONS.md), dan [ADR-0041](DECISIONS.md).
