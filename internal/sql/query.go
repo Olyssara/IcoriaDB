@@ -425,6 +425,9 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 	if stmt == nil {
 		return nil, errs.New("IC3001", "SELECT nil", nil)
 	}
+	if err := s.validateSelectLock(stmt); err != nil {
+		return nil, err
+	}
 	src, err := s.buildFrom(ctx, stmt.From, stmt.Where, params)
 	if err != nil {
 		return nil, err
@@ -475,6 +478,7 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 	type outRow struct {
 		vals  []Value
 		order []Value
+		env   *rowEnv
 	}
 	out := make([]outRow, 0, len(filtered))
 
@@ -492,7 +496,7 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 			}
 			vals[i] = v
 		}
-		out = append(out, outRow{vals: vals})
+		out = append(out, outRow{vals: vals, env: env})
 		if len(stmt.OrderBy) > 0 {
 			aliases := make(map[string]Value, len(columns))
 			for i, name := range columns {
@@ -647,13 +651,38 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 			return nil, err
 		}
 	}
-	if offset >= int64(len(out)) {
-		out = out[:0]
+	if stmt.Lock != nil {
+		locked := make([]outRow, 0, len(out))
+		skip := offset
+		admitted := int64(0)
+		for _, r := range out {
+			if limit >= 0 && admitted >= limit {
+				break
+			}
+			ok, err := s.lockSelectRow(ctx, r.env, stmt.Lock)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			if skip > 0 {
+				skip--
+				continue
+			}
+			locked = append(locked, r)
+			admitted++
+		}
+		out = locked
 	} else {
-		out = out[offset:]
-	}
-	if limit >= 0 && int64(len(out)) > limit {
-		out = out[:limit]
+		if offset >= int64(len(out)) {
+			out = out[:0]
+		} else {
+			out = out[offset:]
+		}
+		if limit >= 0 && int64(len(out)) > limit {
+			out = out[:limit]
+		}
 	}
 
 	res := &Result{Columns: columns, Rows: make([][]Value, len(out))}
