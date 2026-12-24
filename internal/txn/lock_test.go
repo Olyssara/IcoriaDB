@@ -219,7 +219,8 @@ func TestTxn_lockSkipLockedNowaitDanValidasi(t *testing.T) {
 	}
 	mustCommit(t, tx3)
 
-	if err := tx1.Lock(nil, []byte("k"), LockExclusive, WaitBlock); err != nil {
+	var nilCtx context.Context
+	if err := tx1.Lock(nilCtx, []byte("k"), LockExclusive, WaitBlock); err != nil {
 		t.Fatalf("Lock context nil = %v", err)
 	}
 	if err := tx1.Lock(ctx, nil, LockExclusive, WaitBlock); !errors.Is(err, ErrEmptyKey) {
