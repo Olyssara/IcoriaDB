@@ -103,15 +103,34 @@ dengan isolasi **snapshot isolation** dan aturan **first-committer-wins**.
 
 Snapshot isolation ini murni berbasis kunci yang ditulis: konflik hanya
 terdeteksi pada *write-write* terhadap kunci yang sama, sehingga *write skew*
-masih mungkin terjadi. Pelacakan read set/SSI, pemetaan level isolasi
-`READ COMMITTED`/`REPEATABLE READ`, lock manager, dan savepoint menyusul pada
-item berikutnya. Lihat [ADR-0035](DECISIONS.md).
+masih mungkin terjadi. Lihat [ADR-0035](DECISIONS.md).
+
+## Level isolasi dan pemetaan protokol
+
+`IsolationLevel` di `internal/txn` memetakan nama level SQL/protokol ke
+perilaku transaksi (`ParseIsolationLevel`, `IsolationLevel.String`):
+
+| Nama SQL/protokol | Level internal | Perilaku |
+|---|---|---|
+| `READ COMMITTED`, `READ UNCOMMITTED` | `ReadCommitted` | `Get`/`Scan` mengambil snapshot commit terbaru pada setiap operasi; read-your-writes tetap menimpa snapshot; konflik tulis tetap diperiksa terhadap snapshot awal transaksi |
+| `REPEATABLE READ`, `SNAPSHOT ISOLATION` | `RepeatableRead` | Satu snapshot dipakai seluruh transaksi (snapshot isolation / first-committer-wins) |
+| `SERIALIZABLE` | `Serializable` | Dikenali untuk pemetaan protokol, tetapi `BeginWithIsolation` menolak `ErrUnsupportedIsolation` sampai SSI tersedia |
+
+`Manager.BeginWithIsolation(level)` memvalidasi level (`ErrInvalidIsolation`
+untuk nilai tak dikenal, `ErrUnsupportedIsolation` untuk `Serializable`) dan
+`Txn.IsolationLevel()` mengembalikan level aktif. `Manager.Begin()` tetap
+setara `RepeatableRead` agar perilaku snapshot isolation sebelumnya tidak
+berubah. `READ UNCOMMITTED` dipetakan ke `ReadCommitted` mengikuti perilaku
+umum PostgreSQL. Pemetaan ke SQLSTATE protokol (`ErrWriteConflict` sebagai
+kelas serialization failure `40001`) dilakukan lapisan wire di Fase 5.
+Lihat [ADR-0036](DECISIONS.md).
 
 ### Batasan saat ini
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
 lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
 ke engine LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot
-belum memiliki pin/watermark untuk GC, dan transaksi belum memiliki read-set
-tracking/SSI, lock, atau savepoint. Lihat [ADR-0033](DECISIONS.md),
-[ADR-0034](DECISIONS.md), dan [ADR-0035](DECISIONS.md).
+belum memiliki pin/watermark untuk GC, transaksi belum memiliki read-set
+tracking/SSI, lock, atau savepoint, dan `SERIALIZABLE` belum dapat dimulai.
+Lihat [ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
+[ADR-0035](DECISIONS.md), dan [ADR-0036](DECISIONS.md).
