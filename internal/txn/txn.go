@@ -122,7 +122,9 @@ func (m *Manager) LockManager() *LockManager {
 }
 
 // Snapshot mengembalikan snapshot state terbaru untuk pembacaan di luar
-// transaksi. Snapshot tidak berubah oleh commit berikutnya.
+// transaksi. Snapshot tidak berubah oleh commit berikutnya, tetapi pemanggil
+// yang ingin membacanya melewati GC harus meminnya lewat Store.Pin atau
+// memakai mvcc.Store.SnapshotPinned.
 func (m *Manager) Snapshot() *mvcc.Snapshot {
 	return m.store.Snapshot()
 }
@@ -130,6 +132,25 @@ func (m *Manager) Snapshot() *mvcc.Snapshot {
 // LastCommit mengembalikan timestamp commit terakhir (nol bila kosong).
 func (m *Manager) LastCommit() mvcc.Timestamp {
 	return m.store.LastCommit()
+}
+
+// GC menjalankan garbage collection versi MVCC. Transaksi aktif memin
+// snapshot awal mereka sehingga versi yang masih dibutuhkan tidak dibuang;
+// watermark berhenti pada snapshot aktif tertua dan maju setelah transaksi
+// selesai.
+func (m *Manager) GC() (mvcc.GCStats, error) {
+	if m == nil || m.store == nil {
+		return mvcc.GCStats{}, nil
+	}
+	return m.store.GC()
+}
+
+// GCWatermark mengembalikan watermark GC terakhir yang diterapkan.
+func (m *Manager) GCWatermark() mvcc.Timestamp {
+	if m == nil || m.store == nil {
+		return 0
+	}
+	return m.store.GCWatermark()
 }
 
 // Begin memulai transaksi snapshot isolation (RepeatableRead), perilaku
@@ -146,11 +167,15 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 	switch level {
 	case ReadCommitted, RepeatableRead:
 	case Serializable:
-		// Snapshot dan registrasi aktif harus atomik terhadap commit
-		// Serializable agar record yang dipangkas prune tidak dibutuhkan
-		// oleh transaksi yang baru mendaftar.
+		// Snapshot, pin GC, dan registrasi aktif harus atomik terhadap
+		// commit Serializable agar record yang dipangkas prune tidak
+		// dibutuhkan oleh transaksi yang baru mendaftar.
 		m.ssiMu.Lock()
-		snap := m.store.Snapshot()
+		snap, unpin, err := m.store.SnapshotPinned()
+		if err != nil {
+			m.ssiMu.Unlock()
+			return nil, fmt.Errorf("txn: pin snapshot: %w", err)
+		}
 		tx := &Txn{
 			manager:   m,
 			id:        m.nextTxn.Add(1),
@@ -158,6 +183,7 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 			startTS:   snap.Timestamp(),
 			snapshot:  snap,
 			writes:    make(map[string]writeOp),
+			unpin:     unpin,
 		}
 		m.ssiActive[tx.id] = tx.startTS
 		m.ssiMu.Unlock()
@@ -165,7 +191,10 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 	default:
 		return nil, fmt.Errorf("%w: %d", ErrInvalidIsolation, level)
 	}
-	snap := m.store.Snapshot()
+	snap, unpin, err := m.store.SnapshotPinned()
+	if err != nil {
+		return nil, fmt.Errorf("txn: pin snapshot: %w", err)
+	}
 	return &Txn{
 		manager:   m,
 		id:        m.nextTxn.Add(1),
@@ -173,6 +202,7 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 		startTS:   snap.Timestamp(),
 		snapshot:  snap,
 		writes:    make(map[string]writeOp),
+		unpin:     unpin,
 	}, nil
 }
 
@@ -211,6 +241,9 @@ type Txn struct {
 
 	// savepoints adalah stack savepoint aktif (nama terbaru di akhir).
 	savepoints []savepoint
+
+	// unpin melepas pin snapshot awal di mvcc.Store saat transaksi selesai.
+	unpin func()
 }
 
 // IsolationLevel mengembalikan level isolasi transaksi.
@@ -414,7 +447,7 @@ func (t *Txn) Commit() error {
 		t.writes = nil
 		t.order = nil
 		t.savepoints = nil
-		t.releaseLocks()
+		t.releaseResources()
 		return nil
 	}
 
@@ -458,7 +491,7 @@ func (t *Txn) Commit() error {
 	t.writes = nil
 	t.order = nil
 	t.savepoints = nil
-	t.releaseLocks()
+	t.releaseResources()
 	return nil
 }
 
@@ -478,7 +511,7 @@ func (t *Txn) commitSerializable() error {
 	fail := func(err error) error {
 		t.ssiAbortLocked(m)
 		m.ssiMu.Unlock()
-		t.releaseLocks()
+		t.releaseResources()
 		return err
 	}
 
@@ -534,7 +567,7 @@ func (t *Txn) commitSerializable() error {
 	delete(m.ssiActive, t.id)
 	m.pruneSSILocked()
 	m.ssiMu.Unlock()
-	t.releaseLocks()
+	t.releaseResources()
 	return nil
 }
 
@@ -544,18 +577,30 @@ func (t *Txn) abort() {
 		m.ssiMu.Lock()
 		t.ssiAbortLocked(m)
 		m.ssiMu.Unlock()
-		t.releaseLocks()
+		t.releaseResources()
 		return
 	}
 	t.state = stateAborted
 	t.writes = nil
 	t.order = nil
 	t.savepoints = nil
+	t.releaseResources()
+}
+
+func (t *Txn) releaseResources() {
 	t.releaseLocks()
+	t.releasePin()
 }
 
 func (t *Txn) releaseLocks() {
 	if t != nil && t.manager != nil && t.manager.locks != nil && t.id != 0 {
 		t.manager.locks.Release(t.id)
+	}
+}
+
+func (t *Txn) releasePin() {
+	if t != nil && t.unpin != nil {
+		t.unpin()
+		t.unpin = nil
 	}
 }

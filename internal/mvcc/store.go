@@ -58,11 +58,21 @@ type Store struct {
 	mu         sync.RWMutex
 	versions   map[string][]Version // per kunci, timestamp naik ketat
 	lastCommit Timestamp
+
+	// gcWatermark adalah ambang GC terakhir yang diterapkan; versi lebih tua
+	// dari versi basis pada ambang ini boleh sudah dipadatkan. pins mencatat
+	// timestamp snapshot aktif agar GC tidak melewatinya.
+	gcWatermark Timestamp
+	pins        map[uint64]Timestamp
+	nextPin     uint64
 }
 
 // NewStore membuat Store MVCC kosong.
 func NewStore() *Store {
-	return &Store{versions: make(map[string][]Version)}
+	return &Store{
+		versions: make(map[string][]Version),
+		pins:     make(map[uint64]Timestamp),
+	}
 }
 
 // Commit menerapkan seluruh mutasi secara atomik pada ts. ts harus lebih
@@ -141,10 +151,13 @@ func (s *Store) Snapshot() *Snapshot {
 // ts tidak boleh melewati commit terakhir.
 func (s *Store) SnapshotAt(ts Timestamp) (*Snapshot, error) {
 	s.mu.RLock()
-	last := s.lastCommit
+	last, wm := s.lastCommit, s.gcWatermark
 	s.mu.RUnlock()
 	if ts > last {
 		return nil, fmt.Errorf("%w: snapshot=%s terakhir=%s", ErrSnapshotFuture, ts, last)
+	}
+	if ts < wm {
+		return nil, fmt.Errorf("%w: snapshot=%s watermark=%s", ErrSnapshotTooOld, ts, wm)
 	}
 	return &Snapshot{store: s, ts: ts}, nil
 }
