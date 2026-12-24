@@ -45,14 +45,6 @@ func kv(k, v string) mvcc.KeyValue {
 	return mvcc.KeyValue{Key: []byte(k), Value: []byte(v)}
 }
 
-func anomalyKinds(anomalies []Anomaly) map[AnomalyKind]int {
-	out := make(map[AnomalyKind]int)
-	for _, a := range anomalies {
-		out[a.Kind]++
-	}
-	return out
-}
-
 func requireAnomaly(t *testing.T, anomalies []Anomaly, kind AnomalyKind) {
 	t.Helper()
 	for _, a := range anomalies {
