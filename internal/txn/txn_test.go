@@ -414,3 +414,166 @@ func TestTxn_managerNonAktifDanNol(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIsolationLevel_parseDanString(t *testing.T) {
+	cases := []struct {
+		name string
+		want IsolationLevel
+	}{
+		{"READ COMMITTED", ReadCommitted},
+		{"  read   committed ", ReadCommitted},
+		{"READ UNCOMMITTED", ReadCommitted},
+		{"repeatable read", RepeatableRead},
+		{"snapshot isolation", RepeatableRead},
+		{"SERIALIZABLE", Serializable},
+	}
+	for _, tc := range cases {
+		got, err := ParseIsolationLevel(tc.name)
+		if err != nil {
+			t.Fatalf("ParseIsolationLevel(%q) error: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ParseIsolationLevel(%q) = %v, mau %v", tc.name, got, tc.want)
+		}
+		if got.String() != tc.want.String() {
+			t.Fatalf("String(%v) = %q", got, got.String())
+		}
+	}
+	if _, err := ParseIsolationLevel("bogus"); !errors.Is(err, ErrInvalidIsolation) {
+		t.Fatalf("parse bogus = %v, mau ErrInvalidIsolation", err)
+	}
+	if got := IsolationLevel(0).String(); got != "invalid" {
+		t.Fatalf("String(0) = %q", got)
+	}
+}
+
+func TestManager_beginWithIsolation_validasi(t *testing.T) {
+	m := newTestManager(7)
+	for _, level := range []IsolationLevel{0, 99} {
+		if tx, err := m.BeginWithIsolation(level); tx != nil || !errors.Is(err, ErrInvalidIsolation) {
+			t.Fatalf("BeginWithIsolation(%d) = %v, %v; mau ErrInvalidIsolation", level, tx, err)
+		}
+	}
+	if tx, err := m.BeginWithIsolation(Serializable); tx != nil || !errors.Is(err, ErrUnsupportedIsolation) {
+		t.Fatalf("BeginWithIsolation(Serializable) = %v, %v; mau ErrUnsupportedIsolation", tx, err)
+	}
+	for _, tc := range []struct {
+		level IsolationLevel
+		want  string
+	}{
+		{ReadCommitted, "read committed"},
+		{RepeatableRead, "repeatable read"},
+	} {
+		tx, err := m.BeginWithIsolation(tc.level)
+		if err != nil {
+			t.Fatalf("BeginWithIsolation(%s) error: %v", tc.level, err)
+		}
+		if tx.IsolationLevel() != tc.level {
+			t.Fatalf("IsolationLevel() = %v, mau %v", tx.IsolationLevel(), tc.level)
+		}
+		if tx.IsolationLevel().String() != tc.want {
+			t.Fatalf("String = %q, mau %q", tx.IsolationLevel().String(), tc.want)
+		}
+	}
+	if got := m.Begin().IsolationLevel(); got != RepeatableRead {
+		t.Fatalf("Begin() default = %v, mau RepeatableRead", got)
+	}
+	var nilTx *Txn
+	if nilTx.IsolationLevel() != 0 {
+		t.Fatalf("IsolationLevel txn nil = %v", nilTx.IsolationLevel())
+	}
+}
+
+func TestTxn_readCommitted_melihatCommitAntarOperasi(t *testing.T) {
+	m := newTestManager(8)
+	setup := m.Begin()
+	mustSet(t, setup, "x", "1")
+	mustCommit(t, setup)
+
+	rc, err := m.BeginWithIsolation(ReadCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := m.Begin()
+	startRC := rc.SnapshotTimestamp()
+	mustGet(t, rc, "x", "1")
+	mustGet(t, rr, "x", "1")
+
+	writer := m.Begin()
+	mustSet(t, writer, "x", "2")
+	mustSet(t, writer, "y", "10")
+	mustCommit(t, writer)
+
+	// READ COMMITTED melihat commit baru pada Get/Scan berikutnya.
+	mustGet(t, rc, "x", "2")
+	mustGet(t, rr, "x", "1")
+	rowsRC, err := rc.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rowsRC) != 2 || string(rowsRC[0].Key) != "x" || string(rowsRC[0].Value) != "2" ||
+		string(rowsRC[1].Key) != "y" || string(rowsRC[1].Value) != "10" {
+		t.Fatalf("Scan RC = %#v", rowsRC)
+	}
+	rowsRR, err := rr.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rowsRR) != 1 || string(rowsRR[0].Key) != "x" || string(rowsRR[0].Value) != "1" {
+		t.Fatalf("Scan RR = %#v", rowsRR)
+	}
+	// READ COMMITTED tetap memakai snapshot awal sebagai titik konflik tulis,
+	// sedangkan read-your-writes menimpa snapshot baru pada kunci lokal.
+	mustSet(t, rc, "z", "3")
+	writer2 := m.Begin()
+	mustSet(t, writer2, "x", "4")
+	mustCommit(t, writer2)
+	mustGet(t, rc, "x", "4")
+	mustGet(t, rc, "z", "3")
+	if rc.SnapshotTimestamp() != startRC {
+		t.Fatalf("SnapshotTimestamp RC berubah: %s -> %s", startRC, rc.SnapshotTimestamp())
+	}
+	mustCommit(t, rc)
+
+	check := m.Begin()
+	mustGet(t, check, "x", "4")
+	mustGet(t, check, "y", "10")
+	mustGet(t, check, "z", "3")
+}
+
+func TestTxn_readCommitted_konflikTetapTerhadapSnapshotAwal(t *testing.T) {
+	m := newTestManager(9)
+	setup := m.Begin()
+	mustSet(t, setup, "k", "0")
+	mustCommit(t, setup)
+
+	rc1, err := m.BeginWithIsolation(ReadCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc2, err := m.BeginWithIsolation(ReadCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSet(t, rc1, "k", "1")
+	mustCommit(t, rc1)
+
+	// rc2 sudah melihat nilai baru saat membaca, tetapi tetap gagal commit
+	// karena ada commit lain setelah snapshot awalnya.
+	mustGet(t, rc2, "k", "1")
+	mustSet(t, rc2, "k", "2")
+	if err := rc2.Commit(); !errors.Is(err, ErrWriteConflict) {
+		t.Fatalf("Commit rc2 = %v, mau ErrWriteConflict", err)
+	}
+	check := m.Begin()
+	mustGet(t, check, "k", "1")
+
+	rc3, err := m.BeginWithIsolation(ReadCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSet(t, rc3, "k", "2")
+	mustCommit(t, rc3)
+	check2 := m.Begin()
+	mustGet(t, check2, "k", "2")
+}

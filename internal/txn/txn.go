@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/Olyssara/IcoriaDB/internal/mvcc"
@@ -14,13 +15,67 @@ import (
 
 var (
 	// ErrWriteConflict menandai transaksi menulis kunci yang sudah diubah
-	// transaksi lain setelah snapshot transaksi ini diambil.
+	// transaksi lain setelah snapshot awal transaksi ini diambil.
 	ErrWriteConflict = errors.New("txn: konflik tulis-menulis")
 	// ErrTxnClosed menandai operasi pada transaksi yang sudah commit/rollback.
 	ErrTxnClosed = errors.New("txn: transaksi sudah selesai")
 	// ErrEmptyKey menandai kunci kosong pada baca/tulis transaksi.
 	ErrEmptyKey = mvcc.ErrEmptyKey
+	// ErrInvalidIsolation menandai nama/level isolasi yang tidak dikenal.
+	ErrInvalidIsolation = errors.New("txn: level isolasi tidak dikenal")
+	// ErrUnsupportedIsolation menandai level isolasi yang dikenali tetapi
+	// implementasinya belum tersedia (SERIALIZABLE menunggu SSI).
+	ErrUnsupportedIsolation = errors.New("txn: level isolasi belum didukung")
 )
+
+// IsolationLevel level isolasi transaksi yang dipetakan dari nama SQL dan
+// protokol. RepeatableRead berperilaku snapshot isolation; ReadCommitted
+// mengambil snapshot baru pada setiap Get/Scan.
+type IsolationLevel uint8
+
+const (
+	// ReadCommitted membaca snapshot terbaru pada setiap operasi baca dan
+	// tetap memeriksa konflik tulis terhadap snapshot awal transaksi.
+	ReadCommitted IsolationLevel = iota + 1
+	// RepeatableRead memakai satu snapshot untuk seluruh transaksi
+	// (snapshot isolation / first-committer-wins).
+	RepeatableRead
+	// Serializable dikenali untuk pemetaan protokol tetapi belum didukung
+	// sampai implementasi SSI tersedia.
+	Serializable
+)
+
+// String mengembalikan nama SQL level isolasi.
+func (l IsolationLevel) String() string {
+	switch l {
+	case ReadCommitted:
+		return "read committed"
+	case RepeatableRead:
+		return "repeatable read"
+	case Serializable:
+		return "serializable"
+	default:
+		return "invalid"
+	}
+}
+
+// ParseIsolationLevel memetakan nama level SQL/protokol (case-insensitive)
+// ke IsolationLevel. READ UNCOMMITTED dipetakan ke ReadCommitted mengikuti
+// perilaku umum PostgreSQL; nama tidak dikenal menghasilkan
+// ErrInvalidIsolation.
+func ParseIsolationLevel(name string) (IsolationLevel, error) {
+	normalized := strings.Join(strings.Fields(strings.ToLower(name)), " ")
+	switch normalized {
+	case "read committed", "read uncommitted":
+		return ReadCommitted, nil
+	case "repeatable read", "snapshot isolation":
+		return RepeatableRead, nil
+	case "serializable":
+		return Serializable, nil
+	default:
+		return 0, fmt.Errorf("%w: %q", ErrInvalidIsolation, name)
+	}
+}
 
 // Manager pemilik store MVCC dan clock HLC. Semua commit transaksi
 // diserialisasi agar urutan timestamp sama dengan urutan commit dan
@@ -54,14 +109,33 @@ func (m *Manager) LastCommit() mvcc.Timestamp {
 	return m.store.LastCommit()
 }
 
-// Begin memulai transaksi snapshot isolation. Snapshot dibaca pada commit
-// terakhir; transaksi melihat state itu ditambah tulisannya sendiri.
+// Begin memulai transaksi snapshot isolation (RepeatableRead), perilaku
+// default yang sama dengan versi sebelumnya.
 func (m *Manager) Begin() *Txn {
-	return &Txn{
-		manager:  m,
-		snapshot: m.store.Snapshot(),
-		writes:   make(map[string]writeOp),
+	tx, _ := m.BeginWithIsolation(RepeatableRead)
+	return tx
+}
+
+// BeginWithIsolation memulai transaksi dengan level isolasi tertentu.
+// Serializable dikenali untuk pemetaan protokol tetapi ditolak
+// ErrUnsupportedIsolation sampai SSI tersedia; nilai lain ditolak
+// ErrInvalidIsolation.
+func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
+	switch level {
+	case ReadCommitted, RepeatableRead:
+	case Serializable:
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedIsolation, level)
+	default:
+		return nil, fmt.Errorf("%w: %d", ErrInvalidIsolation, level)
 	}
+	snap := m.store.Snapshot()
+	return &Txn{
+		manager:   m,
+		isolation: level,
+		startTS:   snap.Timestamp(),
+		snapshot:  snap,
+		writes:    make(map[string]writeOp),
+	}, nil
 }
 
 type txnState uint8
@@ -78,24 +152,42 @@ type writeOp struct {
 	deleted bool
 }
 
-// Txn transaksi snapshot isolation. Txn bukan untuk dipakai beberapa
-// goroutine sekaligus (satu pemilik); snapshot di dalamnya aman dibaca
-// bersamaan dengan commit transaksi lain.
+// Txn transaksi snapshot isolation atau read committed. Txn bukan untuk
+// dipakai beberapa goroutine sekaligus (satu pemilik); snapshot di
+// dalamnya aman dibaca bersamaan dengan commit transaksi lain.
 type Txn struct {
-	manager  *Manager
-	snapshot *mvcc.Snapshot
-	writes   map[string]writeOp
-	order    []string
-	state    txnState
-	commitTS mvcc.Timestamp
+	manager   *Manager
+	isolation IsolationLevel
+	startTS   mvcc.Timestamp
+	snapshot  *mvcc.Snapshot // dipakai RepeatableRead; ReadCommitted membaca snapshot baru
+	writes    map[string]writeOp
+	order     []string
+	state     txnState
+	commitTS  mvcc.Timestamp
 }
 
-// SnapshotTimestamp mengembalikan titik baca transaksi.
-func (t *Txn) SnapshotTimestamp() mvcc.Timestamp {
-	if t == nil || t.snapshot == nil {
+// IsolationLevel mengembalikan level isolasi transaksi.
+func (t *Txn) IsolationLevel() IsolationLevel {
+	if t == nil {
 		return 0
 	}
-	return t.snapshot.Timestamp()
+	return t.isolation
+}
+
+// SnapshotTimestamp mengembalikan titik baca awal transaksi. Untuk
+// ReadCommitted, Get/Scan berikutnya dapat memakai snapshot yang lebih baru.
+func (t *Txn) SnapshotTimestamp() mvcc.Timestamp {
+	if t == nil {
+		return 0
+	}
+	return t.startTS
+}
+
+func (t *Txn) readSnapshot() *mvcc.Snapshot {
+	if t.isolation == ReadCommitted {
+		return t.manager.store.Snapshot()
+	}
+	return t.snapshot
 }
 
 // CommitTimestamp mengembalikan timestamp commit transaksi (nol bila belum
@@ -123,7 +215,7 @@ func (t *Txn) Get(key []byte) ([]byte, error) {
 		}
 		return append([]byte(nil), op.value...), nil
 	}
-	return t.snapshot.Get(key)
+	return t.readSnapshot().Get(key)
 }
 
 // Set menyangga penulisan nilai pada transaksi. Nilai kosong sah dan
@@ -176,7 +268,7 @@ func (t *Txn) Scan(lower, upper []byte) ([]mvcc.KeyValue, error) {
 	if lower != nil && upper != nil && bytes.Compare(lower, upper) >= 0 {
 		return nil, nil
 	}
-	base, err := t.snapshot.Scan(lower, upper)
+	base, err := t.readSnapshot().Scan(lower, upper)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +345,7 @@ func (t *Txn) Commit() error {
 	if t.state != stateActive {
 		return ErrTxnClosed
 	}
-	snapTS := t.snapshot.Timestamp()
+	snapTS := t.startTS
 	for _, k := range t.order {
 		latest, ok := m.store.LatestTimestamp([]byte(k))
 		if ok && latest > snapTS {
