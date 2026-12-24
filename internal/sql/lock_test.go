@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/mvcc"
 	"github.com/Olyssara/IcoriaDB/internal/txn"
 )
 
@@ -366,4 +368,24 @@ func TestPrepared_selectForUpdate(t *testing.T) {
 	executeSQLExpectCode(t, otherSession,
 		`SELECT id FROM users WHERE id = 2 FOR UPDATE NOWAIT`, "IC2003")
 	tx.Rollback()
+}
+
+func TestExecutor_selectForUpdate_transaksiKedaluwarsa(t *testing.T) {
+	base, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+	seedExecutorData(t, base)
+
+	sim := env.NewSim(991)
+	sim.Advance(time.Second)
+	m, err := txn.NewManagerWithOptions(mvcc.NewClock(sim.Clock()), txn.ManagerOptions{
+		Clock:  sim.Clock(),
+		Limits: txn.TransactionLimits{MaxAge: time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := m.Begin()
+	s := newLockedSQLSession(t, base, tx)
+	sim.Advance(time.Second)
+	executeSQLExpectCode(t, s, `SELECT id FROM users WHERE id = 1 FOR UPDATE`, "IC2008")
 }

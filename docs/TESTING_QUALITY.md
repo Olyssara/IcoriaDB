@@ -65,6 +65,16 @@ acak deterministik ber-seed dengan beberapa transaksi aktif, tulisan lokal,
 rollback/konflik, dan GC berkala, lalu memastikan tidak ada anomali pada ketiga
 level. Rincian ada di [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md).
 
+## Batas transaksi
+
+`internal/txn/limits_test.go` menguji `TransactionLimits` secara deterministik
+dengan `env.Sim`: validasi/nilai default batas, penolakan `Set`/`Delete` yang
+melampaui `MaxWrites`/`MaxBytes` tanpa mengubah buffer, pemulihan kuota lewat
+savepoint/rollback, serta kedaluwarsa `MaxAge` pada seluruh operasi transaksi
+dan commit (termasuk transaksi `Serializable`) yang meng-abort transaksi dan
+melepas kunci, pin GC, serta registry SSI. `internal/sql/lock_test.go` menguji
+pemetaan transaksi kedaluwarsa pada `SELECT ... FOR UPDATE` ke `IC2008`.
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`

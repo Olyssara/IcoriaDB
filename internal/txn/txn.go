@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/mvcc"
 )
 
@@ -89,6 +91,8 @@ func ParseIsolationLevel(name string) (IsolationLevel, error) {
 // pemeriksaan konflik atomik terhadap commit lain.
 type Manager struct {
 	clock    *mvcc.Clock
+	txClock  env.Clock
+	limits   TransactionLimits
 	store    *mvcc.Store
 	locks    *LockManager
 	commitMu sync.Mutex
@@ -99,18 +103,12 @@ type Manager struct {
 	ssiCommitted []*ssiRecord
 }
 
-// NewManager membuat Manager dengan store kosong. clock nil memakai jam
-// nyata lewat mvcc.NewClock(nil).
+// NewManager membuat Manager dengan store kosong dan batas transaksi
+// default (DefaultTransactionLimits). clock nil memakai jam nyata lewat
+// mvcc.NewClock(nil); umur transaksi diukur dengan env.RealClock.
 func NewManager(clock *mvcc.Clock) *Manager {
-	if clock == nil {
-		clock = mvcc.NewClock(nil)
-	}
-	return &Manager{
-		clock:     clock,
-		store:     mvcc.NewStore(),
-		locks:     NewLockManager(),
-		ssiActive: make(map[uint64]mvcc.Timestamp),
-	}
+	m, _ := NewManagerWithOptions(clock, ManagerOptions{Limits: DefaultTransactionLimits()})
+	return m
 }
 
 // LockManager mengembalikan lock manager yang dipakai transaksi manager.
@@ -181,6 +179,7 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 			id:        m.nextTxn.Add(1),
 			isolation: level,
 			startTS:   snap.Timestamp(),
+			started:   m.txClock.Now(),
 			snapshot:  snap,
 			writes:    make(map[string]writeOp),
 			unpin:     unpin,
@@ -200,6 +199,7 @@ func (m *Manager) BeginWithIsolation(level IsolationLevel) (*Txn, error) {
 		id:        m.nextTxn.Add(1),
 		isolation: level,
 		startTS:   snap.Timestamp(),
+		started:   m.txClock.Now(),
 		snapshot:  snap,
 		writes:    make(map[string]writeOp),
 		unpin:     unpin,
@@ -224,15 +224,17 @@ type writeOp struct {
 // dipakai beberapa goroutine sekaligus (satu pemilik); snapshot di
 // dalamnya aman dibaca bersamaan dengan commit transaksi lain.
 type Txn struct {
-	manager   *Manager
-	id        uint64
-	isolation IsolationLevel
-	startTS   mvcc.Timestamp
-	snapshot  *mvcc.Snapshot // dipakai RepeatableRead/Serializable; ReadCommitted membaca snapshot baru
-	writes    map[string]writeOp
-	order     []string
-	state     txnState
-	commitTS  mvcc.Timestamp
+	manager    *Manager
+	id         uint64
+	isolation  IsolationLevel
+	startTS    mvcc.Timestamp
+	started    time.Time
+	snapshot   *mvcc.Snapshot // dipakai RepeatableRead/Serializable; ReadCommitted membaca snapshot baru
+	writes     map[string]writeOp
+	order      []string
+	writeBytes int
+	state      txnState
+	commitTS   mvcc.Timestamp
 
 	// readKeys/readRanges hanya diisi dan diakses oleh goroutine pemilik
 	// transaksi; setelah commit record-nya menjadi immutable di Manager.
@@ -286,6 +288,9 @@ func (t *Txn) Get(key []byte) ([]byte, error) {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return nil, ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return nil, err
+	}
 	if len(key) == 0 {
 		return nil, ErrEmptyKey
 	}
@@ -308,17 +313,26 @@ func (t *Txn) Set(key, value []byte) error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 	if len(key) == 0 {
 		return ErrEmptyKey
 	}
-	k := string(key)
-	if _, ok := t.writes[k]; !ok {
-		t.order = append(t.order, k)
-	}
-	t.writes[k] = writeOp{
+	op := writeOp{
 		key:   append([]byte(nil), key...),
 		value: append([]byte(nil), value...),
 	}
+	k := string(key)
+	totalWrites, err := t.checkWriteSize(k, op)
+	if err != nil {
+		return err
+	}
+	if _, ok := t.writes[k]; !ok {
+		t.order = append(t.order, k)
+	}
+	t.writes[k] = op
+	t.writeBytes = totalWrites
 	return nil
 }
 
@@ -328,17 +342,26 @@ func (t *Txn) Delete(key []byte) error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 	if len(key) == 0 {
 		return ErrEmptyKey
 	}
-	k := string(key)
-	if _, ok := t.writes[k]; !ok {
-		t.order = append(t.order, k)
-	}
-	t.writes[k] = writeOp{
+	op := writeOp{
 		key:     append([]byte(nil), key...),
 		deleted: true,
 	}
+	k := string(key)
+	totalWrites, err := t.checkWriteSize(k, op)
+	if err != nil {
+		return err
+	}
+	if _, ok := t.writes[k]; !ok {
+		t.order = append(t.order, k)
+	}
+	t.writes[k] = op
+	t.writeBytes = totalWrites
 	return nil
 }
 
@@ -354,14 +377,26 @@ func (t *Txn) Lock(ctx context.Context, key []byte, mode LockMode, policy WaitPo
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 	if len(key) == 0 {
 		return ErrEmptyKey
 	}
 	err := t.manager.locks.Acquire(ctx, t.id, key, mode, policy)
 	if errors.Is(err, ErrDeadlock) {
 		t.abort()
+		return err
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Tunggu kunci dapat melampaui batas umur; periksa lagi sebelum sukses
+	// agar transaksi kedaluwarsa tidak memegang kunci baru.
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Scan mengembalikan pasangan kunci/nilai yang terlihat transaksi dalam
@@ -370,6 +405,9 @@ func (t *Txn) Lock(ctx context.Context, key []byte, mode LockMode, policy WaitPo
 func (t *Txn) Scan(lower, upper []byte) ([]mvcc.KeyValue, error) {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return nil, ErrTxnClosed
+	}
+	if err := t.checkLimits(); err != nil {
+		return nil, err
 	}
 	if lower != nil && upper != nil && bytes.Compare(lower, upper) >= 0 {
 		return nil, nil
@@ -439,6 +477,9 @@ func (t *Txn) Commit() error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 	if t.isolation == Serializable {
 		return t.commitSerializable()
 	}
@@ -446,6 +487,7 @@ func (t *Txn) Commit() error {
 		t.state = stateCommitted
 		t.writes = nil
 		t.order = nil
+		t.writeBytes = 0
 		t.savepoints = nil
 		t.releaseResources()
 		return nil
@@ -457,6 +499,9 @@ func (t *Txn) Commit() error {
 
 	if t.state != stateActive {
 		return ErrTxnClosed
+	}
+	if err := t.checkLimits(); err != nil {
+		return err
 	}
 	snapTS := t.startTS
 	for _, k := range t.order {
@@ -490,6 +535,7 @@ func (t *Txn) Commit() error {
 	t.state = stateCommitted
 	t.writes = nil
 	t.order = nil
+	t.writeBytes = 0
 	t.savepoints = nil
 	t.releaseResources()
 	return nil
@@ -502,6 +548,9 @@ func (t *Txn) commitSerializable() error {
 	m := t.manager
 	m.commitMu.Lock()
 	defer m.commitMu.Unlock()
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 
 	m.ssiMu.Lock()
 	if t.state != stateActive {
@@ -561,6 +610,7 @@ func (t *Txn) commitSerializable() error {
 	t.state = stateCommitted
 	t.writes = nil
 	t.order = nil
+	t.writeBytes = 0
 	t.readKeys = nil
 	t.readRanges = nil
 	t.savepoints = nil
@@ -583,6 +633,7 @@ func (t *Txn) abort() {
 	t.state = stateAborted
 	t.writes = nil
 	t.order = nil
+	t.writeBytes = 0
 	t.savepoints = nil
 	t.releaseResources()
 }
