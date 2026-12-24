@@ -71,7 +71,7 @@ func mapSelectLockError(err error) error {
 		return errs.New("IC2002", "deadlock terdeteksi saat menunggu kunci", err)
 	case errors.Is(err, txn.ErrLockNotAvailable):
 		return errs.New("IC2003", "baris terkunci", err)
-	case errors.Is(err, txn.ErrTxnClosed):
+	case errors.Is(err, txn.ErrTxnClosed), errors.Is(err, txn.ErrTxnExpired):
 		return errs.New("IC2008", "transaksi tidak aktif", err)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return errs.New("IC3013", "query dibatalkan saat menunggu kunci", err)

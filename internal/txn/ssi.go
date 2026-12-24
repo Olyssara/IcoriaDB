@@ -252,6 +252,7 @@ func (t *Txn) ssiAbortLocked(m *Manager) {
 	t.state = stateAborted
 	t.writes = nil
 	t.order = nil
+	t.writeBytes = 0
 	t.readKeys = nil
 	t.readRanges = nil
 	t.savepoints = nil

@@ -228,6 +228,45 @@ read set dan validasi graf ketergantungan serialisasi saat commit
   setelah savepoint maupun rollback berulang tidak saling memengaruhi. Lihat
   [ADR-0039](DECISIONS.md).
 
+## Batas umur dan ukuran transaksi
+
+`internal/txn/limits.go` menambahkan batas konservatif agar transaksi yang
+terbengkalai atau menyangga terlalu banyak data tidak menahan snapshot, kunci,
+dan memori tanpa batas (ADR-0042):
+
+- `TransactionLimits{MaxAge, MaxWrites, MaxBytes}` dengan nilai nol berarti
+  tanpa batas untuk field tersebut; nilai negatif ditolak `ErrInvalidLimits`
+  oleh `Validate`, `NewManagerWithOptions`, dan `NewManagerWithLimits`.
+  `NewManager` memakai `DefaultTransactionLimits()` (`MaxAge` 5 menit,
+  `MaxWrites` 100000 kunci berbeda, `MaxBytes` 64 MiB);
+  `NewManagerWithOptions` menerima `ManagerOptions{Clock, Limits}` untuk jam
+  pengukuran umur kustom (mis. `env.Sim`) dan batas eksplisit, sedangkan
+  `Manager.Limits()` mengekspos konfigurasi aktif.
+- Batas umur diukur sejak `Begin` dengan `env.Clock.Since` (default
+  `env.RealClock`). Pemeriksaan dilakukan secara *lazy* pada setiap operasi
+  transaksi (`Get`/`Set`/`Delete`/`Scan`/`Lock`/`Savepoint`/
+  `RollbackToSavepoint`/`ReleaseSavepoint`), sebelum dan sesudah menunggu
+  kunci, serta sebelum commit. Bila `age >= MaxAge`, transaksi di-abort
+  (buffer/tulisan dibuang, kunci dilepas, pin GC dilepas, dan registry SSI
+  dibersihkan) lalu operasi mengembalikan `ErrTxnExpired`; operasi berikutnya
+  pada transaksi yang sama mengembalikan `ErrTxnClosed`. `Rollback` tetap
+  berhasil setelah batas umur dan melepas pin/kunci.
+- Batas ukuran mencakup buffer tulisan: `MaxWrites` membatasi jumlah kunci
+  berbeda dan `MaxBytes` membatasi total `len(key)+len(value)` seluruh kunci
+  di buffer (tombstone hanya menghitung panjang kunci). Mengubah kunci yang
+  sudah ada menghitung ulang ukuran tanpa menambah jumlah kunci; `Delete`
+  tetap menyimpan kunci di buffer sampai commit sehingga tetap memakai satu
+  slot kunci. `Set`/`Delete` yang akan melampaui batas ditolak
+  `ErrTxnTooLarge` tanpa mengubah buffer, kunci, atau state transaksi.
+  Savepoint menyimpan dan memulihkan akumulasi byte/kunci bersama buffer
+  tulisan sehingga rollback ke savepoint membebaskan kembali kuota.
+- Pemeriksaan umur bersifat *lazy*: transaksi yang ditinggal tanpa operasi
+  baru tidak di-abort oleh latar belakang, dan `Lock` dengan `WaitBlock` tetap
+  mengikuti context pemanggil; batas umur baru berlaku saat operasi selesai
+  menunggu atau operasi/commit berikutnya dipanggil. Pemetaan error SQL:
+  transaksi kedaluwarsa pada `SELECT ... FOR UPDATE/SHARE` menghasilkan
+  `IC2008` (transaksi tidak aktif).
+
 ## Lock manager dan penguncian baris SELECT
 
 `internal/txn/lock.go` menyediakan `LockManager` yang dapat dipakai langsung
@@ -269,7 +308,8 @@ didukung dikembalikan `IC3012`. `Session.Execute` memetakan `FOR UPDATE` ke
 `LockExclusive` dan `FOR SHARE` ke `LockShared`; `SKIP LOCKED` melewati baris
 yang terkunci sehingga `LIMIT`/`OFFSET` dihitung dari baris yang berhasil
 dikunci, sedangkan `NOWAIT` gagal `IC2003`. Deadlock dipetakan ke `IC2002`,
-transaksi tidak aktif ke `IC2008`, dan pembatalan context ke `IC3013`.
+transaksi tidak aktif (termasuk transaksi yang melewati batas umur) ke
+`IC2008`, dan pembatalan context ke `IC3013`.
 Penguncian dilakukan setelah filter, urutan, dan proyeksi sehingga hanya baris
 kandidat hasil query yang dikunci. Eksekusi SQL masih memakai store data
 terpisah dari `internal/txn.Txn`; penguncian melindungi baris antar-session
@@ -314,9 +354,11 @@ lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
 ke engine LSM/SQL, dan GC versi berjalan di memori sebagai compaction filter
 `Store` (belum memakai `GC_WATERMARK` manifest). Savepoint dan pin/watermark
 snapshot sudah tersedia, sedangkan record SSI masih disimpan di memori proses
-dan belum dipersistenkan. `SELECT FOR UPDATE` belum mendukung JOIN, subquery,
-`OF tabel`, atau multi-tabel, dan lock manager belum dipersistenkan. Lihat
-[ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
-[ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md), [ADR-0037](DECISIONS.md),
-[ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
-[ADR-0040](DECISIONS.md), dan [ADR-0041](DECISIONS.md).
+dan belum dipersistenkan. Batas umur/ukuran transaksi saat ini in-memory dan
+diperiksa secara lazy tanpa pengawas latar belakang atau deadline SQL. `SELECT
+FOR UPDATE` belum mendukung JOIN, subquery, `OF tabel`, atau multi-tabel, dan
+lock manager belum dipersistenkan. Lihat [ADR-0033](DECISIONS.md),
+[ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md),
+[ADR-0037](DECISIONS.md), [ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
+[ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md), dan
+[ADR-0042](DECISIONS.md).

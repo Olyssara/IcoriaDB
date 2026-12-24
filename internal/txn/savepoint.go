@@ -19,6 +19,7 @@ type savepoint struct {
 	name       string
 	writes     map[string]writeOp
 	order      []string
+	writeBytes int
 	readKeys   map[string]struct{}
 	readRanges []ssiRange
 }
@@ -68,6 +69,9 @@ func (t *Txn) Savepoint(name string) error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 	if name == "" {
 		return ErrEmptySavepointName
 	}
@@ -77,6 +81,7 @@ func (t *Txn) Savepoint(name string) error {
 		name:       name,
 		writes:     writes,
 		order:      order,
+		writeBytes: t.writeBytes,
 		readKeys:   readKeys,
 		readRanges: readRanges,
 	})
@@ -92,12 +97,16 @@ func (t *Txn) RollbackToSavepoint(name string) error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
 	}
+	if err := t.checkLimits(); err != nil {
+		return err
+	}
 	idx := t.savepointIndex(name)
 	if idx < 0 {
 		return ErrSavepointNotFound
 	}
 	sp := t.savepoints[idx]
 	t.writes, t.order = cloneWriteBuffer(sp.writes, sp.order)
+	t.writeBytes = sp.writeBytes
 	t.readKeys, t.readRanges = cloneReadSet(sp.readKeys, sp.readRanges)
 	for i := idx + 1; i < len(t.savepoints); i++ {
 		t.savepoints[i] = savepoint{}
@@ -113,6 +122,9 @@ func (t *Txn) RollbackToSavepoint(name string) error {
 func (t *Txn) ReleaseSavepoint(name string) error {
 	if t == nil || t.manager == nil || t.state != stateActive {
 		return ErrTxnClosed
+	}
+	if err := t.checkLimits(); err != nil {
+		return err
 	}
 	idx := t.savepointIndex(name)
 	if idx < 0 {
