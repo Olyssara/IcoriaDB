@@ -516,7 +516,7 @@ func TestStore_gc_scanTerurut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
+	got := make([]string, 0, len(rows))
 	for _, kv := range rows {
 		got = append(got, string(kv.Key))
 	}
@@ -529,7 +529,7 @@ func TestStore_gc_scanTerurut(t *testing.T) {
 			t.Fatalf("Scan = %v, mau %v", got, want)
 		}
 	}
-	keys := []string{}
+	keys := make([]string, 0, len(s.versions))
 	for k := range s.versions {
 		keys = append(keys, k)
 	}
