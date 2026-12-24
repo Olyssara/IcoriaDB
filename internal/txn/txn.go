@@ -208,6 +208,9 @@ type Txn struct {
 	// transaksi; setelah commit record-nya menjadi immutable di Manager.
 	readKeys   map[string]struct{}
 	readRanges []ssiRange
+
+	// savepoints adalah stack savepoint aktif (nama terbaru di akhir).
+	savepoints []savepoint
 }
 
 // IsolationLevel mengembalikan level isolasi transaksi.
@@ -410,6 +413,7 @@ func (t *Txn) Commit() error {
 		t.state = stateCommitted
 		t.writes = nil
 		t.order = nil
+		t.savepoints = nil
 		t.releaseLocks()
 		return nil
 	}
@@ -453,6 +457,7 @@ func (t *Txn) Commit() error {
 	t.state = stateCommitted
 	t.writes = nil
 	t.order = nil
+	t.savepoints = nil
 	t.releaseLocks()
 	return nil
 }
@@ -525,6 +530,7 @@ func (t *Txn) commitSerializable() error {
 	t.order = nil
 	t.readKeys = nil
 	t.readRanges = nil
+	t.savepoints = nil
 	delete(m.ssiActive, t.id)
 	m.pruneSSILocked()
 	m.ssiMu.Unlock()
@@ -544,6 +550,7 @@ func (t *Txn) abort() {
 	t.state = stateAborted
 	t.writes = nil
 	t.order = nil
+	t.savepoints = nil
 	t.releaseLocks()
 }
 
