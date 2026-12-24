@@ -66,11 +66,55 @@ terbaru suatu kunci.
 `Snapshot()` memotong tampilan konsisten pada commit terakhir dan
 `SnapshotAt(ts)` memotong pada timestamp historis `ts` (inklusif); timestamp di
 masa depan ditolak `ErrSnapshotFuture`. Snapshot tidak berubah oleh commit
-setelahnya karena riwayat versi tidak dimusnahkan. `Snapshot.Get` mengambil
-versi terbaru dengan timestamp `<= ts` dan mengembalikan `ErrNotFound` bila
-kunci belum ada atau versi terlihat terbaru adalah tombstone. `Snapshot.Scan`
-mengembalikan pasangan kunci/nilai yang terlihat pada snapshot dalam rentang
-setengah-terbuka `[lower, upper)` terurut kunci menaik.
+setelahnya selama riwayat versi dipertahankan; setelah GC dijalankan, snapshot
+yang akan dibaca melewati GC wajib dipin terlebih dahulu (lihat bagian GC).
+`Snapshot.Get` mengambil versi terbaru dengan timestamp `<= ts` dan
+mengembalikan `ErrNotFound` bila kunci belum ada atau versi terlihat terbaru
+adalah tombstone. `Snapshot.Scan` mengembalikan pasangan kunci/nilai yang
+terlihat pada snapshot dalam rentang setengah-terbuka `[lower, upper)` terurut
+kunci menaik.
+
+## Garbage collection versi (compaction filter + watermark)
+
+`Store` menyediakan GC versi lama melalui *compaction filter* per kunci dan
+*watermark* snapshot (ADR-0040):
+
+- `Watermark()` mengembalikan watermark aman saat ini: timestamp pin minimum
+  bila ada snapshot yang dipin, atau commit terakhir bila tidak ada pin.
+  `Pin(ts)` menahan versi untuk pembaca pada timestamp `ts` dan mengembalikan
+  fungsi release idempoten; timestamp masa depan ditolak `ErrSnapshotFuture`,
+  sedangkan timestamp di bawah watermark GC yang sudah diterapkan ditolak
+  `ErrSnapshotTooOld`. `SnapshotPinned()` dan `SnapshotAtPinned(ts)` mengambil
+  snapshot sekaligus pin secara atomik sehingga GC tidak dapat menyela di
+  antara pemotongan dan peminaan.
+- `GC()` memajukan watermark sampai watermark aman, sedangkan
+  `GCTo(watermark)` memakai target eksplisit yang harus monoton
+  (`ErrWatermarkRewind`), tidak melewati commit terakhir
+  (`ErrWatermarkFuture`), dan tidak melewati pin aktif
+  (`ErrWatermarkPinned`). `GCWatermark()` melaporkan watermark terakhir yang
+  diterapkan dan `GCStats` melaporkan jumlah versi/kunci yang dipadatkan atau
+  dihapus. Pemanggilan dengan watermark yang sama idempoten.
+- Compaction filter mempertahankan versi basis terbaru dengan timestamp
+  `<= watermark` bila berupa nilai, lalu seluruh transisi setelah watermark.
+  Tombstone yang tidak lagi menutupi nilai hidup (tombstone basis atau
+  tombstone beruntun di depan state kosong) dibuang; kunci yang seluruh
+  versinya terbuang dihapus dari peta. Tombstone di atas watermark yang
+  menutupi nilai lama tetap dipertahankan agar snapshot setelah penghapusan
+  tidak melihat nilai yang sudah dihapus. `SnapshotAt`/`Pin` untuk timestamp
+  di bawah watermark ditolak `ErrSnapshotTooOld`, dan `History` hanya memuat
+  versi yang masih dipertahankan.
+- `Manager` memin snapshot awal setiap transaksi aktif secara otomatis
+  sehingga `Manager.GC()` tidak membuang versi yang masih dibutuhkan transaksi
+  berjalan (termasuk transaksi `READ COMMITTED` yang tetap memakai snapshot
+  awal untuk pemeriksaan konflik tulis). Pin dilepas ketika transaksi selesai
+  lewat commit (termasuk hanya-baca), rollback, abort konflik tulis, abort
+  SSI, atau abort deadlock; watermark kemudian dapat maju dan `Manager.GC()`
+  memadatkan versi lama. `Manager.GCWatermark()` mengekspos watermark yang
+  sudah diterapkan. Snapshot di luar transaksi dari `Manager.Snapshot()` tidak
+  dipin otomatis sehingga pemanggil yang membaca melewati GC harus meminnya
+  lewat `mvcc.Store.Pin` atau `SnapshotPinned`/`SnapshotAtPinned`.
+- GC berjalan di memori di atas `Store`; belum terhubung ke compaction engine
+  LSM, `GC_WATERMARK` manifest, maupun persistensi timestamp lintas restart.
 
 ## Snapshot isolation dan konflik tulis-menulis
 
@@ -235,10 +279,12 @@ yang berbagi lock manager, tetapi belum mengubah isolasi baca/tulis SQL.
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
 lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
-ke engine LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot
-belum memiliki pin/watermark untuk GC, transaksi belum memiliki savepoint,
-dan record SSI masih disimpan di memori proses. `SELECT FOR UPDATE` belum
-mendukung JOIN, subquery, `OF tabel`, atau multi-tabel, dan lock manager belum
-dipersistenkan. Lihat [ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
+ke engine LSM/SQL, dan GC versi berjalan di memori sebagai compaction filter
+`Store` (belum memakai `GC_WATERMARK` manifest). Savepoint dan pin/watermark
+snapshot sudah tersedia, sedangkan record SSI masih disimpan di memori proses
+dan belum dipersistenkan. `SELECT FOR UPDATE` belum mendukung JOIN, subquery,
+`OF tabel`, atau multi-tabel, dan lock manager belum dipersistenkan. Lihat
+[ADR-0033](DECISIONS.md), [ADR-0034](DECISIONS.md),
 [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md), [ADR-0037](DECISIONS.md),
-dan [ADR-0038](DECISIONS.md).
+[ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md), dan
+[ADR-0040](DECISIONS.md).
