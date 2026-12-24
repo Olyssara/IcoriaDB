@@ -52,6 +52,19 @@ termasuk input kosong, komentar, dan SQL rusak. Input dibatasi 4 KiB agar fuzz
 tetap cepat; kegagalan yang ditemukan disimpan sebagai corpus regresi di
 `testdata/fuzz/` sesuai [AGENTS.md](../AGENTS.md).
 
+## Checker isolasi
+
+`internal/txn/isolation.go` menyediakan `CheckHistory(events, level)` untuk
+memeriksa history transaksi (`begin`/`read`/`write`/`scan`/`commit`/`abort`)
+terhadap aturan `ReadCommitted`, `RepeatableRead`, dan `Serializable`.
+Checker mendeteksi dirty read, non-repeatable read, phantom read, read skew,
+pelanggaran first-committer-wins, dan siklus ketergantungan serialisasi
+(write skew/anomali read-only) untuk `Serializable`, serta anomali history
+tidak valid. Uji `TestTxn_randomHistorySesuaiLevelIsolasi` menghasilkan history
+acak deterministik ber-seed dengan beberapa transaksi aktif, tulisan lokal,
+rollback/konflik, dan GC berkala, lalu memastikan tidak ada anomali pada ketiga
+level. Rincian ada di [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md).
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`
