@@ -47,9 +47,36 @@ dijalankan deterministik dengan `env.SimClock`.
 `Clock` aman dipakai goroutine bersamaan; seluruh `Now`/`Receive` diserialisasi
 dengan mutex sehingga timestamp yang dihasilkan unik dan naik ketat.
 
+### Versi dan snapshot
+
+`internal/mvcc/store.go` menyediakan `Store` versi in-memory yang thread-safe
+di atas `Timestamp` HLC. Satu `Commit(ts, mutations)` menerapkan seluruh
+mutasi secara atomik pada satu timestamp global yang wajib naik ketat
+(`ErrTimestampOrder`). Mutasi berisi `Put(key, value)` atau `Delete(key)`
+(tombstone); kunci kosong ditolak (`ErrEmptyKey`) sebelum state berubah, dan
+bila kunci yang sama muncul beberapa kali dalam satu batch hanya mutasi terakhir
+yang disimpan. Batch kosong adalah no-op. Semua input dan output disalin
+defensif sehingga mutasi buffer pemanggil tidak memengaruhi versi tersimpan.
+
+Setiap kunci menyimpan riwayat `Version{Timestamp, Value, Deleted}` urut
+timestamp naik. `History(key)` mengembalikan seluruh riwayat (termasuk
+tombstone), sedangkan `LatestTimestamp(key)` mengembalikan timestamp versi
+terbaru suatu kunci.
+
+`Snapshot()` memotong tampilan konsisten pada commit terakhir dan
+`SnapshotAt(ts)` memotong pada timestamp historis `ts` (inklusif); timestamp di
+masa depan ditolak `ErrSnapshotFuture`. Snapshot tidak berubah oleh commit
+setelahnya karena riwayat versi tidak dimusnahkan. `Snapshot.Get` mengambil
+versi terbaru dengan timestamp `<= ts` dan mengembalikan `ErrNotFound` bila
+kunci belum ada atau versi terlihat terbaru adalah tombstone. `Snapshot.Scan`
+mengembalikan pasangan kunci/nilai yang terlihat pada snapshot dalam rentang
+setengah-terbuka `[lower, upper)` terurut kunci menaik.
+
 ### Batasan saat ini
 
-Timestamp HLC belum diencode ke kunci/versi on-disk, belum dipersistenkan lintas
-restart, dan belum dipakai oleh snapshot atau transaksi. Item MVCC berikutnya
-membangun versi ber-timestamp, snapshot, dan aturan isolasi di atas primitif
-ini. Lihat [ADR-0033](DECISIONS.md).
+Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
+lintas restart; `Store` MVCC saat ini in-memory, belum terhubung ke engine
+LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot belum
+memiliki pin/watermark untuk GC, dan deteksi konflik tulis serta aturan isolasi
+transaksi dibangun pada item berikutnya. Lihat [ADR-0033](DECISIONS.md) dan
+[ADR-0034](DECISIONS.md).
