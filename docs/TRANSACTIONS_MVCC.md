@@ -161,6 +161,29 @@ read set dan validasi graf ketergantungan serialisasi saat commit
   dan tidak ikut divalidasi sebagai bagian graf. Lihat
   [ADR-0038](DECISIONS.md).
 
+## Savepoint
+
+`Txn` menyediakan savepoint bernama di dalam transaksi aktif:
+
+- `Savepoint(name)` menandai titik pemulihan berisi salinan buffer tulisan
+  (`writes`/`order`) dan read set SSI (`readKeys`/`readRanges`). Nama kosong
+  ditolak `ErrEmptySavepointName`; nama yang sama boleh dibuat berulang dan
+  nama terbaru yang dirujuk operasi berikutnya.
+- `RollbackToSavepoint(name)` mengembalikan buffer tulisan dan read set ke
+  kondisi savepoint, lalu mempertahankan savepoint tersebut aktif dan membuang
+  savepoint yang dibuat setelahnya. Tulisan/penghapusan dan pembacaan SSI
+  setelah savepoint tidak lagi memengaruhi commit; nama yang tidak ada
+  menghasilkan `ErrSavepointNotFound` tanpa mengubah state.
+- `ReleaseSavepoint(name)` menghapus savepoint bernama beserta savepoint yang
+  dibuat setelahnya tanpa membatalkan tulisan atau read set yang sudah terjadi.
+- Seluruh operasi savepoint pada transaksi yang sudah commit/rollback/abort
+  mengembalikan `ErrTxnClosed`; commit, rollback, dan abort membersihkan stack
+  savepoint. Savepoint tidak melepas kunci baris yang sudah diperoleh; kunci
+  tetap dipegang sampai transaksi selesai (perilaku konservatif yang aman).
+- Salinan buffer/read set memakai peta dan slice baru sehingga perubahan
+  setelah savepoint maupun rollback berulang tidak saling memengaruhi. Lihat
+  [ADR-0039](DECISIONS.md).
+
 ## Lock manager dan penguncian baris SELECT
 
 `internal/txn/lock.go` menyediakan `LockManager` yang dapat dipakai langsung

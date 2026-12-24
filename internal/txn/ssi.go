@@ -254,6 +254,7 @@ func (t *Txn) ssiAbortLocked(m *Manager) {
 	t.order = nil
 	t.readKeys = nil
 	t.readRanges = nil
+	t.savepoints = nil
 	delete(m.ssiActive, t.id)
 	m.pruneSSILocked()
 }
