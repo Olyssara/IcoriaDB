@@ -72,11 +72,46 @@ kunci belum ada atau versi terlihat terbaru adalah tombstone. `Snapshot.Scan`
 mengembalikan pasangan kunci/nilai yang terlihat pada snapshot dalam rentang
 setengah-terbuka `[lower, upper)` terurut kunci menaik.
 
+## Snapshot isolation dan konflik tulis-menulis
+
+`internal/txn/txn.go` menyediakan `Manager` dan `Txn` di atas `mvcc.Store`
+dengan isolasi **snapshot isolation** dan aturan **first-committer-wins**.
+
+- `Manager` memiliki `mvcc.Store` serta `mvcc.Clock`; `NewManager(clock)`
+  membuat store kosong (`clock` nil memakai jam nyata lewat
+  `mvcc.NewClock(nil)`). Semua commit diserialisasi dengan mutex manager
+  sehingga urutan timestamp HLC sama dengan urutan commit dan pemeriksaan
+  konflik atomik terhadap commit lain.
+- `Begin()` mengambil snapshot pada commit terakhir. `Get` dan `Scan`
+  membaca snapshot tersebut ditambah tulisan transaksi sendiri
+  (*read-your-writes*); tombstone lokal menghasilkan `mvcc.ErrNotFound`, dan
+  `Scan` menggabungkan tulisan lokal ke dalam rentang setengah-terbuka.
+- `Set`/`Delete` menyangga mutasi di memori; kunci yang sama dalam satu
+  transaksi memakai mutasi terakhir. `Rollback()` membuang buffer tanpa
+  menulis ke store. Setelah commit/rollback, seluruh operasi transaksi
+  mengembalikan `ErrTxnClosed`.
+- `Commit()` memeriksa setiap kunci yang ditulis terhadap versi terbaru di
+  store. Bila versi terbaru memiliki timestamp lebih besar dari snapshot,
+  transaksi lain sudah commit lebih dulu pada kunci tersebut sehingga commit
+  gagal `ErrWriteConflict`, transaksi menjadi *aborted*, dan tidak ada tulisan
+  yang diterapkan. Bila tidak ada konflik, `Manager` mengambil timestamp HLC
+  baru dan menerapkan seluruh mutasi sebagai satu commit atomik. Transaksi
+  tanpa tulisan selesai tanpa mengalokasikan timestamp.
+- `CommitTimestamp()` mengembalikan timestamp commit (nol untuk transaksi
+  hanya-baca/belum commit); `Manager.LastCommit()` dan `Manager.Snapshot()`
+  tersedia untuk observasi.
+
+Snapshot isolation ini murni berbasis kunci yang ditulis: konflik hanya
+terdeteksi pada *write-write* terhadap kunci yang sama, sehingga *write skew*
+masih mungkin terjadi. Pelacakan read set/SSI, pemetaan level isolasi
+`READ COMMITTED`/`REPEATABLE READ`, lock manager, dan savepoint menyusul pada
+item berikutnya. Lihat [ADR-0035](DECISIONS.md).
+
 ### Batasan saat ini
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
-lintas restart; `Store` MVCC saat ini in-memory, belum terhubung ke engine
-LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot belum
-memiliki pin/watermark untuk GC, dan deteksi konflik tulis serta aturan isolasi
-transaksi dibangun pada item berikutnya. Lihat [ADR-0033](DECISIONS.md) dan
-[ADR-0034](DECISIONS.md).
+lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
+ke engine LSM/SQL, dan belum memiliki garbage collection versi lama. Snapshot
+belum memiliki pin/watermark untuk GC, dan transaksi belum memiliki read-set
+tracking/SSI, lock, atau savepoint. Lihat [ADR-0033](DECISIONS.md),
+[ADR-0034](DECISIONS.md), dan [ADR-0035](DECISIONS.md).
