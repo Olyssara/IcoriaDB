@@ -419,6 +419,54 @@ func TestParser_prepareExecuteDeallocate(t *testing.T) {
 	}
 }
 
+func TestParser_copy(t *testing.T) {
+	stmt := mustParseOne(t, "COPY app.items (id, nama) FROM STDIN", Postgres).(*CopyStmt)
+	if !reflect.DeepEqual(stmt.Table, QualifiedName{"app", "items"}) || !reflect.DeepEqual(stmt.Columns, []string{"id", "nama"}) {
+		t.Fatalf("target COPY = %+v %+v", stmt.Table, stmt.Columns)
+	}
+	if stmt.Direction != CopyIn || stmt.Format != "text" || stmt.Delimiter != "\t" || stmt.Null != `\N` || stmt.Encoding != "UTF8" || stmt.Query != nil {
+		t.Fatalf("COPY default = %+v", stmt)
+	}
+
+	stmt = mustParseOne(t, `COPY items FROM STDIN WITH (FORMAT csv, HEADER true, DELIMITER ';', NULL 'NA', QUOTE '~', ESCAPE '^')`, Postgres).(*CopyStmt)
+	if stmt.Format != "csv" || !stmt.Header || stmt.Delimiter != ";" || stmt.Null != "NA" || stmt.Quote != "~" || stmt.Escape != "^" || stmt.Encoding != "UTF8" {
+		t.Fatalf("COPY modern = %+v", stmt)
+	}
+
+	stmt = mustParseOne(t, "COPY items (nama) FROM STDIN WITH CSV HEADER DELIMITER ';' NULL ''", Postgres).(*CopyStmt)
+	if stmt.Format != "csv" || !stmt.Header || stmt.Delimiter != ";" || stmt.Null != "" || stmt.Quote != `"` || stmt.Escape != `"` {
+		t.Fatalf("COPY legacy = %+v", stmt)
+	}
+
+	stmt = mustParseOne(t, "COPY items FROM STDIN WITH (FORMAT binary)", Postgres).(*CopyStmt)
+	if stmt.Format != "binary" || stmt.Delimiter != "" || stmt.Null != "" || stmt.Quote != "" || stmt.Escape != "" {
+		t.Fatalf("COPY binary = %+v", stmt)
+	}
+
+	stmt = mustParseOne(t, "COPY (SELECT id, nama FROM items WHERE id > 1 ORDER BY id) TO STDOUT WITH (FORMAT csv)", Postgres).(*CopyStmt)
+	if stmt.Query == nil || stmt.Direction != CopyOut || stmt.Format != "csv" || len(stmt.Table) != 0 {
+		t.Fatalf("COPY query = %+v", stmt)
+	}
+	if stmt.Query.Where == nil || len(stmt.Query.OrderBy) != 1 {
+		t.Fatalf("query COPY = %+v", stmt.Query)
+	}
+
+	for _, src := range []string{
+		"COPY t FROM STDOUT",
+		"COPY (SELECT 1) FROM STDIN",
+		"COPY t TO",
+		"COPY t FROM STDIN WITH (FORMAT)",
+		"COPY t FROM STDIN WITH (TIDAKADA true)",
+		"COPY t FROM STDIN WITH (HEADER mungkin)",
+		"COPY t FROM STDIN WITH CSV (FORMAT csv)",
+		"COPY t FROM STDIN WITH",
+	} {
+		if _, err := Parse(src, Postgres); err == nil {
+			t.Fatalf("Parse(%q) seharusnya error", src)
+		}
+	}
+}
+
 func TestParser_dialek(t *testing.T) {
 	// Backtick hanya MySQL.
 	my := mustParseOne(t, "SELECT `x` FROM `t` WHERE x = ?", MySQL).(*SelectStmt)
@@ -871,6 +919,30 @@ func checkParserStatement(stmt Statement) error {
 				return fmt.Errorf("DROP INDEX ON: %w", err)
 			}
 		}
+	case *CopyStmt:
+		if s.Query != nil {
+			if len(s.Table) != 0 || len(s.Columns) != 0 {
+				return fmt.Errorf("COPY query dengan tabel/kolom")
+			}
+			if s.Direction != CopyOut {
+				return fmt.Errorf("COPY query bukan TO STDOUT")
+			}
+			if err := checkParserStatement(s.Query); err != nil {
+				return fmt.Errorf("COPY query: %w", err)
+			}
+		} else {
+			if err := checkParserQualifiedName(s.Table); err != nil {
+				return err
+			}
+			for _, col := range s.Columns {
+				if col == "" {
+					return fmt.Errorf("kolom COPY kosong")
+				}
+			}
+		}
+		if s.Format == "" {
+			return fmt.Errorf("COPY tanpa format")
+		}
 	case *PrepareStmt:
 		if s.Name == "" {
 			return fmt.Errorf("PREPARE tanpa nama")
@@ -1055,6 +1127,11 @@ func walkParserStatement(stmt Statement, fn func(Expr) error) error {
 			}
 		}
 		return nil
+	case *CopyStmt:
+		if s.Query != nil {
+			return walkParserStatement(s.Query, fn)
+		}
+		return nil
 	case *PrepareStmt:
 		return walkParserStatement(s.Stmt, fn)
 	case *ExecuteStmt:
@@ -1162,6 +1239,9 @@ func TestParser_invariantAST(t *testing.T) {
 		{"PREPARE cari (INT, TEXT) AS SELECT id FROM t WHERE id = $1 AND nama = $2", Postgres},
 		{"PREPARE tambah AS INSERT INTO t (a) VALUES (?)", MySQL},
 		{"EXECUTE cari (1, 'x'); DEALLOCATE PREPARE cari; DEALLOCATE ALL", Postgres},
+		{"COPY t (a, b) FROM STDIN WITH (FORMAT csv, HEADER true, DELIMITER ',', NULL 'NA', QUOTE '\"', ESCAPE '\\\\')", Postgres},
+		{"COPY t FROM STDIN WITH CSV HEADER DELIMITER ';' NULL ''", Postgres},
+		{"COPY (SELECT a, b FROM t WHERE a > 1) TO STDOUT WITH (FORMAT binary)", Postgres},
 		{"SELECT 'tidak ditutup", Postgres},
 		{"SELECT 1\nFROM", Postgres},
 		{"SELECT /* tidak ditutup", MySQL},
@@ -1210,6 +1290,11 @@ func FuzzParse(f *testing.F) {
 		{"SELECT 1 # bukan komentar", 0},
 		{"PREPARE p AS CREATE TABLE t (a INT)", 0},
 		{"DEALLOCATE PREPARE p", 0},
+		{"COPY t FROM STDIN WITH (FORMAT csv, HEADER, DELIMITER ',')", 0},
+		{"COPY t (a) TO STDOUT WITH CSV HEADER", 0},
+		{"COPY (SELECT a FROM t ORDER BY a) TO STDOUT WITH (FORMAT binary)", 0},
+		{"COPY t FROM STDIN WITH (FORMAT xyz, HEADER false, DELIMITER ';')", 1},
+		{"COPY t TO STDOUT WITH (ENCODING 'UTF8')", 0},
 		{";; SELECT 1;;", 0},
 	}
 	for _, s := range seeds {

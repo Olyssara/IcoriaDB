@@ -277,6 +277,16 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		return h.flush()
 	}
 	for _, stmt := range stmts {
+		if copyStmt, ok := stmt.(*sql.CopyStmt); ok {
+			stop, err := h.handleCopySimple(ctx, copyStmt)
+			if err != nil {
+				return err
+			}
+			if stop {
+				return nil
+			}
+			continue
+		}
 		res, err := h.session.Execute(ctx, stmt)
 		if err != nil {
 			return h.finishSimpleError(err)
@@ -289,6 +299,140 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		return werr
 	}
 	return h.flush()
+}
+
+func (h *queryHandler) handleCopySimple(ctx context.Context, stmt *sql.CopyStmt) (bool, error) {
+	if stmt.Direction == sql.CopyIn {
+		return h.handleCopyIn(ctx, stmt)
+	}
+	return h.handleCopyOut(ctx, stmt)
+}
+
+// handleCopyIn menjalankan COPY FROM STDIN: mengirim CopyInResponse lalu
+// membaca CopyData hingga CopyDone/CopyFail. Data diakumulasi dengan batas
+// MaxCopyDataSize dan dimasukkan secara atomik setelah CopyDone.
+func (h *queryHandler) handleCopyIn(ctx context.Context, stmt *sql.CopyStmt) (bool, error) {
+	cols, err := h.session.DescribeCopy(stmt)
+	if err != nil {
+		return true, h.finishSimpleError(err)
+	}
+	opts, err := sql.ResolveCopyOptions(stmt)
+	if err != nil {
+		return true, h.finishSimpleError(err)
+	}
+	var overall int16
+	perCol := make([]int16, len(cols))
+	if opts.Format == "binary" {
+		overall = 1
+		for i := range perCol {
+			perCol[i] = 1
+		}
+	}
+	if werr := wrapWriteErr(writeCopyInResponse(h.w, overall, perCol)); werr != nil {
+		return true, werr
+	}
+	if err := h.flush(); err != nil {
+		return true, err
+	}
+	var data []byte
+	var copyErr error
+	failed := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		msg, err := h.conn.ReadMessage()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return true, nil
+			}
+			var ie *errs.Error
+			if errors.As(err, &ie) {
+				return true, h.fatal(ie)
+			}
+			return true, errs.Wrap(err, "IC4002", "baca pesan protokol gagal")
+		}
+		switch msg.Type {
+		case MsgCopyData:
+			if failed {
+				continue
+			}
+			if len(data) > sql.MaxCopyDataSize-len(msg.Payload) {
+				copyErr = errs.New("IC6002", "data COPY melebihi batas 64 MiB", nil)
+				failed = true
+				data = nil
+				continue
+			}
+			data = append(data, msg.Payload...)
+		case MsgCopyDone:
+			if err := DecodeCopyDone(msg.Payload); err != nil {
+				return true, h.fatal(err)
+			}
+			if failed {
+				return true, h.finishSimpleError(copyErr)
+			}
+			n, err := h.session.CopyFrom(ctx, stmt, data)
+			if err != nil {
+				return true, h.finishSimpleError(err)
+			}
+			if werr := wrapWriteErr(writeCommandComplete(h.w, fmt.Sprintf("COPY %d", n))); werr != nil {
+				return true, werr
+			}
+			return false, nil
+		case MsgCopyFail:
+			reason, err := DecodeCopyFail(msg.Payload)
+			if err != nil {
+				return true, h.fatal(err)
+			}
+			if failed {
+				return true, h.finishSimpleError(copyErr)
+			}
+			return true, h.finishSimpleError(errs.New("IC3013", "COPY dibatalkan klien: "+reason, nil))
+		default:
+			return true, h.fatal(protocolErr("pesan tidak valid selama COPY IN"))
+		}
+	}
+}
+
+// handleCopyOut menjalankan COPY TO STDOUT: seluruh data diserialisasi lebih
+// dulu (dengan batas MaxCopyDataSize), lalu dikirim sebagai CopyOutResponse,
+// CopyData, CopyDone, dan CommandComplete.
+func (h *queryHandler) handleCopyOut(ctx context.Context, stmt *sql.CopyStmt) (bool, error) {
+	res, err := h.session.CopyTo(ctx, stmt)
+	if err != nil {
+		return true, h.finishSimpleError(err)
+	}
+	opts, err := sql.ResolveCopyOptions(stmt)
+	if err != nil {
+		return true, h.finishSimpleError(err)
+	}
+	chunks, err := encodeCopyOutChunks(opts, res)
+	if err != nil {
+		return true, h.finishSimpleError(err)
+	}
+	var overall int16
+	perCol := make([]int16, len(res.Columns))
+	if opts.Format == "binary" {
+		overall = 1
+		for i := range perCol {
+			perCol[i] = 1
+		}
+	}
+	if werr := wrapWriteErr(writeCopyOutResponse(h.w, overall, perCol)); werr != nil {
+		return true, werr
+	}
+	for _, chunk := range chunks {
+		if werr := wrapWriteErr(writeCopyData(h.w, chunk)); werr != nil {
+			return true, werr
+		}
+	}
+	if werr := wrapWriteErr(writeCopyDone(h.w)); werr != nil {
+		return true, werr
+	}
+	if werr := wrapWriteErr(writeCommandComplete(h.w, fmt.Sprintf("COPY %d", len(res.Rows)))); werr != nil {
+		return true, werr
+	}
+	return false, nil
 }
 
 func (h *queryHandler) writeSimpleResult(stmt sql.Statement, res *sql.Result) error {
@@ -387,6 +531,8 @@ func (h *queryHandler) buildStatement(m ParseMessage) (*pgStatement, error) {
 	}
 	ast := stmts[0]
 	switch ast.(type) {
+	case *sql.CopyStmt:
+		return nil, errs.New("IC3012", "COPY hanya didukung pada Simple Query", nil)
 	case *sql.SelectStmt, *sql.InsertStmt, *sql.UpdateStmt, *sql.DeleteStmt:
 	default:
 		if len(m.ParamOIDs) != 0 {

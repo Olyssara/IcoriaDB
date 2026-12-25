@@ -101,7 +101,7 @@ var keywords = map[string]struct{}{
 	"ALL": {}, "ALTER": {}, "AND": {}, "AS": {}, "ASC": {}, "BETWEEN": {},
 	"BIGINT": {}, "BINARY": {}, "BIT": {}, "BOOL": {}, "BOOLEAN": {},
 	"BY": {}, "BYTEA": {}, "CASE": {}, "CAST": {}, "CHAR": {}, "CHARACTER": {},
-	"CHECK": {}, "COLLATE": {}, "COLUMN": {}, "CONSTRAINT": {}, "CREATE": {},
+	"CHECK": {}, "COLLATE": {}, "COLUMN": {}, "CONSTRAINT": {}, "COPY": {}, "CREATE": {},
 	"CROSS": {}, "CURRENT": {}, "DATE": {}, "DECIMAL": {}, "DEFAULT": {},
 	"DELETE": {}, "DEALLOCATE": {}, "DESC": {}, "DISTINCT": {}, "DOUBLE": {}, "DROP": {},
 	"ELSE": {}, "END": {}, "EXECUTE": {}, "EXISTS": {}, "FALSE": {}, "FLOAT": {},

@@ -1381,6 +1381,8 @@ func FuzzQueryDecoder(f *testing.F) {
 	desc, _ := EncodeDescribe('S', "s")
 	exec, _ := EncodeExecute("p", 10)
 	closeRaw, _ := EncodeClose('P', "p")
+	copyData, _ := EncodeCopyData([]byte("1\ta\n"))
+	copyFail, _ := EncodeCopyFail("batal")
 	numSeed, _ := encodeNumericBinary("12.50")
 	f.Add(byte(0), simple[5:], "12.50", numSeed)
 	f.Add(byte(1), parse[5:], "-7.25", numSeed)
@@ -1388,6 +1390,9 @@ func FuzzQueryDecoder(f *testing.F) {
 	f.Add(byte(3), desc[5:], "abc", []byte{0, 0})
 	f.Add(byte(4), exec[5:], "", []byte{})
 	f.Add(byte(5), closeRaw[5:], "999999999999999999999999.9999", []byte{0, 1, 0, 0, 0, 0, 0, 0, 0, 1})
+	f.Add(byte(6), copyData[5:], "1.5", []byte{})
+	f.Add(byte(7), copyFail[5:], "batal", []byte{})
+	f.Add(byte(8), []byte{}, "", []byte{})
 
 	f.Fuzz(func(t *testing.T, kind byte, payload []byte, numSrc string, numRaw []byte) {
 		if len(payload) > 4096 {
@@ -1400,7 +1405,7 @@ func FuzzQueryDecoder(f *testing.F) {
 			numRaw = numRaw[:256]
 		}
 		var err error
-		switch kind % 6 {
+		switch kind % 9 {
 		case 0:
 			_, err = DecodeQuery(payload)
 		case 1:
@@ -1411,8 +1416,14 @@ func FuzzQueryDecoder(f *testing.F) {
 			_, err = DecodeDescribe(payload)
 		case 4:
 			_, err = DecodeExecute(payload)
-		default:
+		case 5:
 			_, err = DecodeClose(payload)
+		case 6:
+			_, err = DecodeCopyData(payload)
+		case 7:
+			_, err = DecodeCopyFail(payload)
+		default:
+			err = DecodeCopyDone(payload)
 		}
 		if err != nil && !errs.Is(err, "IC4001") {
 			t.Fatalf("error decoder bukan IC4001: %v", err)

@@ -710,40 +710,11 @@ func (s *Session) execInsert(ctx context.Context, stmt *InsertStmt, params []Val
 		}
 		newRows = append(newRows, tableRow{vals: vals})
 	}
-	existing, err := d.loadRows(table)
+	inserted, batch, err := d.prepareInsertRows(ctx, table, newRows)
 	if err != nil {
 		return nil, err
 	}
-	newStart := len(existing)
-	finalRows := make([]tableRow, 0, len(existing)+len(newRows))
-	finalRows = append(finalRows, existing...)
-	finalRows = append(finalRows, newRows...)
-	if err := d.validateTableRows(table, finalRows); err != nil {
-		return nil, err
-	}
-	if table.PrimaryKey == nil {
-		for i := newStart; i < len(finalRows); i++ {
-			id, err := s.mapper.AllocateRowID(ctx, table.ID)
-			if err != nil {
-				return nil, err
-			}
-			loc, err := MakeRowIDLocator(id)
-			if err != nil {
-				return nil, err
-			}
-			finalRows[i].loc = loc
-		}
-	}
-	batch := &mutationBatch{}
-	for i := newStart; i < len(finalRows); i++ {
-		if err := batch.putRow(table, finalRows[i].loc, finalRows[i].vals); err != nil {
-			return nil, err
-		}
-		if err := batch.putIndexes(table, finalRows[i].vals, finalRows[i].loc); err != nil {
-			return nil, err
-		}
-	}
-	res, err := d.buildReturningResult(table, "", stmt.Returning, finalRows[newStart:])
+	res, err := d.buildReturningResult(table, "", stmt.Returning, inserted)
 	if err != nil {
 		return nil, err
 	}
@@ -752,6 +723,46 @@ func (s *Session) execInsert(ctx context.Context, stmt *InsertStmt, params []Val
 	}
 	res.RowsAffected = int64(len(newRows))
 	return res, nil
+}
+
+// prepareInsertRows memvalidasi baris baru terhadap seluruh constraint atas
+// state final tabel dan menyiapkan batch mutasi baris+indeks. Batch baru
+// diterapkan pemanggil agar dapat membangun hasil RETURNING terlebih dahulu.
+func (d *dmlExec) prepareInsertRows(ctx context.Context, table Table, newRows []tableRow) ([]tableRow, *mutationBatch, error) {
+	existing, err := d.loadRows(table)
+	if err != nil {
+		return nil, nil, err
+	}
+	newStart := len(existing)
+	finalRows := make([]tableRow, 0, len(existing)+len(newRows))
+	finalRows = append(finalRows, existing...)
+	finalRows = append(finalRows, newRows...)
+	if err := d.validateTableRows(table, finalRows); err != nil {
+		return nil, nil, err
+	}
+	if table.PrimaryKey == nil {
+		for i := newStart; i < len(finalRows); i++ {
+			id, err := d.session.mapper.AllocateRowID(ctx, table.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			loc, err := MakeRowIDLocator(id)
+			if err != nil {
+				return nil, nil, err
+			}
+			finalRows[i].loc = loc
+		}
+	}
+	batch := &mutationBatch{}
+	for i := newStart; i < len(finalRows); i++ {
+		if err := batch.putRow(table, finalRows[i].loc, finalRows[i].vals); err != nil {
+			return nil, nil, err
+		}
+		if err := batch.putIndexes(table, finalRows[i].vals, finalRows[i].loc); err != nil {
+			return nil, nil, err
+		}
+	}
+	return finalRows[newStart:], batch, nil
 }
 
 type updateChange struct {

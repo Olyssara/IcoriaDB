@@ -144,6 +144,8 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 			return nil, err
 		}
 		return &Result{}, nil
+	case *CopyStmt:
+		return nil, errs.New("IC3012", "COPY hanya didukung lewat protokol COPY atau API CopyFrom/CopyTo", nil)
 	case *PrepareStmt:
 		return s.execPrepare(ctx, st, dialect)
 	case *ExecuteStmt:

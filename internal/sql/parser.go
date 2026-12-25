@@ -161,6 +161,8 @@ func (p *parser) parseStatement() Statement {
 		return p.parseUpdate()
 	case "DELETE":
 		return p.parseDelete()
+	case "COPY":
+		return p.parseCopy()
 	case "CREATE":
 		return p.parseCreate()
 	case "DROP":
@@ -551,6 +553,289 @@ func (p *parser) parseDelete() *DeleteStmt {
 	}
 	stmt.Returning = p.parseOptionalReturning()
 	return stmt
+}
+
+func (p *parser) parseCopy() *CopyStmt {
+	p.expectKeyword("COPY")
+	stmt := &CopyStmt{}
+	if p.matchPunct("(") {
+		stmt.Query = p.parseSelect()
+		if p.err != nil {
+			return stmt
+		}
+		if !p.expectPunct(")") {
+			return stmt
+		}
+	} else {
+		stmt.Table = p.parseQualifiedName()
+		if p.err != nil {
+			return stmt
+		}
+		if p.matchPunct("(") {
+			for {
+				col, ok := p.expectIdent()
+				if !ok {
+					return stmt
+				}
+				stmt.Columns = append(stmt.Columns, col)
+				if !p.matchPunct(",") {
+					break
+				}
+			}
+			if !p.expectPunct(")") {
+				return stmt
+			}
+		}
+	}
+	if p.matchKeyword("FROM") {
+		if stmt.Query != nil {
+			p.fail("COPY query hanya mendukung TO STDOUT")
+			return stmt
+		}
+		if !p.matchWord("STDIN") {
+			p.fail("diharapkan STDIN, dapat %s", describeToken(p.cur()))
+			return stmt
+		}
+		stmt.Direction = CopyIn
+	} else if p.matchWord("TO") {
+		if !p.matchWord("STDOUT") {
+			p.fail("diharapkan STDOUT, dapat %s", describeToken(p.cur()))
+			return stmt
+		}
+		stmt.Direction = CopyOut
+	} else {
+		p.fail("diharapkan FROM atau TO, dapat %s", describeToken(p.cur()))
+		return stmt
+	}
+	if p.matchKeyword("WITH") {
+		if p.cur().Type == TokenEOF || p.cur().IsPunct(";") {
+			p.fail("opsi COPY diharapkan setelah WITH")
+			return stmt
+		}
+		if p.cur().IsPunct("(") {
+			p.parseCopyOptionsParen(stmt)
+		} else {
+			p.parseCopyLegacyOptions(stmt)
+		}
+	} else if p.cur().IsPunct("(") {
+		p.parseCopyOptionsParen(stmt)
+	} else if p.cur().Type != TokenEOF && !p.cur().IsPunct(";") {
+		p.parseCopyLegacyOptions(stmt)
+	}
+	if p.err != nil {
+		return stmt
+	}
+	p.finalizeCopyOptions(stmt)
+	return stmt
+}
+
+func (p *parser) parseCopyOptionsParen(stmt *CopyStmt) {
+	if !p.expectPunct("(") {
+		return
+	}
+	for {
+		tok := p.cur()
+		if tok.Type != TokenIdent && tok.Type != TokenKeyword {
+			p.fail("opsi COPY harus berupa nama, dapat %s", describeToken(tok))
+			return
+		}
+		p.advance()
+		name := strings.ToUpper(tok.Lit)
+		switch name {
+		case "FORMAT":
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Format = strings.ToLower(val)
+			stmt.opts.format = true
+		case "HEADER":
+			stmt.opts.header = true
+			if p.cur().IsPunct(",") || p.cur().IsPunct(")") {
+				stmt.Header = true
+			} else {
+				val, ok := p.parseCopyOptionValue()
+				if !ok {
+					return
+				}
+				b, err := ParseBool(val)
+				if err != nil {
+					p.fail("nilai HEADER tidak valid: %s", val)
+					return
+				}
+				stmt.Header = b
+			}
+		case "DELIMITER":
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Delimiter = val
+			stmt.opts.delimiter = true
+		case "NULL":
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Null = val
+			stmt.opts.null = true
+		case "QUOTE":
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Quote = val
+			stmt.opts.quote = true
+		case "ESCAPE":
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Escape = val
+			stmt.opts.escape = true
+		case "ENCODING":
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Encoding = val
+			stmt.opts.encoding = true
+		default:
+			p.fail("opsi COPY tidak dikenal: %s", tok.Lit)
+			return
+		}
+		if p.matchPunct(",") {
+			continue
+		}
+		break
+	}
+	if p.err != nil {
+		return
+	}
+	p.expectPunct(")")
+}
+
+func (p *parser) parseCopyLegacyOptions(stmt *CopyStmt) {
+	for {
+		tok := p.cur()
+		if tok.Type == TokenEOF || tok.IsPunct(";") {
+			return
+		}
+		if tok.Type != TokenIdent && tok.Type != TokenKeyword {
+			p.fail("opsi COPY tidak valid: %s", describeToken(tok))
+			return
+		}
+		p.advance()
+		switch strings.ToUpper(tok.Lit) {
+		case "BINARY":
+			stmt.Format = "binary"
+			stmt.opts.format = true
+		case "CSV":
+			stmt.Format = "csv"
+			stmt.opts.format = true
+		case "TEXT":
+			stmt.Format = "text"
+			stmt.opts.format = true
+		case "HEADER":
+			stmt.Header = true
+			stmt.opts.header = true
+		case "DELIMITER":
+			p.matchKeyword("AS")
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Delimiter = val
+			stmt.opts.delimiter = true
+		case "NULL":
+			p.matchKeyword("AS")
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Null = val
+			stmt.opts.null = true
+		case "QUOTE":
+			p.matchKeyword("AS")
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Quote = val
+			stmt.opts.quote = true
+		case "ESCAPE":
+			p.matchKeyword("AS")
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Escape = val
+			stmt.opts.escape = true
+		case "ENCODING":
+			p.matchKeyword("AS")
+			val, ok := p.parseCopyOptionValue()
+			if !ok {
+				return
+			}
+			stmt.Encoding = val
+			stmt.opts.encoding = true
+		default:
+			p.fail("opsi COPY tidak dikenal: %s", tok.Lit)
+			return
+		}
+	}
+}
+
+func (p *parser) parseCopyOptionValue() (string, bool) {
+	tok := p.cur()
+	switch tok.Type {
+	case TokenString, TokenIdent, TokenKeyword, TokenNumber:
+		p.advance()
+		return tok.Lit, true
+	default:
+		p.fail("nilai opsi COPY tidak valid: %s", describeToken(tok))
+		return "", false
+	}
+}
+
+func (p *parser) finalizeCopyOptions(stmt *CopyStmt) {
+	format := strings.ToLower(stmt.Format)
+	if format == "" {
+		format = "text"
+	}
+	stmt.Format = format
+	switch format {
+	case "text":
+		if !stmt.opts.delimiter {
+			stmt.Delimiter = "\t"
+		}
+		if !stmt.opts.null {
+			stmt.Null = `\N`
+		}
+		if !stmt.opts.encoding {
+			stmt.Encoding = "UTF8"
+		}
+	case "csv":
+		if !stmt.opts.delimiter {
+			stmt.Delimiter = ","
+		}
+		if !stmt.opts.null {
+			stmt.Null = ""
+		}
+		if !stmt.opts.quote {
+			stmt.Quote = `"`
+		}
+		if !stmt.opts.escape {
+			stmt.Escape = stmt.Quote
+		}
+		if !stmt.opts.encoding {
+			stmt.Encoding = "UTF8"
+		}
+	case "binary":
+		if !stmt.opts.encoding {
+			stmt.Encoding = "UTF8"
+		}
+	}
 }
 
 func (p *parser) parseOptionalReturning() []SelectItem {

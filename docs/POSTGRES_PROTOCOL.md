@@ -4,8 +4,9 @@ Spesifikasi implementasi wire protocol PostgreSQL v3 IcoriaDB. Cakupan saat
 ini adalah **handshake** (StartupMessage 3.0, SSLRequest/GSSENCRequest,
 CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
-Flush/Sync, pipelining, serta format parameter dan hasil teks/biner). COPY,
-pemetaan SQLSTATE penuh, dan TLS PQC menyusul pada item Fase 5 berikutnya.
+Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
+teks/biner). Pemetaan SQLSTATE penuh, CancelRequest nyata, dan TLS PQC
+menyusul pada item Fase 5 berikutnya.
 
 ## 1. Framing pesan
 
@@ -146,8 +147,8 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   `Session.Describe` dengan fallback inferensi tipe runtime, lalu `DataRow`
   (`D`) untuk setiap baris, dan `CommandComplete` (`C`).
 - Command tag yang dipakai: `SELECT n`, `INSERT 0 n`, `UPDATE n`, `DELETE n`,
-  `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, `DROP INDEX`, `PREPARE`,
-  `EXECUTE`, `DEALLOCATE`; pernyataan lain memakai `OK`.
+  `COPY n`, `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, `DROP INDEX`,
+  `PREPARE`, `EXECUTE`, `DEALLOCATE`; pernyataan lain memakai `OK`.
 - Error pada salah satu pernyataan menghentikan sisa pernyataan dalam paket
   tersebut, dikirim sebagai `ErrorResponse` severity `ERROR` (bukan `FATAL`),
   lalu `ReadyForQuery`. Koneksi tetap dapat dipakai untuk query berikutnya.
@@ -194,6 +195,87 @@ Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
   mengirim dan mem-flush `ReadyForQuery` status `I`.
 - **Terminate** mengakhiri `Serve` tanpa respons. Payload non-kosong ditolak
   `FATAL` `08P01`.
+
+### COPY IN/OUT (`G`/`H`/`d`/`c`/`f`)
+
+COPY hanya dilayani pada Simple Query; `Parse` untuk `*sql.CopyStmt` ditolak
+`IC3012` (`0A000`) sehingga Extended Query tidak dapat memulai COPY. Bentuk
+yang didukung adalah `COPY table [(kolom, ...)] FROM STDIN`,
+`COPY table [(kolom, ...)] TO STDOUT`, dan
+`COPY (SELECT ...) TO STDOUT`. Opsi menerima sintaks modern
+`WITH (FORMAT csv, HEADER true, ...)` maupun legacy `WITH CSV HEADER
+DELIMITER ';' NULL ''`; `ENCODING` hanya menerima `UTF8`/`UTF-8`.
+
+Pesan protokol:
+
+| Pesan | Arah | Payload |
+|---|---|---|
+| `CopyInResponse` (`G`) | server → klien | `Int8` format keseluruhan (`0` teks/CSV, `1` biner), `Int16` jumlah kolom, lalu `Int16` format per kolom |
+| `CopyOutResponse` (`H`) | server → klien | format yang sama dengan `CopyInResponse` (byte `H` sama dengan `Flush` arah frontend) |
+| `CopyBothResponse` (`W`) | server → klien | konstanta tersedia untuk kelengkapan protokol, tidak dipakai |
+| `CopyData` (`d`) | dua arah | potongan data mentah; decoder menyalin payload |
+| `CopyDone` (`c`) | dua arah | payload wajib kosong |
+| `CopyFail` (`f`) | klien → server | pesan alasan ber-NUL, UTF-8 valid, maksimal 4096 byte |
+
+Alur **COPY FROM STDIN**:
+
+1. Server memvalidasi target, kolom, dan opsi lewat `DescribeCopy` dan
+   `ResolveCopyOptions` sebelum mengirim `CopyInResponse`; tabel/kolom tidak
+   ada menghasilkan `IC3002`/`IC3003`, opsi tidak sah `IC3012`.
+2. `CopyInResponse` dikirim dan di-flush sebelum server membaca `CopyData`.
+   Format keseluruhan dan per kolom bernilai `1` untuk binary dan `0` untuk
+   teks/CSV.
+3. Server mengakumulasi `CopyData` hingga `CopyDone` atau `CopyFail` dengan
+   batas total `sql.MaxCopyDataSize` (64 MiB). Bila terlampaui, server mencatat
+   `IC6002` (`53200`), mengosongkan buffer, tetap membaca dan membuang
+   `CopyData` sampai `CopyDone`/`CopyFail`, lalu mengirim error tanpa menulis
+   baris. `CopyFail` normal dibalas `IC3013` (`57014`). Pesan lain selama COPY
+   IN adalah pelanggaran protokol fatal `IC4001` (`08P01`).
+4. Setelah `CopyDone`, `Session.CopyFrom` mem-parse dan mengonversi seluruh
+   data serta memasukkannya secara atomik dalam satu batch; kegagalan satu
+   baris membatalkan seluruh COPY. Sukses mengirim `CommandComplete`
+   `COPY n`, lalu bila masih ada pernyataan berikutnya dalam Simple Query yang
+   sama eksekusi berlanjut.
+
+Alur **COPY TO STDOUT**:
+
+1. `Session.CopyTo` memindai tabel atau mengeksekusi query `SELECT`; metadata
+   kolom berasal dari katalog/`Describe` dengan fallback tipe runtime.
+2. Hasil diserialisasi lebih dulu oleh `encodeCopyOutChunks` dengan batas
+   total 64 MiB (`IC6002` bila terlampaui). Untuk format binary, kolom yang
+   tipenya tidak dapat ditentukan ditolak `IC3012` (`0A000`).
+3. Server mengirim `CopyOutResponse`, `CopyData` (dipecah menjadi pesan
+   maksimal 1 MiB oleh `writeCopyData`), `CopyDone`, lalu `CommandComplete`
+   `COPY n`. Error sebelum respons dikirim sebagai `ErrorResponse` biasa dan
+   koneksi tetap dapat dipakai.
+
+Format data:
+
+- **text** (default): delimiter satu byte default tab, `NULL` default `\N`.
+  Baris dipisah LF (CRLF diterima), baris `\.` menjadi terminator. Escape
+  backslash mendukung `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, dan oktal
+  `\ddd`; delimiter juga dapat di-escape. Nilai yang sama dengan penanda NULL
+  di-escape agar roundtrip. `HEADER`, `QUOTE`, dan `ESCAPE` ditolak
+  `IC3012`; `NULL ''` ditolak karena tidak dapat membedakan string kosong.
+- **csv**: delimiter koma, quote `"`, escape default sama dengan quote, `NULL`
+  default string kosong. Mendukung record multi-baris di dalam kutip, kutip
+  ganda, escape kustom, `HEADER` (baris pertama dilewati saat COPY FROM dan
+  dikirim saat COPY TO), serta NULL hanya untuk field tanpa kutip. Delimiter
+  dan quote harus berbeda; `NULL` tidak boleh memuat delimiter/CR/LF.
+- **binary**: signature 19 byte `PGCOPY\n\xff\r\n\0`, flag dan panjang area
+  ekstensi 32-bit; flag selain nol ditolak `IC3012`. Setiap tuple diawali
+  jumlah kolom `Int16`, setiap field diawali panjang `Int32` (`-1` = NULL),
+  dan trailer `Int16` `-1` wajib ada tanpa data berlebih. Nilai dikodekan
+  sesuai tipe: `BOOL` 1 byte, `INT` 8 byte big-endian, `NUMERIC` base-10000
+  PostgreSQL (`ndigits`/`weight`/`sign`/`dscale`), `TIMESTAMP` mikrodetik
+  sejak epoch PostgreSQL `2000-01-01 UTC`, `BYTEA` mentah, `TEXT` UTF-8, dan
+  `UUID` 16 byte.
+
+Kolom yang tidak disebut pada COPY FROM memakai `DEFAULT`; NULL eksplisit
+tetap NULL. Data teks/CSV wajib UTF-8 valid, teks bytea memakai format `\x`
+ditambah hex, dan hasil konversi akhir tetap melewati `CastValue`/validasi
+constraint (jumlah kolom, panjang, presisi, tipe) sehingga data rusak
+menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
 
 ### Error recovery dan pipelining
 
@@ -262,6 +344,7 @@ yang aman bagi pengguna. Pemetaan kode utama:
 | `IC4002` | `08006` | I/O atau upgrade TLS gagal |
 | `IC5001` | `28P01` | proof SCRAM salah (termasuk pengguna tak dikenal) |
 | `IC5002` | `28000` | parameter user hilang, mekanisme/channel binding tidak sah, konfigurasi auth buruk |
+| `IC6002` | `53200` | batas data COPY 64 MiB atau anggaran memori tercapai |
 | `IC7002` | `58030` | kunci/KDF tidak tersedia |
 
 Error I/O/EOF tidak diikuti ErrorResponse karena koneksi sudah tidak dapat
@@ -281,8 +364,14 @@ dipercaya. Pemanggil tetap bertanggung jawab menutup koneksi setelah
   `pg.ReadMessage`, `pg.WriteMessage`, `pg.WriteError`, `pg.WriteQueryError`,
   `pg.EncodeSimpleQuery`/`EncodeParse`/`EncodeBind`/`EncodeDescribe`/
   `EncodeExecute`/`EncodeClose`, serta decoder `DecodeQuery`/`DecodeParse`/
-  `DecodeBind`/`DecodeDescribe`/`DecodeExecute`/`DecodeClose` adalah
-  decoder/encoder wire yang dipakai bersama lapisan query.
+  `DecodeBind`/`DecodeDescribe`/`DecodeExecute`/`DecodeClose`, dan
+  `EncodeCopyData`/`EncodeCopyDone`/`EncodeCopyFail`/`DecodeCopyData`/
+  `DecodeCopyDone`/`DecodeCopyFail` adalah encoder/decoder wire yang dipakai
+  bersama lapisan query/COPY.
+- `(*sql.Session).DescribeCopy`, `CopyFrom`, `CopyTo`, `ResolveCopyOptions`,
+  `CopyStmt`/`CopyDirection`, `CopyOutResult`, `CopyOptions`, dan
+  `MaxCopyDataSize` adalah API COPY di `internal/sql`; serialisasi hasil COPY
+  TO dilakukan lapisan wire (`internal/wire/pg/copy.go`).
 - `auth.NewServer`/`auth.Server.Begin`/`Continue` dan
   `auth.NewClient`/`Client.FirstMessage`/`HandleServerFirst`/
   `VerifyServerFinal` menyediakan mesin SCRAM sisi server dan klien untuk
@@ -298,14 +387,19 @@ query kosong/pemulihan error, `PREPARE`/`EXECUTE`/`DEALLOCATE` level SQL,
 Extended Query Parse/Bind/Describe/Execute/Close/Sync/Flush, format teks dan
 biner seluruh tipe, `MaxRows`/`PortalSuspended`/resume, DML `RETURNING` dan
 `NoData`, inferensi parameter, DDL fallback, error skip sampai `Sync`,
-pipelining, Terminate, validasi argumen `Serve`, decoder payload rusak, serta
+pipelining, Terminate, validasi argumen `Serve`, decoder payload rusak, COPY
+IN/OUT teks/CSV/biner (termasuk NULL, escape/quoting, header, bytea, numeric,
+timestamp, UUID, batas 64 MiB, `CopyFail`, data rusak, pesan tak terduga
+fatal, multi-statement/pipelining, dan penolakan COPY Extended), serta
 `-race`. Fuzz target: `FuzzAuth_scramServer` (internal/auth),
-`FuzzWireDecoder` dan `FuzzQueryDecoder` (internal/wire/pg).
+`FuzzWireDecoder` dan `FuzzQueryDecoder` (internal/wire/pg), serta
+`FuzzCopyData` (internal/sql) untuk parser data dan decoder nilai COPY
+text/CSV/binary.
 
-Belum termasuk: COPY IN/OUT, CancelRequest nyata, portal cursor dengan
+Belum termasuk: CancelRequest nyata, portal cursor dengan
 `DECLARE`/`FETCH`, pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`),
 `pg_catalog`/`information_schema`, TLS 1.3 hybrid X25519MLKEM768 dan
 `tls.require_pq`, sertifikat self-signed otomatis, batas waktu baca/tulis
 koneksi, rate limit login, RBAC, serta pemetaan SQLSTATE seluruh kode SQL.
-Lihat [DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044 dan
+Lihat [DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045 dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
