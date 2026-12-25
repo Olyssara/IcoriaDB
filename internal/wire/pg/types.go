@@ -577,6 +577,8 @@ func commandTag(stmt sql.Statement, res *sql.Result) string {
 		return "CREATE INDEX"
 	case *sql.DropIndexStmt:
 		return "DROP INDEX"
+	case *sql.CopyStmt:
+		return fmt.Sprintf("COPY %d", res.RowsAffected)
 	case *sql.PrepareStmt:
 		return "PREPARE"
 	case *sql.ExecuteStmt:

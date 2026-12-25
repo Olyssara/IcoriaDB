@@ -75,6 +75,22 @@ dan commit (termasuk transaksi `Serializable`) yang meng-abort transaksi dan
 melepas kunci, pin GC, serta registry SSI. `internal/sql/lock_test.go` menguji
 pemetaan transaksi kedaluwarsa pada `SELECT ... FOR UPDATE` ke `IC2008`.
 
+## COPY SQL dan protokol PostgreSQL
+
+`internal/sql/parser_test.go` mencakup parsing `COPY` modern/legacy, arah
+table/query, default opsi, penolakan input rusak, serta invarian AST/fuzz
+`FuzzParse`. `internal/sql/copy_test.go` menguji `DescribeCopy`,
+`CopyFrom`/`CopyTo`, validasi opsi dan error, COPY text/CSV/binary lintas
+tipe (NULL, escape/quote, header, bytea, numeric biner, timestamp, UUID,
+default kolom), atomisitas kegagalan batching/constraint, batas 64 MiB, serta
+`FuzzCopyData` untuk parser data dan decoder nilai text/CSV/binary.
+`internal/wire/pg/copy_test.go` menguji alur COPY IN/OUT lewat `pipePair`
+untuk ketiga format, `CopyFail`, data rusak, pesan tak terduga fatal, batas
+64 MiB, multi-statement/pipelining, penolakan COPY Extended, serialisasi dan
+codec pesan (`EncodeCopyData`/`EncodeCopyDone`/`EncodeCopyFail`,
+`DecodeCopy*`, chunking `writeCopyData`), serta perluasan `FuzzQueryDecoder`
+untuk payload CopyData/CopyFail/CopyDone.
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`
@@ -115,14 +131,15 @@ ditutup di tengah autentikasi. Fuzz target ditambahkan:
 `FuzzAuth_scramServer` (pemroses pesan SCRAM tidak panic dan hanya menerima
 pesan valid), `FuzzWireDecoder` (decoder startup/message/SASL tidak panic
 dan error selalu `IC4001`), serta `FuzzQueryDecoder` (decoder Simple/Extended
-Query tidak panic dengan error `IC4001` dan roundtrip numeric biner stabil
-dengan error `IC3010`). Lapisan query diuji lewat koneksi in-memory
+Query/COPY tidak panic dengan error `IC4001` dan roundtrip numeric biner
+stabil dengan error `IC3010`). Lapisan query diuji lewat koneksi in-memory
 `pipePair`: startup `ParameterStatus`/`BackendKeyData`/`ReadyForQuery`, Simple
 Query multi-statement dan tipe/NULL/query kosong/pemulihan error, `PREPARE`/
 `EXECUTE`/`DEALLOCATE`, Extended Query Parse/Bind/Describe/Execute/Close/
 Sync/Flush, format teks/biner seluruh tipe, `MaxRows`/`PortalSuspended`/
 resume, DML `RETURNING` dan `NoData`, DDL fallback, error skip sampai `Sync`,
-pipelining, Terminate, validasi argumen `Serve`, serta payload decoder rusak.
-Metadata hasil (`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
+pipelining, Terminate, validasi argumen `Serve`, payload decoder rusak,
+serta COPY IN/OUT text/CSV/binary dan batas/error terkait. Metadata hasil
+(`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
 `Session.Describe`) diuji di `internal/sql/describe_test.go`. Rincian protokol
 ada di [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).

@@ -246,3 +246,58 @@ seluruh alur query, tipe/format, error recovery, pipelining, `-race`, fuzz
 [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md),
 [PREPARED_STATEMENTS.md](PREPARED_STATEMENTS.md), dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0045: COPY IN/OUT di `internal/sql` dan `internal/wire/pg`
+
+**Diterima.** `internal/sql` menambahkan pernyataan `COPY` (`CopyStmt`,
+`CopyDirection`, serta flag opsi internal) pada lexer/parser/AST dengan
+sintaks `COPY table [(kolom)] FROM STDIN`, `COPY table [(kolom)] TO STDOUT`,
+dan `COPY (SELECT ...) TO STDOUT`, baik opsi modern `WITH (...)` maupun legacy
+`BINARY/CSV/TEXT/HEADER/DELIMITER/NULL/QUOTE/ESCAPE/ENCODING [AS]`. Parser
+menerapkan default dan menolak `WITH` tanpa opsi. API publik baru:
+`Session.DescribeCopy`, `Session.CopyFrom`, `Session.CopyTo`,
+`ResolveCopyOptions`, `CopyOptions`, `CopyOutResult`, dan
+`MaxCopyDataSize` (64 MiB). `ResolveCopyOptions` memvalidasi format
+`text`/`csv`/`binary`, delimiter/quote/escape satu byte bukan CR/LF/NUL,
+larangan opsi yang tidak berlaku per format, delimiter != quote untuk CSV,
+serta `NULL` yang tidak dapat direpresentasikan (`NULL ''` pada text, atau
+mengandung delimiter/CR/LF pada CSV) dengan `IC3012`; target/kolom tidak ada
+memakai `IC3002`/`IC3003` dan data tidak valid `IC3010`/`IC3011`.
+
+COPY FROM memakai ulang jalur `INSERT` lewat `prepareInsertRows` (refactor
+`execInsert`) sehingga kolom yang tidak disebut dievaluasi `DEFAULT`-nya,
+seluruh constraint/PK/indeks divalidasi atas state final, dan seluruh batch
+diterapkan atomik; kegagalan satu baris tidak menulis baris lain. Parser data
+di `internal/sql/copy.go` mendukung text (baris LF/CRLF, delimiter, penanda
+NULL, escape backslash/oktal, terminator `\.`), CSV (record multi-baris,
+quote/escape, `HEADER`, NULL hanya field tanpa kutip), dan binary
+(`PGCOPY\n\xff\r\n\0`, flag nol, area ekstensi, tuple, trailer `-1`). Nilai
+dikonversi ke tipe kolom lalu tetap melalui `CastValue`; bytea teks memakai
+`ParseBytes`, numeric biner base-10000 dan timestamp epoch PostgreSQL
+`2000-01-01` di-decode dengan validasi panjang/rentang. `Session.Execute` biasa
+menolak `*CopyStmt` dengan `IC3012`.
+
+`internal/wire/pg` menambahkan pesan `CopyInResponse` (`G`),
+`CopyOutResponse` (`H`), `CopyData` (`d`), `CopyDone` (`c`), `CopyFail` (`f`),
+encoder/decoder beserta batas payload, writer `writeCopyData` yang memecah
+data >1 MiB, dan serialisasi COPY TO text/CSV/binary (escape nilai yang sama
+dengan penanda NULL, quoting CSV, header, binary header/tuple/trailer).
+COPY hanya dilayani pada Simple Query; `Parse` untuk `*sql.CopyStmt` ditolak
+`IC3012` (`0A000`) agar Extended Query tidak memulai COPY. COPY IN memvalidasi
+target/opsi sebelum `CopyInResponse`, mem-flush respons, mengakumulasi
+`CopyData` dengan batas 64 MiB (`IC6002`/`53200` sambil drain sampai
+`CopyDone`/`CopyFail`), membalas `CopyFail` dengan `IC3013` (`57014`), dan
+menganggap pesan lain selama COPY IN sebagai pelanggaran protokol fatal
+`IC4001` (`08P01`). COPY OUT mengumpulkan dan membatasi hasil sebelum
+mengirim `CopyOutResponse`, lalu `CopyData` berpotongan, `CopyDone`, dan
+`CommandComplete` `COPY n`. Kedua arah memakai pemulihan `ErrorResponse`
+Simple Query sehingga koneksi tetap hidup setelah error yang dapat dilaporkan.
+
+Keputusan ini tidak mengubah format on-disk dan tidak menambah dependency.
+Uji mencakup parser/invarian AST, COPY SQL text/CSV/binary termasuk NULL,
+escape/quote, header, bytea/numeric/timestamp/UUID, default kolom, atomisitas,
+validasi opsi/batas/error, COPY TO tabel/query, fuzz `FuzzCopyData`, uji wire
+COPY IN/OUT, CopyFail/data rusak/pesan fatal, multi-statement/pipelining,
+penolakan Extended, codec pesan/chunking, perluasan `FuzzQueryDecoder`, dan
+`-race`. Lihat [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) dan
+[TESTING_QUALITY.md](TESTING_QUALITY.md).

@@ -310,3 +310,44 @@ type DeallocateStmt struct {
 }
 
 func (*DeallocateStmt) stmtNode() {}
+
+// CopyDirection arah pernyataan COPY.
+type CopyDirection uint8
+
+const (
+	// CopyIn membaca data dari klien (FROM STDIN).
+	CopyIn CopyDirection = iota
+	// CopyOut mengirim data ke klien (TO STDOUT).
+	CopyOut
+)
+
+// CopyStmt pernyataan COPY table/query FROM STDIN atau TO STDOUT. Format
+// default text; opsi disimpan setelah parser menerapkan nilai default.
+type CopyStmt struct {
+	Table     QualifiedName
+	Columns   []string
+	Query     *SelectStmt
+	Direction CopyDirection
+	Format    string // text, csv, binary
+	Header    bool
+	Delimiter string
+	Null      string
+	Quote     string
+	Escape    string
+	Encoding  string
+	opts      copyOptionFlags
+}
+
+func (*CopyStmt) stmtNode() {}
+
+// copyOptionFlags mencatat opsi yang disebut eksplisit agar default dan
+// validasi dapat membedakan opsi kosong dari opsi yang tidak diberikan.
+type copyOptionFlags struct {
+	format    bool
+	header    bool
+	delimiter bool
+	null      bool
+	quote     bool
+	escape    bool
+	encoding  bool
+}
