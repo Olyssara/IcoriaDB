@@ -102,7 +102,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 5: Protokol PostgreSQL
 
-- [ ] Startup, SSLRequest, SCRAM-SHA-256 (+PLUS)
+- [x] Startup, SSLRequest, SCRAM-SHA-256 (+PLUS) — `internal/wire/pg` (`protocol.go`, `startup.go`, `server.go`): framing StartupMessage 3.0 dengan validasi batas/parameter/UTF-8/duplikat, loop negosiasi SSLRequest (`N`/`S` + hook `TLSUpgradeFunc` dengan hash `tls-server-end-point`), GSSENCRequest (`N`), CancelRequest (`ErrCancelRequest`), ErrorResponse FATAL tanpa detail internal (`IC4001`/`IC4002`/`IC5001`/`IC5002`), `Server.Accept(env.Conn)` yang mengirim `AuthenticationSASL`/`SASLContinue`/`SASLFinal`/`AuthenticationOk`, dan `Conn` baca/tulis pesan; `internal/auth` SCRAM-SHA-256/SCRAM-SHA-256-PLUS sisi server+klien (verifier tanpa plaintext, salt/iterasi/nonce/escape tervalidasi, penolakan downgrade `y`, dummy verifier pengguna tak dikenal) di atas `internal/crypto/scram.go` (SHA-256, HMAC, PBKDF2, constant-time, hash sertifikat); uji KAT RFC 7677, roundtrip non-PLUS/PLUS, seluruh jalur gagal, negosiasi/batas, `-race`, fuzz `FuzzAuth_scramServer`/`FuzzWireDecoder`, serta `docs/POSTGRES_PROTOCOL.md`, `docs/TESTING_QUALITY.md`, `docs/ENCRYPTION.md`, dan ADR-0043; TLS PQC/hybrid dan `tls.require_pq` tetap item berikutnya
 - [ ] Simple dan Extended Query, pipelining
 - [ ] COPY IN/OUT
 - [ ] Pemetaan SQLSTATE

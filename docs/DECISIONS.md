@@ -174,3 +174,30 @@ Parser SQL menambahkan `LockClause` pada `SelectStmt` untuk `FOR UPDATE`/`FOR SH
 ## ADR-0042: Batas umur dan ukuran transaksi di `internal/txn`
 
 **Diterima.** `TransactionLimits{MaxAge, MaxWrites, MaxBytes}` membatasi umur serta buffer tulisan transaksi; field nol berarti tanpa batas dan nilai negatif ditolak `ErrInvalidLimits`. `NewManager` memakai default konservatif (`MaxAge` 5 menit, `MaxWrites` 100000 kunci berbeda, `MaxBytes` 64 MiB), sedangkan `NewManagerWithOptions`/`NewManagerWithLimits` menerima batas eksplisit dan `ManagerOptions.Clock` untuk pengukuran umur (default `env.RealClock`, deterministik dengan `env.Sim`), dan `Manager.Limits()` mengekspos konfigurasi. Umur diukur sejak `Begin` dan diperiksa secara lazy pada setiap operasi transaksi sebelum/sesudah penantian kunci serta sebelum commit; transaksi yang mencapai `MaxAge` di-abort, melepas buffer, kunci, pin GC, dan registry SSI, lalu mengembalikan `ErrTxnExpired`, sedangkan `Rollback` tetap melepas resource. `MaxWrites` menghitung kunci berbeda dan `MaxBytes` menghitung total `len(key)+len(value)` di buffer (tombstone hanya kunci); menimpa kunci yang sama menghitung ulang ukuran, `Delete` tetap memakai slot kunci sampai commit, dan `Set`/`Delete` yang melampaui batas ditolak `ErrTxnTooLarge` tanpa mengubah buffer/state. Savepoint ikut menyimpan `writeBytes` sehingga rollback savepoint memulihkan kuota. Pemeriksaan lazy dipilih agar tidak menambah goroutine pengawas dan tetap deterministik pada jam simulasi; batas umur tidak memotong `Lock` yang sedang menunggu di luar context pemanggil. Lapisan SQL memetakan transaksi kedaluwarsa pada klausa `FOR UPDATE/SHARE` ke `IC2008`. Keputusan ini tidak mengubah format on-disk maupun decoder. Uji mencakup validasi/default batas, batas jumlah kunci dan byte termasuk timpa/hapus/savepoint/rollback, kedaluwarsa pada semua operasi dan commit, pelepasan kunci/pin/SSI serta GC, pemetaan SQL, dan konkurensi `-race`. Lihat [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md).
+
+## ADR-0043: Handshake PostgreSQL v3 dan SCRAM-SHA-256 (+PLUS)
+
+**Diterima.** Handshake PostgreSQL v3 diimplementasikan di `internal/wire/pg`
+dengan decoder/encoder framing yang dibatasi (`MaxStartupPacketSize` 10000
+byte mengikuti libpq, parameter startup maksimum 128 dengan validasi
+NUL/UTF-8/duplikat, pesan auth maksimum 16 KiB, payload pesan umum default
+16 MiB) dan `Server.Accept(env.Conn)` yang menangani loop negosiasi
+SSLRequest/GSSENCRequest/CancelRequest sebelum StartupMessage 3.0. SSLRequest
+dijawab `N` tanpa hook atau `S` lalu memanggil `TLSUpgradeFunc` yang
+mengembalikan koneksi terbungkus TLS beserta hash `tls-server-end-point`
+untuk SCRAM-PLUS; GSS selalu `N`; CancelRequest mengembalikan
+`pg.ErrCancelRequest` tanpa respons. Autentikasi memakai mesin SCRAM di
+`internal/auth` (RFC 5802/7677) di atas primitif `internal/crypto/scram.go`
+(SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, constant-time compare XOR, hash
+sertifikat), dengan verifier tanpa password plaintext, dummy verifier acak
+untuk pengguna tak dikenal, penolakan downgrade channel binding `y`, serta
+ErrorResponse FATAL yang hanya memuat SQLSTATE/pesan aman (IC4001 08P01,
+IC4002 08006, IC5001 28P01, IC5002 28000). `TLSUpgradeFunc` dipisahkan agar
+TLS PQC 1.3/hybrid dan `tls.require_pq` dapat ditambahkan pada item Fase 5
+berikutnya tanpa mengubah framing/auth; ReadyForQuery, ParameterStatus, dan
+BackendKeyData dikirim bersama lapisan query. Keputusan ini tidak mengubah
+format on-disk dan tidak menambah dependency. Uji mencakup KAT RFC 7677,
+roundtrip non-PLUS/PLUS, penolakan format/downgrade/kredensial, negosiasi dan
+batas, `-race`, serta fuzz `FuzzAuth_scramServer`/`FuzzWireDecoder`. Lihat
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) dan
+[TESTING_QUALITY.md](TESTING_QUALITY.md).

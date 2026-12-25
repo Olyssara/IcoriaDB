@@ -99,3 +99,20 @@ Fuzz panjang, `make crash-test CRASH_ITERATIONS=10000`, simulasi deterministik d
 ## Penanganan bug
 
 Setiap bug korupsi/durabilitas wajib disertai test regresi deterministik sebelum diperbaiki, dan dianalisis akar masalahnya di `docs/postmortems/`.
+
+## Protokol PostgreSQL dan SCRAM
+
+`internal/auth` dan `internal/wire/pg` menguji handshake PostgreSQL v3:
+vektor uji RFC 7677 untuk SCRAM-SHA-256, roundtrip SCRAM-SHA-256 dan
+SCRAM-SHA-256-PLUS (channel binding `tls-server-end-point`), username escape,
+pengguna tak dikenal dengan verifier tiruan, password/nonce/server-signature
+salah, penolakan downgrade `y` dan atribut wajib tak dikenal, serta validasi
+kredensial/iterasi/salt. `internal/wire/pg` menguji framing StartupMessage
+3.0 dan batas panjang/jumlah parameter, SSLRequest menjawab `N`/`S` (hook TLS
+tiruan), GSSENCRequest, CancelRequest, ErrorResponse FATAL tanpa detail
+internal, urutan negosiasi berlebih, pesan klien salah, dan koneksi yang
+ditutup di tengah autentikasi. Fuzz target ditambahkan:
+`FuzzAuth_scramServer` (pemroses pesan SCRAM tidak panic dan hanya menerima
+pesan valid) dan `FuzzWireDecoder` (decoder startup/message/SASL tidak panic
+dan error selalu `IC4001`). Rincian protokol ada di
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).
