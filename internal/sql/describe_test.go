@@ -1,0 +1,182 @@
+package sql
+
+import (
+	"testing"
+
+	"github.com/Olyssara/IcoriaDB/internal/errs"
+)
+
+func TestDescribe_selectMetadataDanParameter(t *testing.T) {
+	s, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+
+	ps, err := s.Prepare(`SELECT id, nama AS alias, skor, aktif, (1 + 2) AS total,
+		CAST($1 AS TEXT) AS casted, $2 AS p
+		FROM users WHERE id = $2 ORDER BY id`, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.ParameterCount() != 2 {
+		t.Fatalf("ParameterCount = %d, mau 2", ps.ParameterCount())
+	}
+	cols, err := ps.Describe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames := []string{"id", "alias", "skor", "aktif", "total", "casted", "p"}
+	if len(cols) != len(wantNames) {
+		t.Fatalf("jumlah kolom = %d, mau %d: %+v", len(cols), len(wantNames), cols)
+	}
+	wantKinds := []DataType{DataInt, DataText, DataNumeric, DataBool, DataInt, DataText, DataTypeUnknown}
+	for i, col := range cols {
+		if col.Name != wantNames[i] || col.Type.Kind != wantKinds[i] {
+			t.Fatalf("kolom %d = %+v, mau nama %q tipe %v", i, col, wantNames[i], wantKinds[i])
+		}
+	}
+	if cols[2].Type.Precision != 10 || cols[2].Type.Scale != 2 {
+		t.Fatalf("NUMERIC metadata = %+v, mau presisi 10 skala 2", cols[2].Type)
+	}
+
+	withTypes, err := ps.DescribeWithParameterTypes([]ColumnType{
+		{Kind: DataText},
+		{Kind: DataInt},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withTypes[6].Type.Kind != DataInt {
+		t.Fatalf("tipe parameter $2 pada proyeksi = %v, mau INT", withTypes[6].Type.Kind)
+	}
+	if _, err := ps.DescribeWithParameterTypes([]ColumnType{{Kind: DataInt}}); !errs.Is(err, "IC2004") {
+		t.Fatalf("DescribeWithParameterTypes jumlah salah = %v, mau IC2004", err)
+	}
+
+	inferred := ps.InferParameterTypes()
+	if len(inferred) != 2 || inferred[0].Kind != DataText || inferred[1].Kind != DataInt {
+		t.Fatalf("InferParameterTypes = %+v, mau [TEXT INT]", inferred)
+	}
+}
+
+func TestDescribe_dmlReturningDanTanpaBaris(t *testing.T) {
+	s, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+
+	ins, err := s.Prepare(`INSERT INTO users (id, nama, kota, umur) VALUES ($1, $2, $3, $4) RETURNING id, nama, umur`, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, err := ins.Describe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 3 ||
+		cols[0].Name != "id" || cols[0].Type.Kind != DataInt ||
+		cols[1].Name != "nama" || cols[1].Type.Kind != DataText ||
+		cols[2].Name != "umur" || cols[2].Type.Kind != DataInt {
+		t.Fatalf("metadata RETURNING = %+v", cols)
+	}
+	inferred := ins.InferParameterTypes()
+	want := []DataType{DataInt, DataText, DataText, DataInt}
+	if len(inferred) != len(want) {
+		t.Fatalf("InferParameterTypes = %+v", inferred)
+	}
+	for i, k := range want {
+		if inferred[i].Kind != k {
+			t.Fatalf("tipe parameter %d = %v, mau %v", i+1, inferred[i].Kind, k)
+		}
+	}
+
+	for _, sqlText := range []string{
+		`UPDATE users SET nama = $1 WHERE id = $2`,
+		`DELETE FROM users WHERE id = $1`,
+	} {
+		ps, err := s.Prepare(sqlText, Postgres)
+		if err != nil {
+			t.Fatalf("Prepare(%q): %v", sqlText, err)
+		}
+		cols, err := ps.Describe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cols) != 0 {
+			t.Fatalf("Describe(%q) = %+v, mau nil", sqlText, cols)
+		}
+	}
+
+	upd, err := s.Prepare(`UPDATE users SET umur = $1 WHERE id = $2 RETURNING id, umur`, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, err = upd.Describe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 2 || cols[1].Type.Kind != DataInt {
+		t.Fatalf("metadata UPDATE RETURNING = %+v", cols)
+	}
+
+	del, err := s.Prepare(`DELETE FROM users WHERE id = $1 RETURNING *`, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, err = del.Describe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 6 || cols[0].Name != "id" || cols[5].Name != "aktif" {
+		t.Fatalf("metadata DELETE RETURNING * = %+v", cols)
+	}
+}
+
+func TestDescribe_tipeDeklarasiMenangDanSession(t *testing.T) {
+	s, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+
+	stmts, err := Parse("SELECT $1 AS nilai", Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := newPreparedStatement(s, Postgres, "", stmts[0], []TypeName{{Name: "INT"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ps.ParameterTypes(); len(got) != 1 || got[0].Kind != DataInt {
+		t.Fatalf("ParameterTypes = %+v", got)
+	}
+	if got := ps.InferParameterTypes(); len(got) != 1 || got[0].Kind != DataInt {
+		t.Fatalf("InferParameterTypes = %+v, mau INT dari deklarasi", got)
+	}
+	cols, err := ps.Describe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 1 || cols[0].Name != "nilai" || cols[0].Type.Kind != DataInt {
+		t.Fatalf("Describe = %+v, mau nilai INT", cols)
+	}
+
+	sel, err := Parse("SELECT id, nama FROM users", Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, err = s.Describe(sel[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != 2 || cols[0].Type.Kind != DataInt || cols[1].Type.Kind != DataText {
+		t.Fatalf("Session.Describe = %+v", cols)
+	}
+	if cols, err := s.Describe(nil); err != nil || cols != nil {
+		t.Fatalf("Session.Describe(nil) = %+v, %v", cols, err)
+	}
+	missing, err := Parse("SELECT * FROM tidak_ada", Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Describe(missing[0]); !errs.Is(err, "IC3002") {
+		t.Fatalf("Session.Describe tabel hilang = %v, mau IC3002", err)
+	}
+	var nilSession *Session
+	if _, err := nilSession.Describe(sel[0]); !errs.Is(err, "IC2004") {
+		t.Fatalf("nilSession.Describe = %v, mau IC2004", err)
+	}
+}

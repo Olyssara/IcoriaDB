@@ -1,10 +1,11 @@
 # Protokol PostgreSQL
 
 Spesifikasi implementasi wire protocol PostgreSQL v3 IcoriaDB. Cakupan saat
-ini adalah **handshake**: StartupMessage 3.0, SSLRequest/GSSENCRequest,
-CancelRequest, dan autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS. Simple dan
-Extended Query, COPY, pemetaan SQLSTATE penuh, serta TLS PQC menyusul pada
-item Fase 5 berikutnya.
+ini adalah **handshake** (StartupMessage 3.0, SSLRequest/GSSENCRequest,
+CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
+layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
+Flush/Sync, pipelining, serta format parameter dan hasil teks/biner). COPY,
+pemetaan SQLSTATE penuh, dan TLS PQC menyusul pada item Fase 5 berikutnya.
 
 ## 1. Framing pesan
 
@@ -94,8 +95,9 @@ sertifikat) dan mesin SCRAM di `internal/auth` (`RFC 5802`/`RFC 7677`):
 
 Setelah `AuthenticationOk`, `Accept` mengembalikan `pg.Conn` dengan informasi
 pengguna, parameter startup, status TLS, channel binding, serta helper baca/
-tulis pesan untuk lapisan query. ReadyForQuery dan parameter runtime
-dikirim bersama lapisan query pada item berikutnya.
+tulis pesan. Pemanggil menjalankan `(*pg.Conn).Serve(ctx, session)` untuk
+mengirim `ParameterStatus`, `BackendKeyData`, dan `ReadyForQuery` awal lalu
+memproses pesan query sampai koneksi ditutup atau context dibatalkan.
 
 ### Channel binding dan downgrade
 
@@ -108,49 +110,202 @@ channel binding tetapi memilih mekanisme non-PLUS mengirim flag GS2 `y`;
 server yang memiliki data channel binding menolak `y` sebagai upaya downgrade
 (`IC5002`), sedangkan server tanpa TLS/channel binding menerima `y`.
 
-## 5. ErrorResponse
+## 5. Protokol query
 
-Error protokol/autentikasi dikirim sebagai `ErrorResponse` (`E`) dengan field
-`S=FATAL`, `V=FATAL`, `C=<SQLSTATE>`, `M=<pesan aman>`, dan terminator NUL.
-Detail internal (`errs.Error.Detail`) dan `Cause` tidak pernah dikirim.
-Pemetaan kode yang dipakai handshake:
+`(*pg.Conn).Serve(ctx, *sql.Session)` memvalidasi argumen (`IC4002` bila
+koneksi belum terhubung, `IC2004` untuk session/context `nil`), mengirim
+`ParameterStatus` (`server_version` = `16.0 (IcoriaDB)`, `server_encoding`/
+`client_encoding` = `UTF8`, `DateStyle` = `ISO, MDY`, `TimeZone` = `UTC`,
+`integer_datetimes` = `on`, `standard_conforming_strings` = `on`,
+`IntervalStyle` = `postgres`, dan `application_name` dari StartupMessage bila
+ada), `BackendKeyData` 8 byte acak dari `env.NewCryptoRand`, lalu
+`ReadyForQuery` status `I` (idle). `Serve` tidak menutup koneksi; pemanggil
+tetap menutupnya. Pembatalan query lewat `BackendKeyData` belum diimplementasikan.
+
+Batas decoder query:
+
+| Field | Batas |
+|---|---|
+| Teks query Simple/Parse (`MaxQueryLength`) | 1 MiB, UTF-8 valid, diakhiri NUL |
+| Nama statement/portal (`MaxStatementNameLen`, `MaxPortalNameLen`) | 128 byte, UTF-8 valid, diakhiri NUL |
+| Nilai parameter Bind (`MaxBindParamValueLen`) | 16 MiB per parameter |
+| Kode format (`maxFormatCodes`) | 32767 per daftar |
+
+Semua field string wajib diakhiri NUL dan tidak boleh mengandung data berlebih
+setelahnya. Pelanggaran framing/format dibalas `ErrorResponse` dan decoder
+mengembalikan `IC4001` (SQLSTATE `08P01`).
+
+### Simple Query (`Q`)
+
+- Payload adalah satu string SQL ber-NUL. Server mem-parse seluruh pernyataan
+  dengan `sql.Parse(..., sql.Postgres)` dan mengeksekusinya berurutan.
+- Query kosong atau hanya komentar menghasilkan `EmptyQueryResponse` (`I`)
+  lalu `ReadyForQuery`.
+- Untuk setiap pernyataan yang mengembalikan kolom, server mengirim
+  `RowDescription` (`T`, format teks `0`) memakai metadata statis
+  `Session.Describe` dengan fallback inferensi tipe runtime, lalu `DataRow`
+  (`D`) untuk setiap baris, dan `CommandComplete` (`C`).
+- Command tag yang dipakai: `SELECT n`, `INSERT 0 n`, `UPDATE n`, `DELETE n`,
+  `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, `DROP INDEX`, `PREPARE`,
+  `EXECUTE`, `DEALLOCATE`; pernyataan lain memakai `OK`.
+- Error pada salah satu pernyataan menghentikan sisa pernyataan dalam paket
+  tersebut, dikirim sebagai `ErrorResponse` severity `ERROR` (bukan `FATAL`),
+  lalu `ReadyForQuery`. Koneksi tetap dapat dipakai untuk query berikutnya.
+
+### Extended Query (`P`/`B`/`D`/`E`/`C`/`H`/`S`/`X`)
+
+Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
+(`E`), `Close` (`C`), `Flush` (`H`), `Sync` (`S`), dan `Terminate` (`X`).
+
+- **Parse** menerima tepat satu pernyataan. Query kosong menjadi prepared
+  statement kosong; lebih dari satu pernyataan ditolak `IC3001`. Untuk
+  `SELECT`/`INSERT`/`UPDATE`/`DELETE`, server memakai `Session.Prepare`;
+  DDL serta `PREPARE`/`EXECUTE`/`DEALLOCATE` diproses sebagai fallback
+  non-prepared dan menolak daftar OID parameter (`IC3001`). Tipe parameter
+  ditentukan dari OID Parse eksplisit, lalu tipe deklarasi, lalu inferensi
+  skema (`InferParameterTypes`), dan terakhir `TEXT`; OID yang tidak dikenal
+  jatuh kembali ke tipe inferensi/deklarasi atau `TEXT`. Nama statement
+  bernama ganda ditolak `IC3004` (`42P07`); statement tanpa nama menimpa
+  statement sebelumnya dan membatalkan portal tanpa nama.
+- **Bind** membuat portal dari statement (`IC3002` bila statement tidak ada).
+  Jumlah parameter wajib sama dengan jumlah parameter statement (selisih
+  dilaporkan sebagai pelanggaran protokol `08P01`). Daftar kode format
+  parameter/hasil boleh kosong (semua teks `0`), satu elemen (berlaku untuk
+  semua kolom), atau tepat sepanjang jumlah parameter/kolom; nilai selain `0`
+  (teks) dan `1` (biner) ditolak `08P01`. Nilai NULL dibedakan dari byte
+  kosong. Nama portal bernama ganda ditolak `IC3004`; portal tanpa nama
+  menimpa portal tanpa nama sebelumnya.
+- **Describe** target `S` mengirim `ParameterDescription` (`t`) berisi OID
+  parameter lalu `RowDescription` atau `NoData` (`n`); target `P` mengirim
+  `RowDescription` memakai kode format hasil portal atau `NoData`. Nama yang
+  tidak ada menghasilkan `IC3002` (`42P01`); target lain `08P01`.
+- **Execute** menjalankan portal (lazily pada Execute pertama). `MaxRows` 0
+  berarti semua baris; nilai positif yang lebih kecil dari sisa baris
+  mengirim sejumlah baris itu lalu `PortalSuspended` (`s`), dan Execute
+  berikutnya melanjutkan dari baris terakhir. Setelah selesai dikirim
+  `CommandComplete`; Execute ulang pada portal yang sudah selesai
+  mengembalikan tag yang sama tanpa mengeksekusi ulang pernyataan. Portal
+  kosong mengirim `EmptyQueryResponse`.
+- **Close** menghapus statement (`S`) atau portal (`P`) lalu mengirim
+  `CloseComplete` (`3`); nama yang tidak ada tetap dianggap berhasil. Target
+  lain `08P01`.
+- **Flush** mem-flush buffer keluaran tanpa mengirim `ReadyForQuery`.
+- **Sync** mengakhiri siklus extended, membersihkan status error/skip, serta
+  mengirim dan mem-flush `ReadyForQuery` status `I`.
+- **Terminate** mengakhiri `Serve` tanpa respons. Payload non-kosong ditolak
+  `FATAL` `08P01`.
+
+### Error recovery dan pipelining
+
+Kesalahan pada Extended Query menghasilkan `ErrorResponse` severity `ERROR`,
+lalu seluruh pesan berikutnya diabaikan kecuali `Sync` dan `Terminate`
+sampai `Sync` berikutnya. Error tersebut dibiarkan di buffer keluaran dan
+baru di-flush pada `Sync`/`Flush` (atau saat buffer penuh), sehingga klien
+yang menulis batch pipelined (`Parse`+`Bind`+`Execute`+`Sync` atau beberapa
+`Execute` dalam satu tulis) tidak deadlock dengan pipe tak ber-buffer.
+Keluaran memakai `bufio.Writer` 64 KiB.
+
+Pesan frontend yang tidak dikenal, pelanggaran framing (`ReadMessage`), dan
+kegagalan I/O bersifat fatal: server mengirim `ErrorResponse` severity
+`FATAL` (bila masih memungkinkan) lalu `Serve` mengembalikan error
+(`IC4001`/`IC4002`). EOF bersih tanpa `Terminate` mengakhiri `Serve` dengan
+`nil`.
+
+### Format parameter dan hasil
+
+Pemetaan OID PostgreSQL yang didukung:
+
+| Tipe SQL | OID keluaran | OID masukan yang diterima |
+|---|---|---|
+| `BOOL` | `16` | `16` |
+| `BYTEA` | `17` | `17` |
+| `INT` | `20` (`INT8`) | `20`, `21` (`INT2`), `23` (`INT4`), `26` (`OID`) |
+| `TEXT` | `25`, atau `1043` (`VARCHAR`) dengan typmod bila panjang ditetapkan | `25`, `1043`, `1042` (`BPCHAR`), `114` (`JSON`), `3802` (`JSONB`) |
+| `NUMERIC` | `1700` | `1700`, `700` (`FLOAT4`), `701` (`FLOAT8`) |
+| `TIMESTAMP` | `1114` | `1114`, `1184` (`TIMESTAMPTZ`) |
+| `UUID` | `2950` | `2950` |
+
+Format teks dan biner didukung untuk parameter maupun hasil: `BOOL` teks
+`t`/`f` dan biner 1 byte; integer 2/4/8 byte big-endian; `FLOAT4`/`FLOAT8`
+IEEE-754 big-endian; `NUMERIC` teks desimal dan biner format PostgreSQL
+(base 10000, `ndigits`/`weight`/`sign`/`dscale`); `BYTEA` teks `\x` + hex dan
+biner mentah; `TEXT` UTF-8; `TIMESTAMP`/`TIMESTAMPTZ` teks
+`YYYY-MM-DD HH:MM:SS[.ffffff]` dan biner mikrodetik sejak epoch PostgreSQL
+`2000-01-01 00:00:00 UTC`; `UUID` teks kanonik dan biner 16 byte. Nilai
+NULL selalu dikirim sebagai panjang `-1` pada `DataRow`. Teks query/hasil
+harus UTF-8 valid; nilai teks parameter yang tidak dapat di-parse untuk tipe
+tujuan menghasilkan `IC3010` (`22P02`). Decoder numeric biner menolak
+`ndigits`/`dscale`/panjang tidak konsisten (`IC3010`).
+
+## 6. ErrorResponse
+
+Error handshake/protokol fatal dan error query dikirim sebagai
+`ErrorResponse` (`E`) dengan field `S`/`V` sesuai tingkat keparahan
+(`FATAL` untuk kegagalan handshake/koneksi, `ERROR` untuk kegagalan query),
+`C=<SQLSTATE>`, `M=<pesan aman>`, dan terminator NUL. Detail internal
+(`errs.Error.Detail`) dan `Cause` tidak pernah dikirim kecuali pesan error
+yang aman bagi pengguna. Pemetaan kode utama:
 
 | Kode | SQLSTATE | Kondisi |
 |---|---|---|
+| `IC3001` | `42601` | parse SQL gagal, parameter tak terduga |
+| `IC3002` | `42P01` | tabel/statement/portal tidak ada |
+| `IC3003` | `42703` | kolom tidak ada |
+| `IC3004` | `42P07` | nama statement/portal sudah ada |
+| `IC3005`–`IC3008` | `23505`/`23503`/`23502`/`23514` | pelanggaran constraint |
+| `IC3009` | `22012` | pembagian dengan nol |
+| `IC3010` | `22P02` | nilai/parameter tidak valid |
+| `IC3011` | `22003` | numerik di luar rentang |
+| `IC3012` | `0A000` | fitur belum didukung |
+| `IC3013`/`IC3014` | `57014` | query dibatalkan/statement timeout |
 | `IC4001` | `08P01` | pelanggaran protokol/format pesan |
 | `IC4002` | `08006` | I/O atau upgrade TLS gagal |
 | `IC5001` | `28P01` | proof SCRAM salah (termasuk pengguna tak dikenal) |
 | `IC5002` | `28000` | parameter user hilang, mekanisme/channel binding tidak sah, konfigurasi auth buruk |
+| `IC7002` | `58030` | kunci/KDF tidak tersedia |
 
 Error I/O/EOF tidak diikuti ErrorResponse karena koneksi sudah tidak dapat
 dipercaya. Pemanggil tetap bertanggung jawab menutup koneksi setelah
-`Accept` mengembalikan error.
+`Accept`/`Serve` mengembalikan error.
 
-## 6. API ringkas
+## 7. API ringkas
 
 - `pg.NewServer(ServerOptions{TLS, Auth})` memvalidasi konfigurasi
   (`Lookup`, `Rand`, `DummyIterations` 0 = default, `RequireChannelBinding`).
 - `(*pg.Server).Accept(env.Conn) (*pg.Conn, error)` menjalankan seluruh
   handshake. Semua I/O jaringan lewat `env.Conn` sehingga dapat diuji dengan
   koneksi in-memory.
+- `(*pg.Conn).Serve(ctx, *sql.Session) error` menjalankan sesi query lengkap
+  termasuk pipelining dan Terminate.
 - `pg.ReadStartupPacket`, `pg.ParseStartup`, `pg.EncodeStartupMessage`,
-  `pg.ReadMessage`, `pg.WriteMessage`, `pg.WriteError` adalah decoder/encoder
-  wire yang dipakai bersama lapisan query nanti.
+  `pg.ReadMessage`, `pg.WriteMessage`, `pg.WriteError`, `pg.WriteQueryError`,
+  `pg.EncodeSimpleQuery`/`EncodeParse`/`EncodeBind`/`EncodeDescribe`/
+  `EncodeExecute`/`EncodeClose`, serta decoder `DecodeQuery`/`DecodeParse`/
+  `DecodeBind`/`DecodeDescribe`/`DecodeExecute`/`DecodeClose` adalah
+  decoder/encoder wire yang dipakai bersama lapisan query.
 - `auth.NewServer`/`auth.Server.Begin`/`Continue` dan
   `auth.NewClient`/`Client.FirstMessage`/`HandleServerFirst`/
   `VerifyServerFinal` menyediakan mesin SCRAM sisi server dan klien untuk
   pengujian internal.
 
-## 7. Pengujian dan batas
+## 8. Pengujian dan batas
 
 Uji unit mencakup KAT RFC 7677, roundtrip SCRAM non-PLUS dan PLUS, username
 escape, password salah, pengguna tak dikenal, downgrade `y`, penolakan
 mekanisme/format/panjang pesan, negosiasi SSL/GSS/Cancel, ErrorResponse, dan
-`-race`. Fuzz target: `FuzzAuth_scramServer` (internal/auth) dan
-`FuzzWireDecoder` (internal/wire/pg).
+`-race`. Untuk lapisan query diuji Simple Query multi-statement/tipe/NULL/
+query kosong/pemulihan error, `PREPARE`/`EXECUTE`/`DEALLOCATE` level SQL,
+Extended Query Parse/Bind/Describe/Execute/Close/Sync/Flush, format teks dan
+biner seluruh tipe, `MaxRows`/`PortalSuspended`/resume, DML `RETURNING` dan
+`NoData`, inferensi parameter, DDL fallback, error skip sampai `Sync`,
+pipelining, Terminate, validasi argumen `Serve`, decoder payload rusak, serta
+`-race`. Fuzz target: `FuzzAuth_scramServer` (internal/auth),
+`FuzzWireDecoder` dan `FuzzQueryDecoder` (internal/wire/pg).
 
-Belum termasuk pada item ini: TLS 1.3 hybrid X25519MLKEM768 dan
+Belum termasuk: COPY IN/OUT, CancelRequest nyata, portal cursor dengan
+`DECLARE`/`FETCH`, pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`),
+`pg_catalog`/`information_schema`, TLS 1.3 hybrid X25519MLKEM768 dan
 `tls.require_pq`, sertifikat self-signed otomatis, batas waktu baca/tulis
 koneksi, rate limit login, RBAC, serta pemetaan SQLSTATE seluruh kode SQL.
-Lihat [DECISIONS.md](DECISIONS.md) ADR-0043 dan
+Lihat [DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044 dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).

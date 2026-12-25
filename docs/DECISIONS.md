@@ -201,3 +201,48 @@ roundtrip non-PLUS/PLUS, penolakan format/downgrade/kredensial, negosiasi dan
 batas, `-race`, serta fuzz `FuzzAuth_scramServer`/`FuzzWireDecoder`. Lihat
 [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0044: Simple/Extended Query dan pipelining di `internal/wire/pg`
+
+**Diterima.** Lapisan query PostgreSQL v3 ditambahkan di `internal/wire/pg`
+(`query.go`, `types.go`, `handler.go`) dan dijalankan lewat
+`(*pg.Conn).Serve(ctx, *sql.Session)`. Setelah handshake, `Serve` mengirim
+`ParameterStatus` (versi server `16.0 (IcoriaDB)`, encoding UTF-8, `TimeZone`
+UTC, `integer_datetimes`, `standard_conforming_strings`, `application_name`),
+`BackendKeyData` acak dari `env.NewCryptoRand`, dan `ReadyForQuery` status `I`.
+Pesan query di-decode dengan batas eksplisit (query 1 MiB, nama statement/
+portal 128 byte, nilai parameter 16 MiB, 32767 kode format) dan seluruh field
+string wajib NUL-terminated serta UTF-8 valid.
+
+Simple Query menerima banyak pernyataan, mengirim `RowDescription`/`DataRow`/
+`CommandComplete`, `EmptyQueryResponse` untuk query kosong, dan memulihkan
+koneksi setelah `ErrorResponse` severity `ERROR` dengan `ReadyForQuery`.
+Extended Query mengimplementasikan Parse/Bind/Describe/Execute/Close/Sync/
+Flush/Terminate: `Session.Prepare` dipakai untuk `SELECT`/`INSERT`/`UPDATE`/
+`DELETE`, sedangkan DDL dan `PREPARE`/`EXECUTE`/`DEALLOCATE` memakai fallback
+`Session.ExecuteSQL` tanpa parameter; `Describe` statement mengirim
+`ParameterDescription` + `RowDescription`/`NoData`; `Execute` mendukung
+`MaxRows`/`PortalSuspended`/resume dan tag yang sama untuk Execute ulang;
+error extended diabaikan sampai `Sync` berikutnya. Metadata kolom berasal dari
+`internal/sql/describe.go` (`ResultColumn`, `Describe`,
+`DescribeWithParameterTypes`, `InferParameterTypes`, `Session.Describe`)
+dengan tipe tak diketahui dipetakan ke `TEXT`. Parameter dan hasil mendukung
+format teks dan biner untuk `BOOL`, integer 2/4/8 byte, float, `NUMERIC`
+(base 10000 biner), `BYTEA`, `TEXT`/`VARCHAR`/`JSON`, `TIMESTAMP`/
+`TIMESTAMPTZ` (mikrodetik sejak 2000-01-01 UTC), dan `UUID`, dengan pemetaan
+OID PostgreSQL yang didokumentasikan di
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).
+
+Supaya pipelining tidak deadlock pada pipe tak ber-buffer, keluaran memakai
+`bufio.Writer` 64 KiB, `Sync`/`Flush`/`Terminate` dan respons Simple Query
+mem-flush, sedangkan `ErrorResponse` extended baru di-flush pada `Sync`/
+`Flush`; pesan antara setelah error dilewati. Kesalahan framing, pesan
+frontend tak dikenal, dan payload `Terminate` non-kosong tetap fatal
+(`FATAL`, `IC4001`). Tidak ada perubahan format on-disk maupun dependency
+baru. Keputusan ini belum mencakup COPY, pembatalan query nyata, cursor
+`DECLARE`/`FETCH`, transaksi SQL, `pg_catalog`, dan TLS PQC. Uji mencakup
+seluruh alur query, tipe/format, error recovery, pipelining, `-race`, fuzz
+`FuzzQueryDecoder`, serta metadata `internal/sql/describe_test.go`. Lihat
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md),
+[PREPARED_STATEMENTS.md](PREPARED_STATEMENTS.md), dan
+[TESTING_QUALITY.md](TESTING_QUALITY.md).

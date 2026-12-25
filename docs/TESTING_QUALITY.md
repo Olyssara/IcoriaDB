@@ -113,6 +113,16 @@ tiruan), GSSENCRequest, CancelRequest, ErrorResponse FATAL tanpa detail
 internal, urutan negosiasi berlebih, pesan klien salah, dan koneksi yang
 ditutup di tengah autentikasi. Fuzz target ditambahkan:
 `FuzzAuth_scramServer` (pemroses pesan SCRAM tidak panic dan hanya menerima
-pesan valid) dan `FuzzWireDecoder` (decoder startup/message/SASL tidak panic
-dan error selalu `IC4001`). Rincian protokol ada di
-[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).
+pesan valid), `FuzzWireDecoder` (decoder startup/message/SASL tidak panic
+dan error selalu `IC4001`), serta `FuzzQueryDecoder` (decoder Simple/Extended
+Query tidak panic dengan error `IC4001` dan roundtrip numeric biner stabil
+dengan error `IC3010`). Lapisan query diuji lewat koneksi in-memory
+`pipePair`: startup `ParameterStatus`/`BackendKeyData`/`ReadyForQuery`, Simple
+Query multi-statement dan tipe/NULL/query kosong/pemulihan error, `PREPARE`/
+`EXECUTE`/`DEALLOCATE`, Extended Query Parse/Bind/Describe/Execute/Close/
+Sync/Flush, format teks/biner seluruh tipe, `MaxRows`/`PortalSuspended`/
+resume, DML `RETURNING` dan `NoData`, DDL fallback, error skip sampai `Sync`,
+pipelining, Terminate, validasi argumen `Serve`, serta payload decoder rusak.
+Metadata hasil (`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
+`Session.Describe`) diuji di `internal/sql/describe_test.go`. Rincian protokol
+ada di [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).

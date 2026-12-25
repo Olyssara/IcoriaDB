@@ -1,9 +1,9 @@
 // Package pg mengimplementasikan lapisan wire protocol PostgreSQL v3.
 //
-// Cakupan saat ini: framing pesan startup, SSLRequest/GSSENCRequest,
-// CancelRequest, serta autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS.
-// Pesan query (Simple/Extended Query), COPY, dan TLS PQC menyusul pada
-// item TODO Fase 5 berikutnya.
+// Cakupan saat ini: framing pesan, startup/SSLRequest/GSSENCRequest,
+// CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS, serta Simple
+// dan Extended Query dengan pipelining. COPY, pemetaan SQLSTATE penuh, TLS
+// PQC, dan subset katalog sistem menyusul pada item TODO Fase 5 berikutnya.
 package pg
 
 import (
@@ -166,10 +166,20 @@ func WriteAuthRequest(w io.Writer, code uint32, data []byte) error {
 // WriteError menulis ErrorResponse FATAL yang aman untuk klien (tanpa detail
 // internal atau cause).
 func WriteError(w io.Writer, err error) error {
+	return writeErrorResponse(w, err, "FATAL")
+}
+
+// WriteQueryError menulis ErrorResponse ERROR yang aman untuk klien. Dipakai
+// lapisan query agar koneksi tetap hidup setelah kesalahan pernyataan.
+func WriteQueryError(w io.Writer, err error) error {
+	return writeErrorResponse(w, err, "ERROR")
+}
+
+func writeErrorResponse(w io.Writer, err error, severity string) error {
 	sqlstate, msg := errorFields(err)
 	payload := make([]byte, 0, 32+len(msg))
-	payload = appendField(payload, 'S', "FATAL")
-	payload = appendField(payload, 'V', "FATAL")
+	payload = appendField(payload, 'S', severity)
+	payload = appendField(payload, 'V', severity)
 	payload = appendField(payload, 'C', sqlstate)
 	payload = appendField(payload, 'M', msg)
 	payload = append(payload, 0)
