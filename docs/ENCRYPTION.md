@@ -2,7 +2,7 @@
 
 Spesifikasi enkripsi at-rest, in-transit, dan batas perlindungannya. Algoritma dan standar: [PQC.md](PQC.md). Format byte: [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md).
 
-> Status: **terenkripsi default (lapisan KV/engine)**. SSTable, WAL, manifest, blob log, dan file spill memakai AES-256-GCM dengan DEK per file/segmen yang dibungkus Keyring (file spill memakai DEK efemeral sesi), reader tetap menerima file plaintext lama untuk migrasi eksplisit, dan `kv.Open`/`engine.Open` menolak database tanpa `Keyring` kecuali `InsecureNoEncryption`. Master key dikelola sebagai file 32 byte mode `0400` di luar data dir (`icoriadb keys init`, `--key-file` atau env `ICORIADB_MASTER_KEY_FILE`). Backup/escrow ML-KEM, passphrase/HSM/KMS, dan rotasi KEK (`keys rewrap`) belum diimplementasikan; TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
+> Status: **terenkripsi default (lapisan KV/engine)**. SSTable, WAL, manifest, blob log, dan file spill memakai AES-256-GCM dengan DEK per file/segmen yang dibungkus Keyring (file spill memakai DEK efemeral sesi), reader tetap menerima file plaintext lama untuk migrasi eksplisit, dan `kv.Open`/`engine.Open` menolak database tanpa `Keyring` kecuali `InsecureNoEncryption`. Master key dikelola sebagai file 32 byte mode `0400` di luar data dir (`icoriadb keys init`, `--key-file` atau env `ICORIADB_MASTER_KEY_FILE`). Autentikasi klien SCRAM-SHA-256/SCRAM-SHA-256-PLUS (channel binding `tls-server-end-point`) tersedia di `internal/auth` dan `internal/wire/pg` ([POSTGRES_PROTOCOL](POSTGRES_PROTOCOL.md)); Backup/escrow ML-KEM, passphrase/HSM/KMS, dan rotasi KEK (`keys rewrap`) belum diimplementasikan; TLS hybrid tetap Fase 5 ([ROADMAP](ROADMAP.md)).
 
 ## 1. Kebijakan: terenkripsi secara default
 
