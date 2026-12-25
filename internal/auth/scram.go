@@ -354,9 +354,9 @@ func parseGS2Header(msg []byte) (header []byte, flag string, rest []byte, err er
 	if authzid != "" {
 		return nil, "", nil, errs.New("IC5002", "authzid SCRAM tidak didukung", nil)
 	}
-	switch {
-	case flag == "n" || flag == "y":
-	case flag == "p="+ChannelBindingTLSServerEndPoint:
+	switch flag {
+	case "n", "y":
+	case "p=" + ChannelBindingTLSServerEndPoint:
 	default:
 		return nil, "", nil, errs.New("IC4001", "header GS2 tidak valid", nil)
 	}

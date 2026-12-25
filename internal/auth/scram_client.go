@@ -37,8 +37,6 @@ type Client struct {
 	plus            bool
 	gs2Header       string
 	clientFirstBare string
-	serverFirst     string
-	combinedNonce   string
 	clientKey       [32]byte
 	serverKey       [32]byte
 	authMessage     string
