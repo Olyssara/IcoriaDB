@@ -730,14 +730,15 @@ func parseCopyCSV(opts CopyOptions, ncols int, data []byte) ([][]copyCell, error
 				continue
 			}
 			if pos < len(data) {
-				if data[pos] == '\r' {
+				switch data[pos] {
+				case '\r':
 					pos++
 					if pos < len(data) && data[pos] == '\n' {
 						pos++
 					}
-				} else if data[pos] == '\n' {
+				case '\n':
 					pos++
-				} else {
+				default:
 					return nil, errs.New("IC3010", fmt.Sprintf("baris %d CSV tidak valid", rowNum), nil)
 				}
 			}
