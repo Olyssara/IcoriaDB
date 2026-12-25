@@ -430,20 +430,20 @@ func encodeNumericBinary(src string) ([]byte, error) {
 	}
 	intGroups := len(intPart) / 4
 	total := intGroups + len(fracPart)/4
-	digits := make([]int16, 0, total)
+	digits := make([]uint16, 0, total)
 	for i := 0; i < len(intPart); i += 4 {
-		v, err := strconv.Atoi(intPart[i : i+4])
-		if err != nil {
+		v, err := strconv.ParseUint(intPart[i:i+4], 10, 16)
+		if err != nil || v > 9999 {
 			return nil, errs.New("IC3010", "numerik biner tidak valid", err)
 		}
-		digits = append(digits, int16(v))
+		digits = append(digits, uint16(v))
 	}
 	for i := 0; i < len(fracPart); i += 4 {
-		v, err := strconv.Atoi(fracPart[i : i+4])
-		if err != nil {
+		v, err := strconv.ParseUint(fracPart[i:i+4], 10, 16)
+		if err != nil || v > 9999 {
 			return nil, errs.New("IC3010", "numerik biner tidak valid", err)
 		}
-		digits = append(digits, int16(v))
+		digits = append(digits, uint16(v))
 	}
 	weight := int16(intGroups - 1)
 	for len(digits) > 0 && digits[0] == 0 {
@@ -463,7 +463,7 @@ func encodeNumericBinary(src string) ([]byte, error) {
 	binary.BigEndian.PutUint16(out[4:6], sign)
 	binary.BigEndian.PutUint16(out[6:8], uint16(dscale))
 	for i, d := range digits {
-		binary.BigEndian.PutUint16(out[8+2*i:], uint16(d))
+		binary.BigEndian.PutUint16(out[8+2*i:], d)
 	}
 	return out, nil
 }
