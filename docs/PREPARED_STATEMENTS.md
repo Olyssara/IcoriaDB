@@ -1,8 +1,9 @@
 # Prepared Statement SQL
 
-Dokumen ini menjelaskan prepared statement prototipe Fase 3 di `internal/sql`
-(lihat ADR-0031). Fitur ini tersedia lewat API Go `Session.Prepare`/
-`PreparedStatement.Execute` dan pernyataan SQL `PREPARE`/`EXECUTE`/`DEALLOCATE`.
+Dokumen ini menjelaskan prepared statement di `internal/sql` (lihat ADR-0031).
+Fitur ini tersedia lewat API Go `Session.Prepare`/`PreparedStatement.Execute`,
+pernyataan SQL `PREPARE`/`EXECUTE`/`DEALLOCATE`, dan wire protocol PostgreSQL
+Extended Query (`internal/wire/pg`, lihat ADR-0044).
 
 ## API Go
 
@@ -21,6 +22,15 @@ res, err := ps.Execute(ctx, sql.NewTextValue("buah"), sql.NewIntValue(100))
   maupun secara bersamaan dari beberapa goroutine.
 - Metadata: `SQL()` (teks asli API-level), `Dialect()`, `ParameterCount()`,
   dan `ParameterTypes()` (salinan tipe deklarasi, atau `nil`).
+- `PreparedStatement.Describe()` mengembalikan `[]ResultColumn{Name, Type}`
+  untuk hasil pernyataan (proyeksi `SELECT` dan `RETURNING`; `nil` untuk DML
+  tanpa `RETURNING`). `DescribeWithParameterTypes(types)` menghitung ulang
+  metadata bila tipe parameter diketahui, dan `InferParameterTypes()`
+  menyimpulkan `[]ColumnType` dari deklarasi `PREPARE`, posisi parameter pada
+  skema (nilai `INSERT`/`UPDATE`/`WHERE`/`JOIN`), atau `CAST($n AS ...)`;
+  tipe yang tidak dapat ditentukan secara statis tetap `DataTypeUnknown`.
+  `Session.Describe(stmt)` menyediakan metadata yang sama untuk AST hasil
+  `sql.Parse` (dipakai Simple Query).
 - `Execute(ctx, params...)` menolak jumlah parameter yang tidak cocok dengan
   `IC3010`, menyalin nilai masukan, lalu menjalankan pernyataan dengan
   parameter terikat. Kegagalan parameter tidak menulis apa pun.
@@ -78,11 +88,34 @@ indeks tetap terpilih. Parameter yang tidak tersedia atau gagal dievaluasi
 tetap dilewati planner agar error/semantik aslinya ditangani evaluator
 `WHERE` (lihat [QUERY_PLANNER.md](QUERY_PLANNER.md)).
 
+## Integrasi wire protocol PostgreSQL
+
+`(*pg.Conn).Serve(ctx, session)` memetakan pesan Extended Query ke API ini
+(lihat [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) bagian 5):
+
+- `Parse` membuat `*PreparedStatement` lewat `Session.Prepare` untuk
+  `SELECT`/`INSERT`/`UPDATE`/`DELETE`. OID parameter eksplisit dipetakan ke
+  `ColumnType`; bila kosong, tipe deklarasi/inferensi (`InferParameterTypes`)
+  dipakai dan sisanya `TEXT`. `Describe` statement menghasilkan
+  `ParameterDescription` dan `RowDescription` dari `DescribeWithParameterTypes`.
+- `Bind` men-decode parameter teks atau biner sesuai OID/tipe ke `sql.Value`
+  dan menyimpannya di portal; `Execute` memanggil `PreparedStatement.Execute`
+  lalu mengirim baris dalam format teks/biner. `MaxRows` dan
+  `PortalSuspended` didukung untuk men-stream hasil portal.
+- DDL dan `PREPARE`/`EXECUTE`/`DEALLOCATE` tidak melalui `Session.Prepare`;
+  server menjalankannya lewat `Session.ExecuteSQL` sebagai fallback tanpa
+  parameter.
+- `Sync` mengirim `ReadyForQuery`; error pada Extended Query dilewati sampai
+  `Sync` berikutnya dengan severity `ERROR` tanpa memutus koneksi.
+
 ## Batasan
 
-- Belum ada integrasi wire protocol Extended Query (Fase 5).
 - Sintaks MySQL `PREPARE ... FROM '...'` dan `EXECUTE ... USING @var` belum
   didukung; gunakan bentuk `PREPARE ... AS ...` dan `EXECUTE ... (...)`.
-- Hanya `SELECT`/`INSERT`/`UPDATE`/`DELETE` yang dapat dipersiapkan; DDL dan
-  pernyataan transaksi belum.
-- Belum ada cache rencana, inferensi tipe dari skema, atau parameter bernama.
+- Hanya `SELECT`/`INSERT`/`UPDATE`/`DELETE` yang dapat dipersiapkan lewat
+  `Session.Prepare`; DDL dan pernyataan transaksi belum (di wire protocol DDL
+  memakai fallback eksekusi langsung).
+- Belum ada cache rencana atau parameter bernama; metadata tipe yang tidak
+  dapat ditentukan statis dilaporkan sebagai `TEXT` di wire protocol.
+- Pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`) belum didukung
+  sehingga portal tidak terikat transaksi SQL.

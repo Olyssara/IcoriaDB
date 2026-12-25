@@ -163,6 +163,7 @@ type binding struct {
 	object  string // nama objek tabel tanpa schema
 	full    string // schema.objek
 	columns []string
+	types   []ColumnType // tipe kolom sejajar columns untuk metadata
 }
 
 func newBinding(ref TableRef, table Table) binding {
@@ -170,11 +171,18 @@ func newBinding(ref TableRef, table Table) binding {
 	if alias == "" {
 		alias = table.ObjectName()
 	}
+	types := make([]ColumnType, len(table.Columns))
+	for i, col := range table.Columns {
+		if ct, err := columnType(col); err == nil {
+			types[i] = ct
+		}
+	}
 	return binding{
 		alias:   alias,
 		object:  table.ObjectName(),
 		full:    strings.Join(table.Name, "."),
 		columns: columnNames(table.Columns),
+		types:   types,
 	}
 }
 
