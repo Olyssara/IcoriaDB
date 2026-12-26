@@ -181,10 +181,11 @@ func (*SelectStmt) stmtNode() {}
 
 // ConfigStmt SHOW atau SET untuk parameter sesi PostgreSQL yang didukung.
 type ConfigStmt struct {
-	Name    string
-	Value   string
-	Show    bool
-	Default bool
+	Name     string
+	Value    string
+	ValueSet bool
+	Show     bool
+	Default  bool
 }
 
 func (*ConfigStmt) stmtNode() {}
