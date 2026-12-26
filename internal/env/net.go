@@ -19,7 +19,7 @@ type Conn interface {
 type Listener interface {
 	Accept() (Conn, error)
 	Close() error
-	Addr() string
+	Addr() net.Addr
 }
 
 // Net adalah satu-satunya akses jaringan di jalur inti.
@@ -56,10 +56,14 @@ func (r realListener) Accept() (Conn, error) {
 	}
 	return realConn{c}, nil
 }
-func (r realListener) Close() error { return r.l.Close() }
-func (r realListener) Addr() string { return r.l.Addr().String() }
+func (r realListener) Close() error   { return r.l.Close() }
+func (r realListener) Addr() net.Addr { return r.l.Addr() }
 
 type realConn struct{ c net.Conn }
+
+// NetConn mengekspos koneksi TCP untuk adapter protokol seperti crypto/tls.
+// Koneksi simulasi tidak menyediakan metode ini.
+func (r realConn) NetConn() net.Conn { return r.c }
 
 func (r realConn) Read(p []byte) (int, error)  { return r.c.Read(p) }
 func (r realConn) Write(p []byte) (int, error) { return r.c.Write(p) }
@@ -99,7 +103,7 @@ func (s *SimNet) Listen(addr string) (Listener, error) {
 	if _, ok := s.listen[addr]; ok {
 		return nil, errors.New("simnet: addr sudah dipakai")
 	}
-	l := &simListener{net: s, addr: addr, ch: make(chan *simConn, 16)}
+	l := &simListener{net: s, addr: addr, ch: make(chan *simConn, 16), closeDone: make(chan struct{})}
 	s.listen[addr] = l
 	return l, nil
 }
@@ -116,39 +120,88 @@ func (s *SimNet) Dial(addr string) (Conn, error) {
 		return nil, errors.New("simnet: tidak ada listener di " + addr)
 	}
 	a, b := newConnPair(s)
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		_ = a.Close()
+		_ = b.Close()
+		return nil, errors.New("simnet: listener ditutup")
+	}
 	select {
 	case l.ch <- a:
+		l.mu.Unlock()
 	default:
+		l.mu.Unlock()
+		_ = a.Close()
+		_ = b.Close()
 		return nil, errors.New("simnet: backlog listener penuh")
 	}
 	return b, nil
 }
 
 type simListener struct {
-	net  *SimNet
-	addr string
-	ch   chan *simConn
+	net       *SimNet
+	addr      string
+	ch        chan *simConn
+	mu        sync.Mutex
+	closed    bool
+	closeDone chan struct{}
 }
 
 func (l *simListener) Accept() (Conn, error) {
-	c, ok := <-l.ch
-	if !ok {
-		return nil, errors.New("simnet: listener ditutup")
+	for {
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return nil, errors.New("simnet: listener ditutup")
+		}
+		l.mu.Unlock()
+		select {
+		case c := <-l.ch:
+			l.mu.Lock()
+			closed := l.closed
+			l.mu.Unlock()
+			if closed {
+				_ = c.Close()
+				return nil, errors.New("simnet: listener ditutup")
+			}
+			return c, nil
+		case <-l.closeDone:
+			return nil, errors.New("simnet: listener ditutup")
+		}
 	}
-	return c, nil
 }
 
 func (l *simListener) Close() error {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil
+	}
+	l.closed = true
+	close(l.closeDone)
+	l.mu.Unlock()
 	l.net.mu.Lock()
-	defer l.net.mu.Unlock()
 	if cur, ok := l.net.listen[l.addr]; ok && cur == l {
 		delete(l.net.listen, l.addr)
-		close(l.ch)
 	}
-	return nil
+	l.net.mu.Unlock()
+	for {
+		select {
+		case c := <-l.ch:
+			_ = c.Close()
+		default:
+			return nil
+		}
+	}
 }
 
-func (l *simListener) Addr() string { return l.addr }
+func (l *simListener) Addr() net.Addr { return simAddr(l.addr) }
+
+type simAddr string
+
+func (a simAddr) Network() string { return "sim" }
+func (a simAddr) String() string  { return string(a) }
 
 // simConn: satu arah koneksi. Read menghabiskan antrean incoming (milik
 // peer, diisi Write peer), Write mengirim ke antrean incoming peer.

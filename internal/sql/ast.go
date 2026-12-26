@@ -179,6 +179,16 @@ type SelectStmt struct {
 
 func (*SelectStmt) stmtNode() {}
 
+// ConfigStmt SHOW atau SET untuk parameter sesi PostgreSQL yang didukung.
+type ConfigStmt struct {
+	Name    string
+	Value   string
+	Show    bool
+	Default bool
+}
+
+func (*ConfigStmt) stmtNode() {}
+
 // InsertStmt pernyataan INSERT ... VALUES.
 type InsertStmt struct {
 	Table     QualifiedName

@@ -28,6 +28,9 @@ func (s *Session) newDMLExec(ctx context.Context, params []Value) *dmlExec {
 }
 
 func (d *dmlExec) lookupTable(name QualifiedName) (Table, error) {
+	if len(name) == 2 && strings.EqualFold(name[0], "pg_catalog") {
+		return Table{}, errs.New("IC3001", "DML pada schema pg_catalog tidak diizinkan", nil)
+	}
 	table, ok := d.session.catalog.LookupTable(name)
 	if !ok {
 		return Table{}, errs.New("IC3002", "tabel tidak ada: "+strings.Join(name, "."), nil)

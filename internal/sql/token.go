@@ -112,7 +112,7 @@ var keywords = map[string]struct{}{
 	"LIMIT": {}, "NOT": {}, "NULL": {}, "NUMERIC": {}, "OFFSET": {},
 	"ON": {}, "OR": {}, "ORDER": {}, "OUTER": {}, "PRECISION": {},
 	"PREPARE": {}, "PRIMARY": {}, "REAL": {}, "REFERENCES": {}, "RETURNING": {},
-	"RIGHT": {}, "SELECT": {}, "SET": {}, "SHARE": {}, "SKIP": {}, "LOCKED": {}, "NOWAIT": {}, "SMALLINT": {}, "TABLE": {},
+	"RIGHT": {}, "SELECT": {}, "SET": {}, "SHOW": {}, "SESSION": {}, "TO": {}, "SHARE": {}, "SKIP": {}, "LOCKED": {}, "NOWAIT": {}, "SMALLINT": {}, "TABLE": {},
 	"TEXT": {}, "THEN": {}, "TIME": {}, "TIMESTAMP": {}, "TIMESTAMPTZ": {},
 	"TRUE": {}, "UNION": {}, "UNIQUE": {}, "UNKNOWN": {}, "UPDATE": {},
 	"USING": {}, "UUID": {}, "VALUES": {}, "VARCHAR": {}, "WHEN": {},

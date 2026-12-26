@@ -195,7 +195,7 @@ func (s *Session) execExecute(ctx context.Context, stmt *ExecuteStmt, params []V
 		return nil, errs.New("IC3002", "prepared statement "+stmt.Name+" tidak ada", nil)
 	}
 	args := make([]Value, len(stmt.Args))
-	ec := &evalCtx{params: params}
+	ec := s.evalContext(params)
 	for i, arg := range stmt.Args {
 		v, err := evalExpr(arg, nil, ec)
 		if err != nil {

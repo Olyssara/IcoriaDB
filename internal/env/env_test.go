@@ -1,6 +1,7 @@
 package env
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,6 +84,8 @@ func TestRealEnv_goroutineMenggantung_waitTimeoutError(t *testing.T) {
 	e.Go(func() { <-stop })
 	if err := e.WaitTimeout(50 * time.Millisecond); err == nil {
 		t.Fatal("wait harus error saat ada goroutine menggantung")
+	} else if !strings.Contains(err.Error(), "goroutine-1") {
+		t.Fatalf("error harus menyebut goroutine aktif: %v", err)
 	}
 	close(stop) // bereskan agar tidak bocor di test sendiri
 }

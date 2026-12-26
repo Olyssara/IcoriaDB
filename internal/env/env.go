@@ -6,6 +6,7 @@ package env
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -43,9 +44,10 @@ type RealEnv struct {
 	fs    vfs.FS
 	net   RealNet
 
-	mu   sync.Mutex
-	pend map[string]bool // nama -> masih hidup
-	wg   sync.WaitGroup
+	mu    sync.Mutex
+	pend  map[string]bool // nama -> masih hidup
+	wg    sync.WaitGroup
+	nextG uint64
 }
 
 // NewReal membuat Env produksi berakar di dataDir (dibuat bila belum ada).
@@ -75,8 +77,9 @@ func (e *RealEnv) Net() Net     { return e.net }
 
 func (e *RealEnv) Go(fn func()) {
 	e.wg.Add(1)
-	name := "goroutine"
 	e.mu.Lock()
+	e.nextG++
+	name := fmt.Sprintf("goroutine-%d", e.nextG)
 	e.pend[name] = true
 	e.mu.Unlock()
 	go func() {
@@ -95,10 +98,19 @@ func (e *RealEnv) WaitTimeout(d time.Duration) error {
 	case <-done:
 		return nil
 	case <-time.After(d):
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return fmt.Errorf("goroutine masih hidup: %d", len(e.pend))
+		return fmt.Errorf("goroutine masih hidup: %v", e.pendingNames())
 	}
+}
+
+func (e *RealEnv) pendingNames() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	names := make([]string, 0, len(e.pend))
+	for name := range e.pend {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Buggify di produksi selalu false: perilaku buruk hanya milik simulasi.

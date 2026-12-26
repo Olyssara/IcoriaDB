@@ -290,6 +290,9 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 	next := c.state.clone()
 	changed := false
 	for _, stmt := range stmts {
+		if systemCatalogDDL(stmt) {
+			return c.state.version, errs.New("IC3001", "DDL pada schema pg_catalog tidak diizinkan", nil)
+		}
 		var (
 			ch  bool
 			err error
@@ -351,6 +354,27 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 	}
 	c.state = next
 	return next.version, nil
+}
+
+func systemCatalogDDL(stmt Statement) bool {
+	isSystem := func(name QualifiedName) bool { return len(name) == 2 && strings.EqualFold(name[0], "pg_catalog") }
+	switch st := stmt.(type) {
+	case *CreateTableStmt:
+		return st != nil && isSystem(st.Name)
+	case *DropTableStmt:
+		if st != nil {
+			for _, name := range st.Names {
+				if isSystem(name) {
+					return true
+				}
+			}
+		}
+	case *CreateIndexStmt:
+		return st != nil && (isSystem(st.Name) || isSystem(st.Table))
+	case *DropIndexStmt:
+		return st != nil && (isSystem(st.Name) || isSystem(st.Table))
+	}
+	return false
 }
 
 func normalizeTableName(q QualifiedName) (QualifiedName, error) {

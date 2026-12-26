@@ -62,6 +62,15 @@ func (s *Session) describe(stmt Statement) ([]ResultColumn, error) {
 
 func describeStatement(s *Session, stmt Statement, paramTypes []ColumnType) ([]ResultColumn, error) {
 	switch st := stmt.(type) {
+	case *ConfigStmt:
+		if !st.Show {
+			return nil, nil
+		}
+		name := st.Name
+		if key, _, ok := s.sessionSettingCaseFold(name); ok {
+			name = key
+		}
+		return []ResultColumn{{Name: name, Type: ColumnType{Kind: DataText}}}, nil
 	case *SelectStmt:
 		bindings, err := s.describeBindings(st.From)
 		if err != nil {
@@ -89,7 +98,10 @@ func describeStatement(s *Session, stmt Statement, paramTypes []ColumnType) ([]R
 }
 
 func describeReturningTable(s *Session, table QualifiedName, alias string, items []SelectItem, paramTypes []ColumnType) ([]ResultColumn, error) {
-	t, ok := s.catalog.LookupTable(table)
+	t, ok := s.virtualTable(table)
+	if !ok {
+		t, ok = s.catalog.LookupTable(table)
+	}
 	if !ok {
 		return nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(table, "."), nil)
 	}
@@ -401,13 +413,19 @@ func (s *Session) describeBindings(from []FromClause) ([]binding, error) {
 	}
 	out := make([]binding, 0, total)
 	for _, clause := range from {
-		t, ok := s.catalog.LookupTable(clause.Base.Name)
+		t, ok := s.virtualTable(clause.Base.Name)
+		if !ok {
+			t, ok = s.catalog.LookupTable(clause.Base.Name)
+		}
 		if !ok {
 			return nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(clause.Base.Name, "."), nil)
 		}
 		out = append(out, newBinding(clause.Base, t))
 		for _, join := range clause.Joins {
-			jt, ok := s.catalog.LookupTable(join.Table.Name)
+			jt, ok := s.virtualTable(join.Table.Name)
+			if !ok {
+				jt, ok = s.catalog.LookupTable(join.Table.Name)
+			}
 			if !ok {
 				return nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(join.Table.Name, "."), nil)
 			}
@@ -550,6 +568,8 @@ func inferExprType(e Expr, bindings []binding, paramTypes []ColumnType) ColumnTy
 	case *FuncCall:
 		name := strings.ToLower(v.Name)
 		switch name {
+		case "version", "current_database", "current_user":
+			return ColumnType{Kind: DataText}
 		case "count", "length", "char_length":
 			return ColumnType{Kind: DataInt}
 		case "sum", "avg":

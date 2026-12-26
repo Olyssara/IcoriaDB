@@ -8,11 +8,11 @@ IcoriaDB: database relasional single-binary berbahasa Go. Storage engine LSM bua
 
 ## Status repo — cek dulu, jangan asumsikan
 
-- **Pre-alpha, fase desain.** Server belum bisa dijalankan. Isi nyata repo saat ini: `docs/`, stub `cmd/icoriadb/main.go`, Makefile, konfigurasi CI.
-- **Build saat ini gagal:** `go.mod` belum ada dan `main.go` mengimpor `internal/version` yang belum dibuat. Membuat `go.mod`, `internal/version`, `scripts/*.sh`, dan `.githooks/` (semuanya dirujuk Makefile/CI tapi belum ada) adalah pekerjaan Fase 0 di [TODO.md](TODO.md).
+- **Pre-alpha; engine KV embedded tersedia.** CLI menjalankan server PostgreSQL awal (TLS/SCRAM, SQL terbatas, `pg_catalog.pg_tables`, fungsi info sesi); interop nyata terverifikasi dengan `psql` TLS klasik. `information_schema`, driver lain, dan MySQL belum tersedia; `psql` lokal belum mendukung hybrid TLS `--require-pq`.
+- `go.mod`, `internal/version`, dan helper `scripts/*.sh` sudah ada. `.githooks/` belum ada walau Makefile menyediakan target `hooks`; verifikasi dan selaraskan sebelum mengandalkannya.
 - Struktur direktori di bawah adalah **target normatif** (item TODO "Struktur direktori sesuai AGENTS.md" belum dicentang). Jangan berasumsi paket sudah ada; verifikasi terhadap tree.
-- [TODO.md](TODO.md) bisa stale centangnya (contoh: `go.mod` tertandai `[x]` padahal tidak ada). Percayai isi tree, bukan centangan.
-- Checkout lokal mungkin belum di-`git init` (push pertama belum dilakukan). Cek sebelum menjalankan perintah git.
+- Centang [TODO.md](TODO.md) bisa stale; percayai isi tree dan bukti pengujian, bukan centang semata.
+- Checkout lokal mungkin tidak punya remote/branch yang diharapkan. Periksa status git sebelum menjalankan alur branch/push.
 - Bahasa kerja: dokumen dan komentar kode dalam **Bahasa Indonesia**; ringkasan Inggris di `docs/en/`. Indeks semua dokumen: [docs/README.md](docs/README.md).
 
 ## Target tata letak

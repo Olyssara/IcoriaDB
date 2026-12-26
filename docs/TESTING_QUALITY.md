@@ -138,7 +138,7 @@ Query multi-statement dan tipe/NULL/query kosong/pemulihan error, `PREPARE`/
 `EXECUTE`/`DEALLOCATE`, Extended Query Parse/Bind/Describe/Execute/Close/
 Sync/Flush, format teks/biner seluruh tipe, `MaxRows`/`PortalSuspended`/
 resume, DML `RETURNING` dan `NoData`, DDL fallback, error skip sampai `Sync`,
-pipelining, Terminate, validasi argumen `Serve`, payload decoder rusak,
+pipelining, `SHOW`/`SET` pada Simple dan Extended Query, Terminate, validasi argumen `Serve`, payload decoder rusak,
 serta COPY IN/OUT text/CSV/binary dan batas/error terkait. Metadata hasil
 (`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
 `Session.Describe`) diuji di `internal/sql/describe_test.go`. Rincian protokol

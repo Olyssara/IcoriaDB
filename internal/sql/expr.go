@@ -17,6 +17,7 @@ type evalCtx struct {
 	params  []Value
 	aliases map[string]Value
 	agg     *aggScope
+	runtime *sessionRuntime
 }
 
 // aggScope kumpulan baris satu grup agregasi.
@@ -696,6 +697,21 @@ func evalScalarFunc(f *FuncCall, env *rowEnv, ec *evalCtx) (Value, error) {
 		return Value{}, errs.New("IC3001", "bintang hanya sah pada COUNT(*)", nil)
 	}
 	switch name {
+	case "version", "current_database", "current_user":
+		if len(f.Args) != 0 {
+			return Value{}, errs.New("IC3001", name+" tidak menerima argumen", nil)
+		}
+		if ec.runtime == nil {
+			return NewTextValue(""), nil
+		}
+		switch name {
+		case "version":
+			return NewTextValue(ec.runtime.version), nil
+		case "current_database":
+			return NewTextValue(ec.runtime.database), nil
+		default:
+			return NewTextValue(ec.runtime.user), nil
+		}
 	case "coalesce":
 		if len(f.Args) == 0 {
 			return Value{}, errs.New("IC3001", "coalesce memerlukan argumen", nil)
@@ -901,7 +917,7 @@ func evalAggregate(f *FuncCall, rep *rowEnv, ec *evalCtx) (Value, error) {
 	}
 	// Argumen agregat dievaluasi per baris tanpa konteks agregat agar
 	// agregat bersarang ditolak.
-	argCtx := &evalCtx{params: ec.params}
+	argCtx := &evalCtx{params: ec.params, runtime: ec.runtime}
 	var (
 		count    int64
 		hasValue bool

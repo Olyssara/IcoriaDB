@@ -60,6 +60,25 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 	if session == nil {
 		return errs.New("IC2004", "Session SQL nil", nil)
 	}
+	database, ok := c.Param("database")
+	if !ok || database == "" {
+		database = c.User()
+	}
+	session.SetRuntimeInfo(c.User(), database, "PostgreSQL "+ServerVersion)
+	if app, ok := c.Param("application_name"); ok {
+		session.SetRuntimeSetting("application_name", app)
+	}
+	session.SetSystemCatalog("pg_catalog.pg_tables", sql.Table{
+		Name: sql.QualifiedName{"pg_catalog", "pg_tables"},
+		Columns: []sql.Column{
+			{Name: "schemaname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tablename", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tableowner", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tablespace", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "hasindexes", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "hasrules", Type: sql.TypeName{Name: "BOOLEAN"}},
+		},
+	})
 	if ctx == nil {
 		return errs.New("IC2004", "context Serve nil", nil)
 	}
@@ -270,6 +289,10 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 			}
 			continue
 		}
+		var previous string
+		if cfg, ok := stmt.(*sql.ConfigStmt); ok {
+			previous, _ = h.session.SessionSetting(cfg.Name)
+		}
 		res, err := h.session.Execute(ctx, stmt)
 		if err != nil {
 			return h.finishSimpleError(err)
@@ -277,11 +300,31 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		if err := h.writeSimpleResult(stmt, res); err != nil {
 			return h.finishSimpleError(err)
 		}
+		if value, changed := h.settingChanged(stmt, previous); changed {
+			if werr := wrapWriteErr(WriteParameterStatus(h.w, stmt.(*sql.ConfigStmt).Name, value)); werr != nil {
+				return werr
+			}
+		}
 	}
 	if werr := h.writeReady(); werr != nil {
 		return werr
 	}
 	return h.flush()
+}
+
+// settingChanged melaporkan nilai parameter sesi baru bila SET mengubahnya.
+// ParameterStatus hanya dikirim untuk perubahan agar klien seperti pgx yang
+// memantau ParameterStatus tidak menerima nilai ganda.
+func (h *queryHandler) settingChanged(stmt sql.Statement, previous string) (string, bool) {
+	cfg, ok := stmt.(*sql.ConfigStmt)
+	if !ok || cfg.Show {
+		return "", false
+	}
+	value, known := h.session.SessionSetting(cfg.Name)
+	if !known || value == previous {
+		return "", false
+	}
+	return value, true
 }
 
 func (h *queryHandler) handleCopySimple(ctx context.Context, stmt *sql.CopyStmt) (bool, error) {
@@ -431,6 +474,11 @@ func (h *queryHandler) writeSimpleResult(stmt sql.Statement, res *sql.Result) er
 				cols[i].Name = res.Columns[i]
 			}
 		}
+		if cfg, ok := stmt.(*sql.ConfigStmt); ok && cfg.Show {
+			for i := range cols {
+				cols[i].Type = sql.ColumnType{Kind: sql.DataText}
+			}
+		}
 		fields := make([]RowDescriptionField, len(cols))
 		for i, col := range cols {
 			info := infoForColumnType(col.Type)
@@ -516,6 +564,12 @@ func (h *queryHandler) buildStatement(m ParseMessage) (*pgStatement, error) {
 	switch ast.(type) {
 	case *sql.CopyStmt:
 		return nil, errs.New("IC3012", "COPY hanya didukung pada Simple Query", nil)
+	case *sql.ConfigStmt:
+		columns, err := h.session.Describe(ast)
+		if err != nil {
+			return nil, err
+		}
+		return &pgStatement{source: m.Query, ast: ast, columns: columns}, nil
 	case *sql.SelectStmt, *sql.InsertStmt, *sql.UpdateStmt, *sql.DeleteStmt:
 	default:
 		if len(m.ParamOIDs) != 0 {
@@ -714,6 +768,10 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		portal.complete = true
 		return wrapWriteErr(writeEmptyQueryResponse(h.w))
 	}
+	var previousSetting string
+	if cfg, ok := stmt.ast.(*sql.ConfigStmt); ok {
+		previousSetting, _ = h.session.SessionSetting(cfg.Name)
+	}
 	if portal.complete {
 		return wrapWriteErr(writeCommandComplete(h.w, portal.tag))
 	}
@@ -729,9 +787,23 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		portal.executed = true
 	}
 	res := portal.result
+	if cfg, ok := stmt.ast.(*sql.ConfigStmt); ok && cfg.Show && len(res.Rows) == 1 && len(res.Columns) == 1 && portal.sentRows == 0 {
+		fields := []DataRowField{{Data: []byte(res.Rows[0][0].Text)}}
+		if err := wrapWriteErr(writeDataRow(h.w, fields)); err != nil {
+			return err
+		}
+		portal.sentRows = 1
+	}
 	cols := stmt.columns
 	if len(cols) == 0 && len(res.Columns) > 0 {
 		cols = runtimeResultColumns(res)
+	}
+	// SHOW menghasilkan satu baris teks yang dikirim di atas; PostgreSQL tidak
+	// pernah memenggal SHOW menjadi PortalSuspended sehingga baris itu juga
+	// dihitung untuk CommandComplete.
+	specialShow := false
+	if cfg, ok := stmt.ast.(*sql.ConfigStmt); ok && cfg.Show {
+		specialShow = true
 	}
 	total := len(res.Rows)
 	remaining := total - portal.sentRows
@@ -750,11 +822,16 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		}
 	}
 	portal.sentRows += limit
-	if m.MaxRows > 0 && portal.sentRows < total {
+	if !specialShow && m.MaxRows > 0 && portal.sentRows < total {
 		return wrapWriteErr(writePortalSuspended(h.w))
 	}
 	portal.complete = true
 	portal.tag = commandTag(stmt.ast, res)
+	if value, changed := h.settingChanged(stmt.ast, previousSetting); changed {
+		if err := wrapWriteErr(WriteParameterStatus(h.w, stmt.ast.(*sql.ConfigStmt).Name, value)); err != nil {
+			return err
+		}
+	}
 	return wrapWriteErr(writeCommandComplete(h.w, portal.tag))
 }
 

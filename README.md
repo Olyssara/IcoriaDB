@@ -3,19 +3,19 @@
 [![CI](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml)
 ![Status](https://img.shields.io/badge/status-v0.1%20(pre--alpha)-orange)
-![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8)
 
 > Database relasional **buatan sendiri dari nol dengan Go**: satu binary, ringan, tahan banting, bisa diakses driver **PostgreSQL maupun MySQL**, dengan keamanan **post-quantum (PQC)** sejak awal.
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha — rilis 0.1 (engine KV embedded).** Engine LSM key-value di paket `kv/` sudah dapat dipakai sebagai library Go dengan WAL, SSTable, compaction latar default, enkripsi at-rest wajib, dan CLI `icoriadb` untuk manajemen kunci/verifikasi. Server SQL dan protokol PostgreSQL/MySQL belum tersedia. Status per fitur: [TODO](TODO.md).
+**Status: pre-alpha — rilis 0.1 (engine KV embedded).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik dan pgx TLS hybrid wajib, termasuk fungsi info sesi dan `SHOW`/`SET` terbatas. `pg_catalog.pg_tables` tersedia; `information_schema` dan protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
 
 ## Mengapa IcoriaDB
 
 | Keunggulan | Penjelasan |
 |---|---|
-| **Satu binary, zero-config** | `icoriadb start` langsung jalan. Tanpa dependency, tanpa cgo, tanpa pooler eksternal. |
+| **Satu binary** | Server PostgreSQL berjalan dari `icoriadb start`; first run perlu master key dan password file. |
 | **Hemat RAM** | Anggaran memori tetap dan terukur. Target: stabil di server 1 vCPU / 512 MB. |
 | **Dua ekosistem, satu server** | Protokol PostgreSQL **dan** MySQL. Driver, ORM, dan GUI yang ada langsung bisa dipakai. |
 | **Tahan write/read ribuan sekaligus** | LSM-tree + group commit, goroutine per koneksi dengan backpressure. |
@@ -27,11 +27,13 @@
 ## Pemakaian (target UX)
 
 ```bash
-icoriadb start --data ./data
+icoriadb start --data ./data --key-file ./master.key --password-file ./password
 
-psql "host=localhost port=5432 user=icoria dbname=main"     # klien PostgreSQL
-mysql -h 127.0.0.1 -P 3306 -u icoria -p main                 # klien MySQL
+psql "host=localhost port=5432 user=icoria dbname=postgres sslmode=require" # klien PostgreSQL
+mysql -h 127.0.0.1 -P 3306 -u icoria -p main                              # belum tersedia
 ```
+
+Pada first run, `master.key` harus berupa 32 byte berizin `0400` di luar data dir; password file juga harus berizin `0400`. Setelah bootstrap verifier tersimpan, `--password-file` tidak diperlukan untuk restart. Default TLS self-signed; gunakan `psql` dengan `sslmode=require`. `--require-pq` mewajibkan TLS hybrid `X25519MLKEM768` dan klien SCRAM channel binding.
 
 ```sql
 CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT UNIQUE NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
@@ -39,7 +41,7 @@ INSERT INTO users (id, email) VALUES (1, 'a@b.com');
 SELECT * FROM users WHERE id = 1;
 ```
 
-SQL standar, driver yang sama, tanpa adaptasi. Fitur khas IcoriaDB bersifat **opsional** dan berawalan `icoria_`. Panduan 5 menit: QUICKSTART.
+SQL PostgreSQL masih subset; periksa [TODO](TODO.md) sebelum mengandalkan kompatibilitas klien penuh. Fitur khas IcoriaDB bersifat **opsional** dan berawalan `icoria_`.
 
 ## Memulai pengembangan
 

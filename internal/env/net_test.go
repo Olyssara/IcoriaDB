@@ -47,3 +47,26 @@ func TestSimNet_partisi_dialGagal(t *testing.T) {
 		t.Fatal("dial harus gagal saat partisi")
 	}
 }
+
+func TestSimNet_closeListenerMelepasAcceptDanBacklog(t *testing.T) {
+	s := NewSimNet(nil)
+	l, err := s.Listen("a:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Dial("a:2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Accept(); err == nil {
+		t.Fatal("Accept setelah Close harus berhenti")
+	}
+	if _, err := s.Dial("a:2"); err == nil {
+		t.Fatal("Dial setelah Close harus gagal")
+	}
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close idempoten: %v", err)
+	}
+}

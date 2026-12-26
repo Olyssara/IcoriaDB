@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -54,6 +55,32 @@ func TestDescribe_selectMetadataDanParameter(t *testing.T) {
 	inferred := ps.InferParameterTypes()
 	if len(inferred) != 2 || inferred[0].Kind != DataText || inferred[1].Kind != DataInt {
 		t.Fatalf("InferParameterTypes = %+v, mau [TEXT INT]", inferred)
+	}
+}
+
+func TestSession_pgTablesVirtualReadOnly(t *testing.T) {
+	s, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+	s.SetSystemCatalog("pg_catalog.pg_tables", Table{
+		Name: QualifiedName{"pg_catalog", "pg_tables"},
+		Columns: []Column{
+			{Name: "schemaname", Type: TypeName{Name: "TEXT"}},
+			{Name: "tablename", Type: TypeName{Name: "TEXT"}},
+			{Name: "tableowner", Type: TypeName{Name: "TEXT"}},
+			{Name: "tablespace", Type: TypeName{Name: "TEXT"}},
+			{Name: "hasindexes", Type: TypeName{Name: "BOOLEAN"}},
+			{Name: "hasrules", Type: TypeName{Name: "BOOLEAN"}},
+		},
+	})
+	result, err := s.ExecuteSQL(context.Background(), `SELECT tablename, hasindexes FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY tablename LIMIT 1`, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 1 || result.Rows[0][0].Text != "logs" || result.Rows[0][1].Kind != ValueBool {
+		t.Fatalf("pg_tables query = %+v", result.Rows)
+	}
+	if _, err := s.ExecuteSQL(context.Background(), `CREATE TABLE pg_catalog.new_table (x INT)`, Postgres); err == nil {
+		t.Fatal("DDL pada schema sistem harus ditolak")
 	}
 }
 
