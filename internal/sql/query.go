@@ -153,7 +153,7 @@ func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause, 
 			return true, nil
 		}
 		combined := combineEnv(l, r, rightBindings)
-		v, err := evalExpr(join.On, combined, &evalCtx{params: params})
+		v, err := evalExpr(join.On, combined, s.evalContext(params))
 		if err != nil {
 			return false, err
 		}
@@ -206,7 +206,7 @@ func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause, 
 	} else {
 		rightIndex := make(map[string][]int, len(rightRowsEnv))
 		for ri, r := range rightRowsEnv {
-			key, ok, err := evalJoinKey(keys, r, true, params)
+			key, ok, err := evalJoinKey(keys, r, true, s.evalContext(params))
 			if err != nil {
 				return nil, err
 			}
@@ -217,7 +217,7 @@ func (s *Session) applyJoin(ctx context.Context, left *source, join JoinClause, 
 		}
 		for _, l := range left.rows {
 			matchedLeft := false
-			key, ok, err := evalJoinKey(keys, l, false, params)
+			key, ok, err := evalJoinKey(keys, l, false, s.evalContext(params))
 			if err != nil {
 				return nil, err
 			}
@@ -383,14 +383,14 @@ func exprSides(e Expr, leftEnv, rightEnv *rowEnv) int {
 	}
 }
 
-func evalJoinKey(keys []equiKey, row *rowEnv, right bool, params []Value) (string, bool, error) {
+func evalJoinKey(keys []equiKey, row *rowEnv, right bool, ec *evalCtx) (string, bool, error) {
 	var sb strings.Builder
 	for _, k := range keys {
 		expr := k.left
 		if right {
 			expr = k.right
 		}
-		v, err := evalExpr(expr, row, &evalCtx{params: params})
+		v, err := evalExpr(expr, row, ec)
 		if err != nil {
 			return "", false, err
 		}
@@ -432,7 +432,7 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 	if err != nil {
 		return nil, err
 	}
-	baseCtx := &evalCtx{params: params}
+	baseCtx := s.evalContext(params)
 
 	filtered := make([]*rowEnv, 0, len(src.rows))
 	for _, row := range src.rows {
@@ -483,7 +483,8 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 	out := make([]outRow, 0, len(filtered))
 
 	appendProjected := func(env *rowEnv, agg *aggScope) error {
-		ec := &evalCtx{params: params, agg: agg}
+		ec := s.evalContext(params)
+		ec.agg = agg
 		vals := make([]Value, len(layout))
 		for i, spec := range layout {
 			if spec.star {
@@ -502,7 +503,8 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 			for i, name := range columns {
 				aliases[name] = vals[i]
 			}
-			oec := &evalCtx{params: ec.params, aliases: aliases, agg: agg}
+			oec := s.evalContext(ec.params)
+			oec.aliases, oec.agg = aliases, agg
 			keys := make([]Value, len(stmt.OrderBy))
 			for i, ob := range stmt.OrderBy {
 				if lit, ok := ob.Expr.(*Literal); ok && lit.Kind == LiteralNumber {
@@ -557,7 +559,9 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 			}
 			scope := &aggScope{rows: g.rows}
 			if stmt.Having != nil {
-				v, err := evalExpr(stmt.Having, rep, &evalCtx{params: params, agg: scope})
+				hec := s.evalContext(params)
+				hec.agg = scope
+				v, err := evalExpr(stmt.Having, rep, hec)
 				if err != nil {
 					return nil, err
 				}

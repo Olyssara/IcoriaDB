@@ -237,8 +237,10 @@ func startQueryHarness(t *testing.T, session *sql.Session) (*queryHarness, map[s
 		startup: &StartupMessage{Params: map[string]string{
 			"application_name": "uji",
 			"user":             "alice",
+			"database":         "appdb",
 		}},
 	}
+	session.SetRuntimeInfo("alice", "appdb", "PostgreSQL "+ServerVersion)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- conn.Serve(ctx, session) }()
@@ -497,6 +499,100 @@ func TestQuery_simpleTypesDanNull(t *testing.T) {
 	}
 	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SELECT 1" {
 		t.Fatalf("tag = %q", tag)
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+func TestQuery_sessionInformationFunctions(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	h.send(qSimple(t, `SELECT version(), current_database(), current_user`))
+	fields := decodeRowDescription(t, h.expect(MsgRowDescription).Payload)
+	if len(fields) != 3 || fields[0].TypeOID != OIDText || fields[1].TypeOID != OIDText || fields[2].TypeOID != OIDText {
+		t.Fatalf("metadata fungsi informasi = %+v", fields)
+	}
+	row := rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload))
+	if strings.Join(row, "|") != "PostgreSQL 16.0 (IcoriaDB)|appdb|alice" {
+		t.Fatalf("nilai fungsi informasi = %v", row)
+	}
+	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SELECT 1" {
+		t.Fatalf("tag = %q", tag)
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+func TestQuery_showSetSessionSetting(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	h.send(qSimple(t, `SET application_name TO 'uji-klien'`))
+	if got := h.expect(MsgCommandComplete); decodeCommandTag(t, got.Payload) != "SET" {
+		t.Fatalf("SET tag = %q", decodeCommandTag(t, got.Payload))
+	}
+	if got := h.expect(MsgParameterStatus); string(got.Payload) == "" {
+		t.Fatal("ParameterStatus kosong setelah SET")
+	}
+	assertReady(t, h.readMsg(), 'I')
+
+	h.send(qSimple(t, `SHOW application_name`))
+	fields := decodeRowDescription(t, h.expect(MsgRowDescription).Payload)
+	if len(fields) != 1 || fields[0].Name != "application_name" || fields[0].TypeOID != OIDText {
+		t.Fatalf("SHOW RowDescription = %+v", fields)
+	}
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"uji-klien"})
+	if got := h.expect(MsgCommandComplete); decodeCommandTag(t, got.Payload) != "SHOW" {
+		t.Fatalf("SHOW tag = %q", decodeCommandTag(t, got.Payload))
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+func TestQuery_extendedShowSetSessionSetting(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	h.send(
+		qParse(t, "s_set", `SET application_name TO 'uji-extended'`, nil),
+		qDescribe(t, 'S', "s_set"),
+		qBind(t, "p_set", "s_set", nil, nil, nil),
+		qExecute(t, "p_set", 0),
+		EncodeSync(),
+	)
+	h.expect(MsgParseComplete)
+	h.expect(MsgParameterDescription)
+	h.expect(MsgNoData)
+	h.expect(MsgBindComplete)
+	status := h.expect(MsgParameterStatus).Payload
+	if string(status) != "application_name\x00uji-extended\x00" {
+		t.Fatalf("ParameterStatus = %q", status)
+	}
+	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SET" {
+		t.Fatalf("SET tag = %q", tag)
+	}
+	assertReady(t, h.readMsg(), 'I')
+
+	h.send(
+		qParse(t, "s_show", `SHOW application_name`, nil),
+		qDescribe(t, 'S', "s_show"),
+		qBind(t, "p_show", "s_show", nil, nil, nil),
+		qExecute(t, "p_show", 1),
+		EncodeSync(),
+	)
+	h.expect(MsgParseComplete)
+	h.expect(MsgParameterDescription)
+	if fields := decodeRowDescription(t, h.expect(MsgRowDescription).Payload); len(fields) != 1 || fields[0].TypeOID != OIDText {
+		t.Fatalf("SHOW statement metadata = %+v", fields)
+	}
+	h.expect(MsgBindComplete)
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"uji-extended"})
+	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SHOW" {
+		t.Fatalf("SHOW tag = %q", tag)
 	}
 	assertReady(t, h.readMsg(), 'I')
 }

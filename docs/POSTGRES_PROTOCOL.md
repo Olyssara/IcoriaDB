@@ -81,9 +81,10 @@ sertifikat) dan mesin SCRAM di `internal/auth` (`RFC 5802`/`RFC 7677`):
 
 ### Alur pesan
 
-1. Server mengirim `AuthenticationSASL` (`R`, kode 10). Mekanisme yang
-   ditawarkan: `SCRAM-SHA-256-PLUS` lebih dulu bila channel binding tersedia,
-   lalu `SCRAM-SHA-256` kecuali `RequireChannelBinding` aktif.
+1. Server mengirim `AuthenticationSASL` (`R`, kode 10). `SCRAM-SHA-256`
+   selalu ditawarkan; `SCRAM-SHA-256-PLUS` ditawarkan lebih dulu bila channel
+   binding tersedia. Klien memilih PLUS, sedangkan server tetap menolak
+   mekanisme dasar bila `RequireChannelBinding` aktif.
 2. Klien mengirim `SASLInitialResponse` (`p`): nama mekanisme C-string,
    `Int32` panjang respons awal, lalu `client-first-message`. Panjang `-1`
    hanya sah tanpa data dan akan ditolak karena SCRAM membutuhkan respons
@@ -149,7 +150,15 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   (`D`) untuk setiap baris, dan `CommandComplete` (`C`).
 - Command tag yang dipakai: `SELECT n`, `INSERT 0 n`, `UPDATE n`, `DELETE n`,
   `COPY n`, `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, `DROP INDEX`,
-  `PREPARE`, `EXECUTE`, `DEALLOCATE`; pernyataan lain memakai `OK`.
+  `PREPARE`, `EXECUTE`, `DEALLOCATE`, `SHOW`, `SET`; pernyataan lain memakai `OK`.
+- `SHOW`/`SET` mendukung parameter sesi: `application_name`, `client_encoding`
+  (hanya `UTF8`), `DateStyle` (`ISO`/`ISO, MDY`), `IntervalStyle`
+  (`postgres`), `TimeZone` (`UTC`/`Etc/UTC`), dan
+  `standard_conforming_strings` (`on`). `SET` menerima `TO`, `=`, `DEFAULT`,
+  serta `SET TIME ZONE`; `SHOW TIME ZONE` juga dikenali. Parameter tak dikenal,
+  read-only, dan nilai di luar
+  subset ditolak (`IC3012`). Perubahan nilai mengirim `ParameterStatus`; `SHOW`
+  mengirim satu kolom teks dan command tag `SHOW`.
 - Error pada salah satu pernyataan menghentikan sisa pernyataan dalam paket
   tersebut, dikirim sebagai `ErrorResponse` severity `ERROR` (bukan `FATAL`),
   lalu `ReadyForQuery`. Koneksi tetap dapat dipakai untuk query berikutnya.
@@ -162,7 +171,7 @@ Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
 - **Parse** menerima tepat satu pernyataan. Query kosong menjadi prepared
   statement kosong; lebih dari satu pernyataan ditolak `IC3001`. Untuk
   `SELECT`/`INSERT`/`UPDATE`/`DELETE`, server memakai `Session.Prepare`;
-  DDL serta `PREPARE`/`EXECUTE`/`DEALLOCATE` diproses sebagai fallback
+  `SHOW`/`SET`, DDL, serta `PREPARE`/`EXECUTE`/`DEALLOCATE` diproses sebagai fallback
   non-prepared dan menolak daftar OID parameter (`IC3001`). Tipe parameter
   ditentukan dari OID Parse eksplisit, lalu tipe deklarasi, lalu inferensi
   skema (`InferParameterTypes`), dan terakhir `TEXT`; OID yang tidak dikenal

@@ -252,6 +252,22 @@ CREATE TABLE app.orders (
 	}
 }
 
+func TestCatalog_rejectsDDLInSystemSchema(t *testing.T) {
+	c, _ := OpenCatalog(newMemStore())
+	for _, source := range []string{
+		`CREATE TABLE pg_catalog.fake (id INT)`,
+		`CREATE INDEX fake_idx ON pg_catalog.pg_tables (tablename)`,
+	} {
+		stmts, err := Parse(source, Postgres)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ApplyDDL(context.Background(), stmts...); err == nil {
+			t.Fatalf("DDL schema sistem diterima: %s", source)
+		}
+	}
+}
+
 func TestCatalog_rollbackAtomikDanStoreFailure(t *testing.T) {
 	store := newMemStore()
 	c, err := OpenCatalog(store)

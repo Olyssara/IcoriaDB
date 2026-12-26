@@ -254,7 +254,7 @@ func TestServer_startupSCRAMPlusDanTawaranMekanisme(t *testing.T) {
 		}
 		writeClient(t, client, startupPacket(t, Param{Name: "user", Value: "alice"}))
 		mechs := runSCRAMClient(t, client, "alice", "rahasia", true, cb, 4)
-		if len(mechs) != 1 || mechs[0] != auth.MechanismSCRAMSHA256PLUS {
+		if len(mechs) != 2 || mechs[0] != auth.MechanismSCRAMSHA256PLUS || mechs[1] != auth.MechanismSCRAMSHA256 {
 			t.Fatalf("mekanisme = %v", mechs)
 		}
 		got := <-res

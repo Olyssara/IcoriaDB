@@ -231,6 +231,9 @@ func TestExecutor_selectDasarFilterProyeksiSortLimitDistinct(t *testing.T) {
 
 	// SELECT tanpa FROM.
 	assertQueryRows(t, s, `SELECT 1 + 2 * 3 AS hasil, 'x' || 'y' AS teks`, []string{"hasil", "teks"}, [][]string{{"7", "xy"}})
+	s.SetRuntimeInfo("alice", "appdb", "PostgreSQL 16.0 (IcoriaDB)")
+	assertQueryRows(t, s, `SELECT version(), current_database(), current_user`, []string{"version", "current_database", "current_user"}, [][]string{{"PostgreSQL 16.0 (IcoriaDB)", "appdb", "alice"}})
+	assertQueryRows(t, s, `SELECT current_user`, []string{"current_user"}, [][]string{{"alice"}})
 }
 
 func TestExecutor_ekspresiTigaNilaiCastDanFungsi(t *testing.T) {
@@ -517,6 +520,32 @@ func TestSession_nilDanExecuteSQLValidasi(t *testing.T) {
 	}
 	if _, err := s.Execute(context.Background(), nil); !errs.Is(err, "IC3001") {
 		t.Fatalf("Execute(nil) error = %v", err)
+	}
+}
+
+func TestSession_showSetSupportedSettings(t *testing.T) {
+	s, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if _, err := s.ExecuteSQL(ctx, `SET application_name TO 'probe'`, Postgres); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ExecuteSQL(ctx, `SHOW application_name`, Postgres)
+	if err != nil || len(got.Rows) != 1 || got.Rows[0][0].Text != "probe" {
+		t.Fatalf("SHOW application_name = %+v, %v", got, err)
+	}
+	if _, err := s.ExecuteSQL(ctx, `SET client_encoding TO 'LATIN1'`, Postgres); !errs.Is(err, "IC3012") {
+		t.Fatalf("unsupported encoding error = %v", err)
+	}
+	if _, err := s.ExecuteSQL(ctx, `SET server_encoding TO 'LATIN1'`, Postgres); !errs.Is(err, "IC3012") {
+		t.Fatalf("read-only setting error = %v", err)
+	}
+	if _, err := s.ExecuteSQL(ctx, `SET application_name TO DEFAULT`, Postgres); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ExecuteSQL(ctx, `SHOW application_name`, Postgres)
+	if err != nil || got.Rows[0][0].Text != "" {
+		t.Fatalf("SHOW application_name setelah DEFAULT = %+v, %v", got, err)
 	}
 }
 

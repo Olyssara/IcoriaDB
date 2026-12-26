@@ -16,7 +16,7 @@ const maxPreliminaryRequests = 4
 // TLSUpgradeFunc meng-upgrade koneksi setelah server menjawab 'S' pada
 // SSLRequest. Fungsi harus mengembalikan koneksi terbungkus TLS dan hash
 // tls-server-end-point sertifikat server (RFC 5929) untuk SCRAM-PLUS; hash
-// kosong berarti PLUS tidak ditawarkan. TLS PQC menyusul item Fase 5 lain.
+// kosong berarti PLUS tidak ditawarkan.
 type TLSUpgradeFunc func(env.Conn) (env.Conn, []byte, error)
 
 // LookupFunc mengambil verifier SCRAM untuk nama pengguna. found=false
@@ -201,9 +201,12 @@ func (s *Server) authenticate(conn env.Conn, startup *StartupMessage, channelBin
 	if len(channelBinding) > 0 {
 		mechanisms = append(mechanisms, auth.MechanismSCRAMSHA256PLUS)
 	}
-	if !s.opts.Auth.RequireChannelBinding {
-		mechanisms = append(mechanisms, auth.MechanismSCRAMSHA256)
-	}
+	// PostgreSQL, pgx, dan libpq mewajibkan SCRAM-SHA-256 selalu ditawarkan;
+	// klien memilih SCRAM-SHA-256-PLUS sendiri bila channel binding tersedia.
+	// Opsi tidak melemahkan RequireChannelBinding karena auth.Server menolak
+	// mekanisme non-PLUS saat binding diwajibkan. Tanpa TLS, daftar hanya
+	// berisi SCRAM-SHA-256 dan auth.Server menolak karena binding wajib.
+	mechanisms = append(mechanisms, auth.MechanismSCRAMSHA256)
 	if err := WriteAuthRequest(conn, AuthCodeSASL, encodeMechanisms(mechanisms)); err != nil {
 		return fmt.Errorf("pg: tulis AuthenticationSASL: %w", err)
 	}

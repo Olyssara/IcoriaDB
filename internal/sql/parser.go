@@ -139,6 +139,14 @@ func (p *parser) expectPunct(s string) bool {
 	return false
 }
 
+func (p *parser) matchOperator(op string) bool {
+	if p.cur().IsOperator(op) {
+		p.advance()
+		return true
+	}
+	return false
+}
+
 func (p *parser) expectIdent() (string, bool) {
 	if p.cur().Type == TokenIdent {
 		return p.advance().Lit, true
@@ -155,6 +163,10 @@ func (p *parser) parseStatement() Statement {
 	switch strings.ToUpper(p.cur().Lit) {
 	case "SELECT":
 		return p.parseSelect()
+	case "SHOW":
+		return p.parseConfig(true)
+	case "SET":
+		return p.parseConfig(false)
 	case "INSERT":
 		return p.parseInsert()
 	case "UPDATE":
@@ -177,6 +189,74 @@ func (p *parser) parseStatement() Statement {
 		p.fail("pernyataan %s belum didukung", p.cur().Lit)
 		return nil
 	}
+}
+
+func (p *parser) parseConfig(show bool) Statement {
+	if show {
+		p.expectKeyword("SHOW")
+		name, ok := p.parseConfigWord()
+		if ok && strings.EqualFold(name, "TIME") && p.matchWord("ZONE") {
+			name = "TimeZone"
+		}
+		if ok {
+			return &ConfigStmt{Name: name, Show: true}
+		}
+		return nil
+	}
+	p.expectKeyword("SET")
+	p.matchKeyword("SESSION")
+	name, ok := p.parseConfigWord()
+	if !ok {
+		return nil
+	}
+	if strings.EqualFold(name, "TIME") && p.matchWord("ZONE") {
+		name = "TimeZone"
+		if p.matchKeyword("DEFAULT") {
+			return &ConfigStmt{Name: name, Default: true}
+		}
+		value, ok := p.parseConfigWord()
+		if !ok {
+			return nil
+		}
+		return &ConfigStmt{Name: name, Value: value}
+	}
+	if !p.matchKeyword("TO") && !p.matchOperator("=") {
+		p.fail("SET memerlukan TO atau =")
+		return nil
+	}
+	if p.matchKeyword("DEFAULT") {
+		return &ConfigStmt{Name: name, Default: true}
+	}
+	value, ok := p.parseConfigValue()
+	if !ok {
+		return nil
+	}
+	return &ConfigStmt{Name: name, Value: value}
+}
+
+func (p *parser) parseConfigValue() (string, bool) {
+	value, ok := p.parseConfigWord()
+	if !ok {
+		return "", false
+	}
+	if p.matchPunct(",") {
+		second, ok := p.parseConfigWord()
+		if !ok {
+			return "", false
+		}
+		value += ", " + second
+	}
+	return value, true
+}
+
+func (p *parser) parseConfigWord() (string, bool) {
+	tok := p.cur()
+	if tok.Type == TokenIdent || tok.Type == TokenKeyword || tok.Type == TokenString || tok.Type == TokenNumber {
+		p.advance()
+		return tok.Lit, true
+	}
+	p.fail("diharapkan nama atau nilai parameter sesi, dapat %s", describeToken(tok))
+	return "", false
 }
 
 func (p *parser) parseQualifiedName() QualifiedName {
@@ -1466,6 +1546,9 @@ func (p *parser) parsePrimary() Expr {
 		return &Literal{Kind: LiteralParameter, Value: tok.Lit}
 	case TokenIdent:
 		name := p.advance().Lit
+		if strings.EqualFold(name, "current_user") && !p.cur().IsPunct("(") {
+			return &FuncCall{Name: "current_user"}
+		}
 		if p.cur().IsPunct("(") {
 			return p.parseFuncCall(name)
 		}
@@ -1491,6 +1574,13 @@ func (p *parser) parsePrimary() Expr {
 		}
 	case TokenKeyword:
 		switch strings.ToUpper(tok.Lit) {
+		case "CURRENT":
+			p.advance()
+			if !p.matchWord("USER") {
+				p.fail("CURRENT hanya didukung sebagai CURRENT_USER")
+				return nil
+			}
+			return &FuncCall{Name: "current_user"}
 		case "NULL":
 			p.advance()
 			return &Literal{Kind: LiteralNull, Value: "NULL"}

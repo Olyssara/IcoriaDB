@@ -980,6 +980,10 @@ func checkParserStatement(stmt Statement) error {
 		} else if s.Name == "" {
 			return fmt.Errorf("DEALLOCATE tanpa nama")
 		}
+	case *ConfigStmt:
+		if s.Name == "" || (!s.Show && s.Value == "" && !s.Default) {
+			return fmt.Errorf("SHOW/SET konfigurasi tidak lengkap")
+		}
 	default:
 		return fmt.Errorf("jenis pernyataan tidak dikenal: %T", stmt)
 	}
@@ -1253,6 +1257,36 @@ func TestParser_invariantAST(t *testing.T) {
 	}
 }
 
+func TestParser_showSetSessionSettings(t *testing.T) {
+	cases := []struct {
+		src      string
+		wantName string
+		wantVal  string
+		show     bool
+		def      bool
+	}{
+		{"SHOW TimeZone", "TimeZone", "", true, false},
+		{"SHOW TIME ZONE", "TimeZone", "", true, false},
+		{"SET TimeZone TO 'UTC'", "TimeZone", "UTC", false, false},
+		{"SET SESSION application_name = 'client'", "application_name", "client", false, false},
+		{"SET DateStyle TO ISO, MDY", "DateStyle", "ISO, MDY", false, false},
+		{"SET TIME ZONE 'UTC'", "TimeZone", "UTC", false, false},
+		{"SET client_encoding TO DEFAULT", "client_encoding", "", false, true},
+		{"SET application_name TO 5e2", "application_name", "5e2", false, false},
+	}
+	for _, tc := range cases {
+		stmt := mustParseOne(t, tc.src, Postgres).(*ConfigStmt)
+		if stmt.Name != tc.wantName || stmt.Value != tc.wantVal || stmt.Show != tc.show || stmt.Default != tc.def {
+			t.Errorf("Parse(%q) = %+v", tc.src, stmt)
+		}
+	}
+	for _, src := range []string{"SET LOCAL TimeZone TO 'UTC'"} {
+		if _, err := Parse(src, Postgres); err == nil {
+			t.Errorf("Parse(%q) harus menolak sintaks ini", src)
+		}
+	}
+}
+
 func FuzzParse(f *testing.F) {
 	seeds := []struct {
 		src string
@@ -1293,6 +1327,9 @@ func FuzzParse(f *testing.F) {
 		{"COPY t FROM STDIN WITH (FORMAT csv, HEADER, DELIMITER ',')", 0},
 		{"COPY t (a) TO STDOUT WITH CSV HEADER", 0},
 		{"COPY (SELECT a FROM t ORDER BY a) TO STDOUT WITH (FORMAT binary)", 0},
+		{"SHOW TimeZone", 0},
+		{"SET TIME ZONE 'UTC'", 0},
+		{"SET DateStyle TO ISO, MDY", 0},
 		{"COPY t FROM STDIN WITH (FORMAT xyz, HEADER false, DELIMITER ';')", 1},
 		{"COPY t TO STDOUT WITH (ENCODING 'UTF8')", 0},
 		{";; SELECT 1;;", 0},

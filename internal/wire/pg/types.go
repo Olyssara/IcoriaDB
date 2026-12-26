@@ -560,9 +560,14 @@ func commandTag(stmt sql.Statement, res *sql.Result) string {
 	if res == nil {
 		res = &sql.Result{}
 	}
-	switch stmt.(type) {
+	switch s := stmt.(type) {
 	case *sql.SelectStmt:
 		return fmt.Sprintf("SELECT %d", len(res.Rows))
+	case *sql.ConfigStmt:
+		if s.Show {
+			return "SHOW"
+		}
+		return "SET"
 	case *sql.InsertStmt:
 		return fmt.Sprintf("INSERT 0 %d", res.RowsAffected)
 	case *sql.UpdateStmt:

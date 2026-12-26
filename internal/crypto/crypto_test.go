@@ -4,14 +4,43 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"testing"
+	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 )
 
 func rnd() env.Rand { return env.NewRand(42) }
+
+func TestCrypto_selfSignedTLS_SANAndPrivateKey(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	certPEM, keyPEM, err := SelfSignedTLSFiles(now, []string{"localhost", "127.0.0.1"}, env.NewRand(9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	certBlock, _ := pem.Decode(certPEM)
+	keyBlock, _ := pem.Decode(keyPEM)
+	if certBlock == nil || keyBlock == nil {
+		t.Fatal("PEM sertifikat atau private key tidak valid")
+	}
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cert.VerifyHostname("localhost"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SelfSignedTLSFiles(now, []string{""}, env.NewRand(9)); err == nil {
+		t.Fatal("host kosong harus ditolak")
+	}
+}
 
 func keyring(t *testing.T) (*Keyring, []byte) {
 	t.Helper()

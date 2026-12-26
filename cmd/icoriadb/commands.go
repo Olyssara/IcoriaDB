@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 
 	"github.com/Olyssara/IcoriaDB/internal/config"
 	"github.com/Olyssara/IcoriaDB/internal/crypto"
@@ -217,9 +221,14 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 func runStart(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("start", stderr)
 	dataDir := fs.String("data", "./data", "direktori data database")
-	listen := fs.String("listen", "", "alamat listen (default loopback)")
+	listen := fs.String("listen", "127.0.0.1:5432", "alamat PostgreSQL listen")
 	profile := fs.String("profile", "standard", "profil keamanan: standard|high")
 	keyFile := fs.String("key-file", "", "file master key (0400, di luar data dir)")
+	user := fs.String("user", "icoria", "nama pengguna PostgreSQL bootstrap")
+	passwordFile := fs.String("password-file", "", "file password bootstrap (0400; hanya dibaca bila verifier belum ada)")
+	tlsCert := fs.String("tls-cert", "", "sertifikat TLS PEM; default self-signed di config dir")
+	tlsKey := fs.String("tls-key", "", "private key TLS PEM; default self-signed di config dir")
+	requirePQ := fs.Bool("require-pq", false, "wajibkan TLS hybrid X25519MLKEM768")
 	insecure := fs.Bool("insecure-no-encryption", false, "mode plaintext eksplisit (hanya loopback, bukan profil high)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -239,18 +248,44 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 	for _, w := range warnings {
 		_, _ = fmt.Fprintln(stderr, w)
 	}
+	if policy.InsecureWithoutEncryption() {
+		_, _ = fmt.Fprintln(stderr, "PERINGATAN: enkripsi at-rest dinonaktifkan (--insecure-no-encryption); data ditulis plaintext dan tidak aman untuk produksi")
+	}
 	keyPath := keyPathFlag(*keyFile)
 	if policy.InsecureWithoutEncryption() {
 		if keyPath != "" {
 			return reportErr(stderr, errs.New("IC2004", "MasterKey/key-file tidak boleh dipakai bersama --insecure-no-encryption", nil))
 		}
 	} else {
-		key, lerr := loadMasterKey(keyPath, *dataDir)
-		if lerr != nil {
-			return reportErr(stderr, lerr)
+		if keyPath == "" {
+			return reportErr(stderr, errs.New("IC7002", "master key wajib diisi melalui --key-file", nil))
 		}
-		zeroBytes(key)
 	}
-	_, _ = fmt.Fprintln(stderr, "validasi kebijakan enkripsi lulus; server SQL belum tersedia (Fase 5).")
-	return 2
+	if strings.TrimSpace(*user) == "" {
+		return reportErr(stderr, errs.New("IC2004", "nama pengguna kosong", nil))
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		return reportErr(stderr, errs.New("IC2004", "--tls-cert dan --tls-key harus dipakai berpasangan", nil))
+	}
+	masterKey := []byte(nil)
+	if !policy.InsecureWithoutEncryption() {
+		if err := ensureDataDir(*dataDir); err != nil {
+			return reportErr(stderr, err)
+		}
+		masterKey, err = loadMasterKey(keyPath, *dataDir)
+		if err != nil {
+			return reportErr(stderr, err)
+		}
+		defer zeroBytes(masterKey)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runPostgresServer(ctx, postgresServerOptions{
+		DataDir: *dataDir, Listen: policy.Listen, User: *user, PasswordFile: *passwordFile,
+		MasterKey: masterKey, InsecureNoEncryption: policy.InsecureWithoutEncryption(),
+		TLSCert: *tlsCert, TLSKey: *tlsKey, RequirePQ: *requirePQ,
+	}, stdout, stderr); err != nil {
+		return reportErr(stderr, err)
+	}
+	return 0
 }

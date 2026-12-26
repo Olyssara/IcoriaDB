@@ -35,11 +35,153 @@ type Result struct {
 // Session lintas query. Executor saat ini memuat baris hasil scan ke
 // memori (prototipe Fase 3).
 type Session struct {
-	catalog  *Catalog
-	store    Store
-	mapper   *KVMap
-	tx       *txn.Txn
-	prepared preparedState
+	catalog      *Catalog
+	store        Store
+	mapper       *KVMap
+	tx           *txn.Txn
+	prepared     preparedState
+	systemTables map[string]virtualTable
+	runtime      sessionRuntime
+}
+
+type sessionRuntime struct {
+	user, database, version string
+	settings                map[string]string
+}
+
+// sessionDefaults parameter sesi yang selalu dilaporkan ke klien. Nilai awal
+// sama dengan ParameterStatus yang dikirim saat startup PostgreSQL.
+var sessionDefaults = map[string]string{
+	"application_name":            "",
+	"client_encoding":             "UTF8",
+	"DateStyle":                   "ISO, MDY",
+	"integer_datetimes":           "on",
+	"IntervalStyle":               "postgres",
+	"server_encoding":             "UTF8",
+	"standard_conforming_strings": "on",
+	"TimeZone":                    "UTC",
+}
+
+// SessionSetting mengembalikan nilai parameter sesi serta apakah nilainya
+// berubah dari default. Nilai dikenal dipakai adapter protokol untuk mengirim
+// ParameterStatus setelah SET.
+func (s *Session) SessionSetting(name string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	if v, ok := s.runtime.settings[name]; ok {
+		return v, true
+	}
+	for k, v := range s.runtime.settings {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	v, ok := sessionDefaults[name]
+	if ok {
+		return v, true
+	}
+	for k, v := range sessionDefaults {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// sessionSettingCaseFold mencari nama parameter tanpa memedulikan huruf
+// besar/kecil, kecuali bila variabel katalog persis sudah di-set.
+func (s *Session) sessionSettingCaseFold(name string) (string, string, bool) {
+	if _, ok := s.runtime.settings[name]; ok {
+		return name, s.runtime.settings[name], true
+	}
+	for k, v := range s.runtime.settings {
+		if strings.EqualFold(k, name) {
+			return k, v, true
+		}
+	}
+	for k, v := range sessionDefaults {
+		if strings.EqualFold(k, name) {
+			return k, v, true
+		}
+	}
+	return "", "", false
+}
+
+// execConfig melayani SHOW/SET untuk subset parameter sesi PostgreSQL.
+func (s *Session) execConfig(st *ConfigStmt) (*Result, error) {
+	if st == nil {
+		return nil, errs.New("IC3001", "pernyataan konfigurasi nil", nil)
+	}
+	if strings.EqualFold(st.Name, "ALL") {
+		return nil, errs.New("IC3012", "SHOW ALL belum didukung; sebutkan nama parameter", nil)
+	}
+	if st.Show {
+		key, value, ok := s.sessionSettingCaseFold(st.Name)
+		if !ok {
+			return nil, errs.New("IC3012", "parameter sesi "+st.Name+" tidak dikenal", nil)
+		}
+		return &Result{Columns: []string{key}, Rows: [][]Value{{NewTextValue(value)}}}, nil
+	}
+	key, current, known := s.sessionSettingCaseFold(st.Name)
+	if !known || !mutableSessionSetting(key) {
+		return nil, errs.New("IC3012", "parameter sesi "+st.Name+" tidak dapat di-set", nil)
+	}
+	st.Name = key
+	if st.Default {
+		st.Value, _, _ = s.sessionSettingCaseFold(key)
+		for defaultName, defaultValue := range sessionDefaults {
+			if strings.EqualFold(defaultName, key) {
+				st.Value = defaultValue
+				break
+			}
+		}
+	} else if err := validateSessionSetting(key, st.Value); err != nil {
+		return nil, err
+	}
+	if current == st.Value {
+		return &Result{}, nil
+	}
+	if s.runtime.settings == nil {
+		s.runtime.settings = make(map[string]string)
+	}
+	s.runtime.settings[st.Name] = st.Value
+	return &Result{}, nil
+}
+
+func mutableSessionSetting(name string) bool {
+	switch name {
+	case "application_name", "client_encoding", "DateStyle", "IntervalStyle", "TimeZone", "standard_conforming_strings":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateSessionSetting(name, value string) error {
+	valid := false
+	switch name {
+	case "application_name":
+		valid = !strings.ContainsRune(value, 0) && len(value) <= 1024
+	case "client_encoding":
+		valid = strings.EqualFold(value, "UTF8") || strings.EqualFold(value, "UTF-8")
+	case "DateStyle":
+		valid = strings.EqualFold(strings.TrimSpace(value), "ISO, MDY") || strings.EqualFold(strings.TrimSpace(value), "ISO")
+	case "IntervalStyle":
+		valid = strings.EqualFold(value, "postgres")
+	case "TimeZone":
+		valid = strings.EqualFold(value, "UTC") || strings.EqualFold(value, "Etc/UTC")
+	case "standard_conforming_strings":
+		valid = strings.EqualFold(value, "on")
+	}
+	if !valid {
+		return errs.New("IC3012", "nilai SET tidak didukung untuk "+name, nil)
+	}
+	return nil
+}
+
+type virtualTable struct {
+	table Table
 }
 
 // NewSession membuat Session dengan katalog dan store yang wajib ada.
@@ -81,6 +223,15 @@ func newSession(catalog *Catalog, store Store, tx *txn.Txn) (*Session, error) {
 // Catalog mengembalikan katalog sesi.
 func (s *Session) Catalog() *Catalog { return s.catalog }
 
+// Store mengembalikan penyimpanan sesi; dipakai adapter protokol untuk
+// metadata runtime yang tidak termasuk katalog SQL biasa.
+func (s *Session) Store() Store {
+	if s == nil {
+		return nil
+	}
+	return s.store
+}
+
 // Mapper mengembalikan pemetaan KV sesi.
 func (s *Session) Mapper() *KVMap { return s.mapper }
 
@@ -90,6 +241,28 @@ func (s *Session) Transaction() *txn.Txn {
 		return nil
 	}
 	return s.tx
+}
+
+// SetRuntimeInfo menetapkan identitas koneksi untuk fungsi informasi sesi SQL.
+func (s *Session) SetRuntimeInfo(user, database, version string) {
+	if s != nil {
+		s.runtime = sessionRuntime{user: user, database: database, version: version}
+	}
+}
+
+// SetRuntimeSetting menetapkan nilai awal parameter sesi dari startup wire.
+func (s *Session) SetRuntimeSetting(name, value string) {
+	if s == nil {
+		return
+	}
+	if s.runtime.settings == nil {
+		s.runtime.settings = make(map[string]string)
+	}
+	s.runtime.settings[name] = value
+}
+
+func (s *Session) evalContext(params []Value) *evalCtx {
+	return &evalCtx{params: params, runtime: &s.runtime}
 }
 
 // ExecuteSQL mem-parse src lalu mengeksekusi satu pernyataan SQL.
@@ -132,6 +305,8 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 	switch st := stmt.(type) {
 	case *SelectStmt:
 		return s.execSelect(ctx, st, params)
+	case *ConfigStmt:
+		return s.execConfig(st)
 	case *InsertStmt:
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan INSERT nil", nil)
@@ -165,6 +340,63 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 	default:
 		return nil, errs.New("IC3012", "pernyataan belum didukung executor", nil)
 	}
+}
+
+// SetSystemCatalog menyuntikkan tabel virtual baca-saja untuk katalog wire.
+// Satu baris per tabel fisik di `pg_catalog.pg_tables`.
+func (s *Session) SetSystemCatalog(name string, table Table) {
+	if s == nil || s.catalog == nil || name != "pg_catalog.pg_tables" {
+		return
+	}
+	valid := map[string]bool{
+		"schemaname": true, "tablename": true, "tableowner": true,
+		"tablespace": true, "hasindexes": true, "hasrules": true,
+	}
+	for _, col := range table.Columns {
+		if !valid[col.Name] || (col.Type.Name != "TEXT" && col.Type.Name != "BOOLEAN") {
+			return
+		}
+		delete(valid, col.Name)
+	}
+	if len(valid) != 0 {
+		return
+	}
+	s.systemTables = map[string]virtualTable{name: {table: table}}
+}
+
+func (s *Session) virtualTable(name QualifiedName) (Table, bool) {
+	if s == nil || len(name) != 2 {
+		return Table{}, false
+	}
+	if name[0] != "pg_catalog" {
+		return Table{}, false
+	}
+	v, ok := s.systemTables[name[0]+"."+name[1]]
+	return v.table, ok
+}
+
+func (s *Session) systemTableRows(name QualifiedName) [][]Value {
+	if len(name) != 2 || name[0]+"."+name[1] != "pg_catalog.pg_tables" {
+		return nil
+	}
+	v := s.systemTables["pg_catalog.pg_tables"]
+	rows := make([][]Value, 0)
+	for _, physical := range s.catalog.Tables() {
+		values := map[string]Value{
+			"schemaname": NewTextValue(physical.Schema()),
+			"tablename":  NewTextValue(physical.ObjectName()),
+			"tableowner": NewTextValue(""),
+			"tablespace": NullValue(),
+			"hasindexes": NewBoolValue(len(physical.Indexes) > 0),
+			"hasrules":   NewBoolValue(false),
+		}
+		row := make([]Value, len(v.table.Columns))
+		for i, col := range v.table.Columns {
+			row[i] = values[col.Name]
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // binding mendeskripsikan satu binding tabel dalam lingkungan evaluasi.
@@ -339,6 +571,18 @@ func scannedRowsEnv(table Table, b binding, scanned []tableRow) ([]*rowEnv, erro
 
 // scanTable membaca seluruh baris satu tabel menjadi lingkungan evaluasi.
 func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
+	if table, ok := s.virtualTable(ref.Name); ok {
+		if err := ctx.Err(); err != nil {
+			return binding{}, nil, err
+		}
+		rows := s.systemTableRows(ref.Name)
+		b := newBinding(ref, table)
+		result := make([]*rowEnv, len(rows))
+		for i, row := range rows {
+			result[i] = &rowEnv{bindings: []binding{b}, vals: row}
+		}
+		return b, result, nil
+	}
 	table, ok := s.catalog.LookupTable(ref.Name)
 	if !ok {
 		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)
@@ -359,6 +603,18 @@ func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowE
 // sekunder bila tersedia dan store mendukung range scan; jika tidak,
 // fallback ke scan penuh tabel. WHERE tetap dievaluasi ulang oleh executor.
 func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where Expr, params []Value) (binding, []*rowEnv, error) {
+	if table, ok := s.virtualTable(ref.Name); ok {
+		if err := ctx.Err(); err != nil {
+			return binding{}, nil, err
+		}
+		rows := s.systemTableRows(ref.Name)
+		b := newBinding(ref, table)
+		result := make([]*rowEnv, len(rows))
+		for i, row := range rows {
+			result[i] = &rowEnv{bindings: []binding{b}, vals: row}
+		}
+		return b, result, nil
+	}
 	table, ok := s.catalog.LookupTable(ref.Name)
 	if !ok {
 		return binding{}, nil, errs.New("IC3002", "tabel tidak ada: "+strings.Join(ref.Name, "."), nil)

@@ -277,14 +277,25 @@ func TestCLI_startPolicy(t *testing.T) {
 		{"high-insecure", []string{"start", "--data", dataDir, "--profile", "high", "--insecure-no-encryption"}, 1, "IC7002"},
 		{"non-loopback", []string{"start", "--data", dataDir, "--listen", "0.0.0.0:5432", "--insecure-no-encryption"}, 1, "IC7002"},
 		{"listen-semua", []string{"start", "--data", dataDir, "--listen", ":5432", "--insecure-no-encryption"}, 1, "IC7002"},
-		{"loopback-warning", []string{"start", "--data", dataDir, "--listen", "127.0.0.1:5432", "--insecure-no-encryption"}, 2, "PERINGATAN"},
+		{"loopback-warning", []string{"start", "--data", dataDir, "--listen", "127.0.0.1:5432", "--insecure-no-encryption"}, 1, "PERINGATAN"},
 		{"required-tanpa-key", []string{"start", "--data", dataDir}, 1, "IC7002"},
-		{"required-dengan-key", []string{"start", "--data", dataDir, "--key-file", keyPath}, 2, "server SQL belum tersedia"},
+		{"required-dengan-key", []string{"start", "--data", dataDir, "--key-file", keyPath}, 1, "password-file"},
 		{"insecure-dengan-key", []string{"start", "--data", dataDir, "--key-file", keyPath, "--insecure-no-encryption"}, 1, "IC2004"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, out, errOut := runCLI(t, tc.args...)
+			args := append([]string(nil), tc.args...)
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--data" {
+					args[i+1] = filepath.Join(base, tc.name)
+				}
+			}
+			if tc.name == "required-dengan-key" {
+				if err := os.MkdirAll(filepath.Join(base, tc.name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, out, errOut := runCLI(t, args...)
 			if code != tc.code {
 				t.Fatalf("code=%d ingin %d (out=%q err=%q)", code, tc.code, out, errOut)
 			}
@@ -293,9 +304,6 @@ func TestCLI_startPolicy(t *testing.T) {
 				t.Fatalf("output tidak mengandung %q: %q", tc.want, combined)
 			}
 		})
-	}
-	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
-		t.Fatalf("start tervalidasi tidak boleh membuat data dir: err=%v", err)
 	}
 }
 

@@ -2,9 +2,9 @@
 //
 // Cakupan saat ini: framing pesan, startup/SSLRequest/GSSENCRequest,
 // CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS, Simple dan
-// Extended Query dengan pipelining, COPY IN/OUT, serta pemetaan error ke
-// SQLSTATE. TLS PQC dan subset katalog sistem menyusul pada item TODO Fase 5
-// berikutnya.
+// Extended Query dengan pipelining, COPY IN/OUT, SHOW/SET sesi terbatas,
+// TLS hybrid, dan pemetaan error ke SQLSTATE. Katalog sistem hanya tersedia
+// sebagai subset baca-saja; information_schema belum didukung.
 package pg
 
 import (
