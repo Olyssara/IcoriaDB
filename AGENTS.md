@@ -8,7 +8,7 @@ IcoriaDB: database relasional single-binary berbahasa Go. Storage engine LSM bua
 
 ## Status repo — cek dulu, jangan asumsikan
 
-- **Pre-alpha; engine KV embedded tersedia.** CLI menjalankan server PostgreSQL awal (TLS/SCRAM, SQL terbatas, `pg_catalog.pg_tables`, fungsi info sesi); interop nyata terverifikasi dengan `psql` TLS klasik. `information_schema`, driver lain, dan MySQL belum tersedia; `psql` lokal belum mendukung hybrid TLS `--require-pq`.
+- **Pre-alpha; engine KV embedded tersedia.** CLI menjalankan server PostgreSQL awal (TLS/SCRAM, SQL terbatas, `pg_catalog.pg_tables`, `information_schema.schemata/tables/columns`, fungsi info sesi); interop terverifikasi dengan `psql` TLS klasik, pgx hybrid, dan pgbench smoke. Klien PG lain dan MySQL belum diuji/tersedia; `psql` lokal belum mendukung hybrid TLS `--require-pq`.
 - `go.mod`, `internal/version`, dan helper `scripts/*.sh` sudah ada. `.githooks/` belum ada walau Makefile menyediakan target `hooks`; verifikasi dan selaraskan sebelum mengandalkannya.
 - Struktur direktori di bawah adalah **target normatif** (item TODO "Struktur direktori sesuai AGENTS.md" belum dicentang). Jangan berasumsi paket sudah ada; verifikasi terhadap tree.
 - Centang [TODO.md](TODO.md) bisa stale; percayai isi tree dan bukti pengujian, bukan centang semata.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -79,6 +80,12 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 			{Name: "hasrules", Type: sql.TypeName{Name: "BOOLEAN"}},
 		},
 	})
+	session.SetSystemCatalog("information_schema.schemata", systemTable("schemata", []string{"catalog_name", "schema_name", "schema_owner"}))
+	session.SetSystemCatalog("information_schema.tables", systemTable("tables", []string{"table_catalog", "table_schema", "table_name", "table_type", "is_insertable_into", "is_typed"}))
+	session.SetSystemCatalog("information_schema.columns", systemTable("columns", []string{
+		"table_catalog", "table_schema", "table_name", "column_name", "ordinal_position", "column_default", "is_nullable", "data_type",
+		"character_maximum_length", "numeric_precision", "numeric_scale", "udt_catalog", "udt_schema", "udt_name", "is_identity", "is_generated",
+	}))
 	if ctx == nil {
 		return errs.New("IC2004", "context Serve nil", nil)
 	}
@@ -93,6 +100,18 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 		portals:    make(map[string]*pgPortal),
 	}
 	return h.serve(ctx)
+}
+
+func systemTable(name string, columns []string) sql.Table {
+	table := sql.Table{Name: sql.QualifiedName{"information_schema", name}, Columns: make([]sql.Column, len(columns))}
+	for i, column := range columns {
+		typ := "TEXT"
+		if column == "ordinal_position" || column == "character_maximum_length" || column == "numeric_precision" || column == "numeric_scale" {
+			typ = "BIGINT"
+		}
+		table.Columns[i] = sql.Column{Name: column, Type: sql.TypeName{Name: typ}}
+	}
+	return table
 }
 
 func (h *queryHandler) serve(ctx context.Context) error {
@@ -260,11 +279,92 @@ func normalizeQueryError(err error) error {
 	return sql.NormalizeError(err)
 }
 
+func rewritePSQLTableList(query string) string {
+	const current = `SELECT n.nspname as "Schema",
+  c.relname as "Name",
+  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'i' THEN 'index' WHEN 'S' THEN 'sequence' WHEN 't' THEN 'TOAST table' WHEN 'f' THEN 'foreign table' WHEN 'p' THEN 'partitioned table' WHEN 'I' THEN 'partitioned index' END as "Type",
+  pg_catalog.pg_get_userbyid(c.relowner) as "Owner"
+FROM pg_catalog.pg_class c
+     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
+WHERE c.relkind IN ('r','p','')
+      AND n.nspname <> 'pg_catalog'
+      AND n.nspname !~ '^pg_toast'
+      AND n.nspname <> 'information_schema'
+  AND pg_catalog.pg_table_is_visible(c.oid)
+ORDER BY 1,2`
+	const compatible = `SELECT table_schema AS "Schema", table_name AS "Name", 'table' AS "Type", current_user AS "Owner"
+FROM information_schema.tables
+WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema'
+ORDER BY 1,2`
+	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
+	normalized := strings.Join(strings.Fields(trimmed), " ")
+	lower := strings.ToLower(normalized)
+	if normalizePSQLQuery(trimmed) == normalizePSQLQuery(current) ||
+		strings.Contains(lower, "from pg_catalog.pg_class c") &&
+			strings.Contains(lower, "c.relkind in ('r','p','')") &&
+			strings.Contains(lower, "pg_catalog.pg_table_is_visible(c.oid)") {
+		return compatible
+	}
+	const relationPrefix = `SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname OPERATOR(pg_catalog.~) '`
+	const relationSuffix = `' COLLATE pg_catalog.default AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 2, 3`
+	if strings.HasPrefix(strings.ToLower(normalized), strings.ToLower(relationPrefix)) && strings.HasSuffix(strings.ToLower(normalized), strings.ToLower(relationSuffix)) {
+		pattern := normalized[len(relationPrefix) : len(normalized)-len(relationSuffix)]
+		if name, ok := psqlExactName(pattern); ok {
+			return `SELECT table_name AS oid, table_schema AS nspname, table_name AS relname FROM information_schema.tables WHERE table_name = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY 2, 3`
+		}
+	}
+	return query
+}
+
+func psqlRelationName(query string) (string, bool) {
+	for _, key := range []string{"where c.oid = '", "where a.attrelid = '", "where conrelid = '", "where i.indrelid = '"} {
+		start := strings.Index(query, key)
+		if start < 0 {
+			continue
+		}
+		valueStart := start + len(key)
+		end := strings.IndexByte(query[valueStart:], '\'')
+		if end > 0 {
+			return query[valueStart : valueStart+end], true
+		}
+	}
+	return "", false
+}
+
+func normalizePSQLQuery(query string) string {
+	return strings.Join(strings.Fields(strings.ToLower(query)), " ")
+}
+
+func psqlExactName(pattern string) (string, bool) {
+	if !strings.HasPrefix(pattern, "^(") || !strings.HasSuffix(pattern, ")$") {
+		return "", false
+	}
+	pattern = pattern[2 : len(pattern)-2]
+	var name strings.Builder
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] == '\\' {
+			i++
+			if i == len(pattern) {
+				return "", false
+			}
+			name.WriteByte(pattern[i])
+			continue
+		}
+		if strings.ContainsRune(`.+*?[](){}|^$`, rune(pattern[i])) {
+			return "", false
+		}
+		name.WriteByte(pattern[i])
+	}
+	return name.String(), name.Len() > 0
+}
+
 func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 	query, err := DecodeQuery(payload)
 	if err != nil {
 		return h.finishSimpleError(err)
 	}
+	query = rewritePSQLQuery(query)
 	stmts, err := sql.Parse(query, sql.Postgres)
 	if err != nil {
 		return h.finishSimpleError(sql.NormalizeErrorWithSource(err, query))
@@ -550,12 +650,13 @@ func (h *queryHandler) handleParse(payload []byte) error {
 }
 
 func (h *queryHandler) buildStatement(m ParseMessage) (*pgStatement, error) {
-	stmts, err := sql.Parse(m.Query, sql.Postgres)
+	query := rewritePSQLQuery(m.Query)
+	stmts, err := sql.Parse(query, sql.Postgres)
 	if err != nil {
-		return nil, sql.NormalizeErrorWithSource(err, m.Query)
+		return nil, sql.NormalizeErrorWithSource(err, query)
 	}
 	if len(stmts) == 0 {
-		return &pgStatement{source: m.Query, empty: true}, nil
+		return &pgStatement{source: query, empty: true}, nil
 	}
 	if len(stmts) > 1 {
 		return nil, errs.New("IC3001", "Parse hanya menerima satu pernyataan", nil)
@@ -569,15 +670,15 @@ func (h *queryHandler) buildStatement(m ParseMessage) (*pgStatement, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &pgStatement{source: m.Query, ast: ast, columns: columns}, nil
+		return &pgStatement{source: query, ast: ast, columns: columns}, nil
 	case *sql.SelectStmt, *sql.InsertStmt, *sql.UpdateStmt, *sql.DeleteStmt:
 	default:
 		if len(m.ParamOIDs) != 0 {
 			return nil, errs.New("IC3001", "pernyataan ini tidak menerima parameter", nil)
 		}
-		return &pgStatement{source: m.Query, ast: ast}, nil
+		return &pgStatement{source: query, ast: ast}, nil
 	}
-	ps, err := h.session.Prepare(m.Query, sql.Postgres)
+	ps, err := h.session.Prepare(query, sql.Postgres)
 	if err != nil {
 		return nil, err
 	}
@@ -863,6 +964,53 @@ func (h *queryHandler) executeStatement(ctx context.Context, stmt *pgStatement, 
 		return nil, errs.New("IC3010", "pernyataan tidak menerima parameter", nil)
 	}
 	return h.session.ExecuteSQL(ctx, stmt.source, sql.Postgres)
+}
+
+func rewritePSQLDescription(query string) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
+	normalized := strings.Join(strings.Fields(trimmed), " ")
+	lower := strings.ToLower(normalized)
+	if strings.Contains(lower, "from pg_catalog.pg_class c") && strings.Contains(lower, "c.relchecks") {
+		return `SELECT 0 AS relchecks, 'r' AS relkind, true AS relhasindex, false AS relhasrules, false AS relhastriggers, false AS relrowsecurity, false AS relforcerowsecurity, false AS relhasoids, false AS relispartition, '' AS reloptions, 0 AS reltablespace, '' AS reltype, 'p' AS relpersistence, 'd' AS relreplident, 'heap' AS amname`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_attribute a") && strings.Contains(lower, "a.attnum > 0") {
+		if name, ok := psqlRelationName(lower); ok {
+			return `SELECT column_name AS attname, data_type AS format_type, column_default, (is_nullable = 'NO') AS attnotnull, NULL AS attcollation, '' AS attidentity, '' AS attgenerated FROM information_schema.columns WHERE table_name = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY ordinal_position`, true
+		}
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_policy pol") {
+		return `SELECT NULL AS polname, false AS polpermissive, NULL AS roles, NULL AS qual, NULL AS with_check, 'ALL' AS cmd WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_statistic_ext") {
+		return `SELECT NULL AS oid, NULL AS stxrelid, NULL AS stxnamespace, NULL AS stxname, NULL AS columns, false AS ndist_enabled, false AS deps_enabled, false AS mcv_enabled, 0 AS stxstattarget WHERE false`, true
+	}
+	if strings.Contains(lower, "pg_catalog.pg_relation_is_publishable(") {
+		return `SELECT NULL AS pubname, NULL AS publish_as, NULL AS columns WHERE false`, true
+	}
+	if strings.Contains(lower, "pg_catalog.pg_index i") && strings.Contains(lower, "i.indisprimary") {
+		return `SELECT NULL AS relname, false AS indisprimary, false AS indisunique, false AS indisclustered, false AS indisvalid, NULL AS indexdef, NULL AS constraintdef, 'p' AS contype, false AS condeferrable, false AS condeferred, false AS indisreplident, 0 AS reltablespace WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_class c, pg_catalog.pg_inherits i") && strings.Contains(lower, "where c.oid = i.inhparent") {
+		return `SELECT '' AS relname WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_class c, pg_catalog.pg_inherits i") && strings.Contains(lower, "where c.oid = i.inhrelid") {
+		return `SELECT '' AS relname, 'r' AS relkind, false AS inhdetachpending, NULL AS bound WHERE false`, true
+	}
+	if strings.Contains(lower, "c.oid::pg_catalog.regclass") && strings.Contains(lower, "from pg_catalog.pg_class") {
+		return `SELECT NULL AS oid WHERE false`, true
+	}
+	if strings.Contains(lower, "::pg_catalog.regclass") && strings.Contains(lower, "from pg_catalog.pg_class") {
+		return `SELECT table_name AS oid FROM information_schema.tables WHERE table_name = ''`, true
+	}
+	return query, false
+}
+
+func rewritePSQLQuery(query string) string {
+	query = rewritePSQLTableList(query)
+	if rewritten, ok := rewritePSQLDescription(query); ok {
+		return rewritten
+	}
+	return query
 }
 
 func (h *queryHandler) handleClose(payload []byte) error {

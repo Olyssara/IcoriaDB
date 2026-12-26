@@ -3,6 +3,7 @@ package sql
 import (
 	"bytes"
 	"context"
+	"sort"
 	"strings"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -345,15 +346,26 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 // SetSystemCatalog menyuntikkan tabel virtual baca-saja untuk katalog wire.
 // Satu baris per tabel fisik di `pg_catalog.pg_tables`.
 func (s *Session) SetSystemCatalog(name string, table Table) {
-	if s == nil || s.catalog == nil || name != "pg_catalog.pg_tables" {
+	if s == nil || s.catalog == nil {
 		return
 	}
-	valid := map[string]bool{
-		"schemaname": true, "tablename": true, "tableowner": true,
-		"tablespace": true, "hasindexes": true, "hasrules": true,
+	valid := map[string]DataType{}
+	switch name {
+	case "pg_catalog.pg_tables":
+		valid = map[string]DataType{"schemaname": DataText, "tablename": DataText, "tableowner": DataText, "tablespace": DataText, "hasindexes": DataBool, "hasrules": DataBool}
+	case "information_schema.schemata":
+		valid = map[string]DataType{"catalog_name": DataText, "schema_name": DataText, "schema_owner": DataText}
+	case "information_schema.tables":
+		valid = map[string]DataType{"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "table_type": DataText, "is_insertable_into": DataText, "is_typed": DataText}
+	case "information_schema.columns":
+		valid = map[string]DataType{"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "column_name": DataText, "ordinal_position": DataInt, "column_default": DataText, "is_nullable": DataText, "data_type": DataText, "character_maximum_length": DataInt, "numeric_precision": DataInt, "numeric_scale": DataInt, "udt_catalog": DataText, "udt_schema": DataText, "udt_name": DataText, "is_identity": DataText, "is_generated": DataText}
+	default:
+		return
 	}
 	for _, col := range table.Columns {
-		if !valid[col.Name] || (col.Type.Name != "TEXT" && col.Type.Name != "BOOLEAN") {
+		kind, ok := valid[col.Name]
+		ct, err := columnType(col)
+		if !ok || err != nil || ct.Kind != kind {
 			return
 		}
 		delete(valid, col.Name)
@@ -361,14 +373,21 @@ func (s *Session) SetSystemCatalog(name string, table Table) {
 	if len(valid) != 0 {
 		return
 	}
-	s.systemTables = map[string]virtualTable{name: {table: table}}
+	if s.systemTables == nil {
+		s.systemTables = make(map[string]virtualTable)
+	}
+	s.systemTables[name] = virtualTable{table: table}
+}
+
+func isSystemSchema(name QualifiedName) bool {
+	return len(name) == 2 && (strings.EqualFold(name[0], "pg_catalog") || strings.EqualFold(name[0], "information_schema"))
 }
 
 func (s *Session) virtualTable(name QualifiedName) (Table, bool) {
 	if s == nil || len(name) != 2 {
 		return Table{}, false
 	}
-	if name[0] != "pg_catalog" {
+	if !strings.EqualFold(name[0], "pg_catalog") && !strings.EqualFold(name[0], "information_schema") {
 		return Table{}, false
 	}
 	v, ok := s.systemTables[name[0]+"."+name[1]]
@@ -376,27 +395,149 @@ func (s *Session) virtualTable(name QualifiedName) (Table, bool) {
 }
 
 func (s *Session) systemTableRows(name QualifiedName) [][]Value {
-	if len(name) != 2 || name[0]+"."+name[1] != "pg_catalog.pg_tables" {
+	if s == nil || len(name) != 2 {
 		return nil
 	}
-	v := s.systemTables["pg_catalog.pg_tables"]
-	rows := make([][]Value, 0)
-	for _, physical := range s.catalog.Tables() {
-		values := map[string]Value{
-			"schemaname": NewTextValue(physical.Schema()),
-			"tablename":  NewTextValue(physical.ObjectName()),
-			"tableowner": NewTextValue(""),
-			"tablespace": NullValue(),
-			"hasindexes": NewBoolValue(len(physical.Indexes) > 0),
-			"hasrules":   NewBoolValue(false),
+	key := name[0] + "." + name[1]
+	v, ok := s.systemTables[key]
+	if !ok {
+		return nil
+	}
+	tables := s.catalog.Tables()
+	values := make([]map[string]Value, 0)
+	switch key {
+	case "pg_catalog.pg_tables":
+		for _, table := range tables {
+			values = append(values, map[string]Value{
+				"schemaname": NewTextValue(table.Schema()), "tablename": NewTextValue(table.ObjectName()),
+				"tableowner": NewTextValue(s.runtime.user), "tablespace": NullValue(),
+				"hasindexes": NewBoolValue(len(table.Indexes) > 0), "hasrules": NewBoolValue(false),
+			})
 		}
+	case "information_schema.schemata":
+		schemas := map[string]struct{}{DefaultSchema: {}}
+		for _, table := range tables {
+			schemas[table.Schema()] = struct{}{}
+		}
+		ordered := make([]string, 0, len(schemas))
+		for schema := range schemas {
+			ordered = append(ordered, schema)
+		}
+		sort.Strings(ordered)
+		for _, schema := range ordered {
+			values = append(values, map[string]Value{"catalog_name": NewTextValue(s.runtime.database), "schema_name": NewTextValue(schema), "schema_owner": NewTextValue(s.runtime.user)})
+		}
+	case "information_schema.tables":
+		for _, table := range tables {
+			values = append(values, map[string]Value{
+				"table_catalog": NewTextValue(s.runtime.database), "table_schema": NewTextValue(table.Schema()),
+				"table_name": NewTextValue(table.ObjectName()), "table_type": NewTextValue("BASE TABLE"),
+				"is_insertable_into": NewTextValue("YES"), "is_typed": NewTextValue("NO"),
+			})
+		}
+	case "information_schema.columns":
+		for _, table := range tables {
+			for i, column := range table.Columns {
+				ct, err := columnType(column)
+				if err != nil {
+					continue
+				}
+				dataType, udt := informationSchemaType(column.Type.Name, ct)
+				maximum, precision, scale := NullValue(), NullValue(), NullValue()
+				if ct.Length > 0 {
+					maximum = NewIntValue(int64(ct.Length))
+				}
+				if ct.Precision > 0 {
+					precision, scale = NewIntValue(int64(ct.Precision)), NewIntValue(int64(ct.Scale))
+				}
+				nullable := "YES"
+				if column.NotNull {
+					nullable = "NO"
+				}
+				values = append(values, map[string]Value{
+					"table_catalog": NewTextValue(s.runtime.database), "table_schema": NewTextValue(table.Schema()),
+					"table_name": NewTextValue(table.ObjectName()), "column_name": NewTextValue(column.Name),
+					"ordinal_position": NewIntValue(int64(i + 1)), "column_default": textOrNull(column.Default),
+					"is_nullable": NewTextValue(nullable), "data_type": NewTextValue(dataType),
+					"character_maximum_length": maximum, "numeric_precision": precision, "numeric_scale": scale,
+					"udt_catalog": NewTextValue(s.runtime.database), "udt_schema": NewTextValue("pg_catalog"), "udt_name": NewTextValue(udt),
+					"is_identity": NewTextValue("NO"), "is_generated": NewTextValue("NEVER"),
+				})
+			}
+		}
+	default:
+		return nil
+	}
+	rows := make([][]Value, 0, len(values))
+	for _, record := range values {
 		row := make([]Value, len(v.table.Columns))
 		for i, col := range v.table.Columns {
-			row[i] = values[col.Name]
+			if value, ok := record[col.Name]; ok {
+				row[i] = value
+			} else {
+				row[i] = NullValue()
+			}
+		}
+		for i := range row {
+			cast, err := coerceColumnValue(v.table.Columns[i], row[i])
+			if err != nil {
+				row = nil
+				break
+			}
+			row[i] = cast
+			if v.table.Columns[i].NotNull && row[i].IsNull() {
+				row = nil
+				break
+			}
+		}
+		if row == nil {
+			continue
 		}
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func textOrNull(value string) Value {
+	if value == "" {
+		return NullValue()
+	}
+	return NewTextValue(value)
+}
+
+func informationSchemaType(original string, ct ColumnType) (dataType, udt string) {
+	switch ct.Kind {
+	case DataInt:
+		switch strings.ToUpper(original) {
+		case "SMALLINT":
+			return "smallint", "int2"
+		case "BIGINT":
+			return "bigint", "int8"
+		default:
+			return "integer", "int4"
+		}
+	case DataBool:
+		return "boolean", "bool"
+	case DataText:
+		switch strings.ToUpper(original) {
+		case "CHAR", "CHARACTER":
+			return "character", "bpchar"
+		case "VARCHAR", "CHARACTER VARYING":
+			return "character varying", "varchar"
+		default:
+			return "text", "text"
+		}
+	case DataBytes:
+		return "bytea", "bytea"
+	case DataTimestamp:
+		return "timestamp without time zone", "timestamp"
+	case DataNumeric:
+		return "numeric", "numeric"
+	case DataUUID:
+		return "uuid", "uuid"
+	default:
+		return "unknown", "unknown"
+	}
 }
 
 // binding mendeskripsikan satu binding tabel dalam lingkungan evaluasi.
@@ -571,7 +712,11 @@ func scannedRowsEnv(table Table, b binding, scanned []tableRow) ([]*rowEnv, erro
 
 // scanTable membaca seluruh baris satu tabel menjadi lingkungan evaluasi.
 func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowEnv, error) {
-	if table, ok := s.virtualTable(ref.Name); ok {
+	if isSystemSchema(ref.Name) {
+		table, ok := s.virtualTable(ref.Name)
+		if !ok {
+			return binding{}, nil, errs.New("IC3012", "relasi katalog sistem belum tersedia: "+strings.Join(ref.Name, "."), nil)
+		}
 		if err := ctx.Err(); err != nil {
 			return binding{}, nil, err
 		}
@@ -603,7 +748,11 @@ func (s *Session) scanTable(ctx context.Context, ref TableRef) (binding, []*rowE
 // sekunder bila tersedia dan store mendukung range scan; jika tidak,
 // fallback ke scan penuh tabel. WHERE tetap dievaluasi ulang oleh executor.
 func (s *Session) scanTableWithFilter(ctx context.Context, ref TableRef, where Expr, params []Value) (binding, []*rowEnv, error) {
-	if table, ok := s.virtualTable(ref.Name); ok {
+	if isSystemSchema(ref.Name) {
+		table, ok := s.virtualTable(ref.Name)
+		if !ok {
+			return binding{}, nil, errs.New("IC3012", "relasi katalog sistem belum tersedia: "+strings.Join(ref.Name, "."), nil)
+		}
 		if err := ctx.Err(); err != nil {
 			return binding{}, nil, err
 		}

@@ -5,9 +5,8 @@ ini adalah **handshake** (StartupMessage 3.0, SSLRequest/GSSENCRequest,
 CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
 Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
-teks/biner), serta **pemetaan SQLSTATE** seluruh kode error katalog. CancelRequest
-nyata, portal cursor, pernyataan transaksi SQL, dan TLS PQC menyusul pada item
-Fase 5 berikutnya.
+teks/biner), **pemetaan SQLSTATE**, serta listener TLS 1.3 hybrid opsional.
+CancelRequest nyata, portal cursor, dan pernyataan transaksi SQL belum tersedia.
 
 ## 1. Framing pesan
 
@@ -49,7 +48,8 @@ StartupMessage, maksimal empat permintaan negosiasi:
    membungkus koneksi TLS, lalu melanjutkan membaca StartupMessage di atas
    koneksi hasil upgrade. Hook mengembalikan hash `tls-server-end-point`
    (RFC 5929) untuk SCRAM-SHA-256-PLUS; hash kosong berarti PLUS tidak
-   ditawarkan. Implementasi TLS mengikuti item Fase 5 terpisah.
+   ditawarkan. Listener CLI memakai TLS 1.3; `--require-pq` mewajibkan
+   X25519MLKEM768 dan SCRAM-SHA-256-PLUS.
 2. **GSSENCRequest** — selalu dijawab `N` (GSS tidak didukung).
 3. **CancelRequest** — divalidasi panjangnya lalu `Accept` mengembalikan
    `pg.ErrCancelRequest` tanpa menulis respons, sesuai protokol PostgreSQL.
@@ -472,8 +472,11 @@ text/CSV/binary.
 
 Belum termasuk: CancelRequest nyata, portal cursor dengan
 `DECLARE`/`FETCH`, pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`),
-`pg_catalog`/`information_schema`, TLS 1.3 hybrid X25519MLKEM768 dan
-`tls.require_pq`, sertifikat self-signed otomatis, batas waktu baca/tulis
-koneksi, rate limit login, RBAC. Lihat
+katalog PostgreSQL luas (tersedia hanya `pg_catalog.pg_tables` dan
+`information_schema.schemata/tables/columns`; rewrite wire terbatas membuat
+`psql \\dt` dan `psql \\d <tabel>` bekerja untuk pola query yang diuji,
+tetapi `\\d+`/`\\l` dan katalog umum belum tersedia), batas waktu baca/tulis koneksi,
+rate limit login, RBAC. Perintah meta `psql` `\\d+`/`\\l` belum kompatibel;
+`\\d` biasa dan `\\dt` hanya diuji untuk pola dasar. Lihat
 [DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046 dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).

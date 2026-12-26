@@ -9,7 +9,7 @@
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha — rilis 0.1 (engine KV embedded).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik dan pgx TLS hybrid wajib, termasuk fungsi info sesi dan `SHOW`/`SET` terbatas. `pg_catalog.pg_tables` tersedia; `information_schema` dan protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
+**Status: pre-alpha — rilis 0.1 (engine KV embedded).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik, pgx TLS hybrid wajib, dan `pgbench` smoke, termasuk fungsi sesi serta `SHOW`/`SET` terbatas. Tersedia `pg_catalog.pg_tables` dan subset baca-saja `information_schema.schemata/tables/columns`; query katalog internal `psql` seperti `\d`/`\dt` belum didukung. Protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
 
 ## Mengapa IcoriaDB
 
