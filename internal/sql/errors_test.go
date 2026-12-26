@@ -98,7 +98,8 @@ func TestNormalizeError_parseDenganPosisiKarakter(t *testing.T) {
 func TestNormalizeError_mempertahankanKodeYangAda(t *testing.T) {
 	base := errs.New("IC3012", "fitur uji", errors.New("penyebab"))
 	got := NormalizeError(base)
-	if gotErr, ok := got.(*errs.Error); !ok || gotErr != base {
+	var same *errs.Error
+	if !errors.As(got, &same) || same != base {
 		t.Fatalf("error *errs.Error harus dikembalikan apa adanya: %T", got)
 	}
 
