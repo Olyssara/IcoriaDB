@@ -237,8 +237,3 @@ func errorResponseFields(err error) errorResponseInfo {
 	}
 	return out
 }
-
-func errorFields(err error) (sqlstate, message string) {
-	fields := errorResponseFields(err)
-	return fields.sqlstate, fields.message
-}
