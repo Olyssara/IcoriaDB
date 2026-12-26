@@ -203,6 +203,11 @@ func tableCopyColumns(table Table, idxs []int) ([]ResultColumn, error) {
 // DescribeCopy mengembalikan metadata kolom yang terlibat dalam COPY: kolom
 // target untuk COPY FROM atau kolom hasil untuk COPY TO.
 func (s *Session) DescribeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
+	cols, err := s.describeCopy(stmt)
+	return cols, NormalizeError(err)
+}
+
+func (s *Session) describeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}
@@ -228,6 +233,11 @@ func (s *Session) DescribeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
 // DEFAULT; NULL eksplisit tetap NULL. Bila satu baris gagal divalidasi tidak
 // ada baris yang ditulis.
 func (s *Session) CopyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (int64, error) {
+	n, err := s.copyFrom(ctx, stmt, data)
+	return n, NormalizeError(err)
+}
+
+func (s *Session) copyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (int64, error) {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return 0, errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}
@@ -317,6 +327,11 @@ func (s *Session) CopyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (in
 // CopyTo mengeksekusi sumber COPY TO (tabel atau SELECT) dan mengembalikan
 // metadata kolom beserta barisnya untuk diserialisasi lapisan protokol.
 func (s *Session) CopyTo(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, error) {
+	res, err := s.copyTo(ctx, stmt)
+	return res, NormalizeError(err)
+}
+
+func (s *Session) copyTo(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, error) {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}

@@ -1,9 +1,10 @@
 // Package pg mengimplementasikan lapisan wire protocol PostgreSQL v3.
 //
 // Cakupan saat ini: framing pesan, startup/SSLRequest/GSSENCRequest,
-// CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS, serta Simple
-// dan Extended Query dengan pipelining. COPY, pemetaan SQLSTATE penuh, TLS
-// PQC, dan subset katalog sistem menyusul pada item TODO Fase 5 berikutnya.
+// CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS, Simple dan
+// Extended Query dengan pipelining, COPY IN/OUT, serta pemetaan error ke
+// SQLSTATE. TLS PQC dan subset katalog sistem menyusul pada item TODO Fase 5
+// berikutnya.
 package pg
 
 import (
@@ -11,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/sql"
 )
 
 // MsgType adalah byte tipe pesan protokol PostgreSQL v3.
@@ -176,14 +179,27 @@ func WriteQueryError(w io.Writer, err error) error {
 }
 
 func writeErrorResponse(w io.Writer, err error, severity string) error {
-	sqlstate, msg := errorFields(err)
-	payload := make([]byte, 0, 32+len(msg))
+	fields := errorResponseFields(err)
+	payload := make([]byte, 0, 48+len(fields.message)+len(fields.hint))
 	payload = appendField(payload, 'S', severity)
 	payload = appendField(payload, 'V', severity)
-	payload = appendField(payload, 'C', sqlstate)
-	payload = appendField(payload, 'M', msg)
+	payload = appendField(payload, 'C', fields.sqlstate)
+	payload = appendField(payload, 'M', fields.message)
+	if fields.hint != "" {
+		payload = appendField(payload, 'H', fields.hint)
+	}
+	if fields.position > 0 {
+		payload = appendField(payload, 'P', strconv.Itoa(fields.position))
+	}
 	payload = append(payload, 0)
 	return WriteMessage(w, MsgErrorResponse, payload)
+}
+
+type errorResponseInfo struct {
+	sqlstate string
+	message  string
+	hint     string
+	position int
 }
 
 func appendField(buf []byte, field byte, value string) []byte {
@@ -192,25 +208,37 @@ func appendField(buf []byte, field byte, value string) []byte {
 	return append(buf, 0)
 }
 
-func errorFields(err error) (sqlstate, message string) {
+// errorResponseFields memetakan error ke field ErrorResponse yang aman
+// dikirim ke klien. Hanya C/M/H/P yang diisi; Detail dan Cause internal
+// tidak pernah dikirim.
+func errorResponseFields(err error) errorResponseInfo {
+	err = sql.NormalizeError(err)
+	var out errorResponseInfo
 	var ie *errs.Error
 	if errors.As(err, &ie) {
-		sqlstate = ie.SQLState
-		message = ie.Message
+		out.sqlstate = ie.SQLState
+		out.message = ie.Message
+		out.hint = ie.Hint
+		out.position = ie.Position
 		if def, ok := errs.Get(ie.Code); ok {
-			if sqlstate == "" {
-				sqlstate = def.SQLState
+			if out.sqlstate == "" {
+				out.sqlstate = def.SQLState
 			}
-			if message == "" {
-				message = def.Msg
+			if out.message == "" {
+				out.message = def.Msg
 			}
 		}
 	}
-	if sqlstate == "" {
-		sqlstate = "XX000"
+	if out.sqlstate == "" {
+		out.sqlstate = "XX000"
 	}
-	if message == "" {
-		message = "kesalahan internal"
+	if out.message == "" {
+		out.message = "kesalahan internal"
 	}
-	return sqlstate, message
+	return out
+}
+
+func errorFields(err error) (sqlstate, message string) {
+	fields := errorResponseFields(err)
+	return fields.sqlstate, fields.message
 }

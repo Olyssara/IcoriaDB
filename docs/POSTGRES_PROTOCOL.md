@@ -5,8 +5,9 @@ ini adalah **handshake** (StartupMessage 3.0, SSLRequest/GSSENCRequest,
 CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
 Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
-teks/biner). Pemetaan SQLSTATE penuh, CancelRequest nyata, dan TLS PQC
-menyusul pada item Fase 5 berikutnya.
+teks/biner), serta **pemetaan SQLSTATE** seluruh kode error katalog. CancelRequest
+nyata, portal cursor, pernyataan transaksi SQL, dan TLS PQC menyusul pada item
+Fase 5 berikutnya.
 
 ## 1. Framing pesan
 
@@ -319,33 +320,97 @@ harus UTF-8 valid; nilai teks parameter yang tidak dapat di-parse untuk tipe
 tujuan menghasilkan `IC3010` (`22P02`). Decoder numeric biner menolak
 `ndigits`/`dscale`/panjang tidak konsisten (`IC3010`).
 
-## 6. ErrorResponse
+## 6. ErrorResponse dan pemetaan SQLSTATE
 
 Error handshake/protokol fatal dan error query dikirim sebagai
 `ErrorResponse` (`E`) dengan field `S`/`V` sesuai tingkat keparahan
 (`FATAL` untuk kegagalan handshake/koneksi, `ERROR` untuk kegagalan query),
-`C=<SQLSTATE>`, `M=<pesan aman>`, dan terminator NUL. Detail internal
-(`errs.Error.Detail`) dan `Cause` tidak pernah dikirim kecuali pesan error
-yang aman bagi pengguna. Pemetaan kode utama:
+`C=<SQLSTATE>`, `M=<pesan aman>`, dan terminator NUL. Bila tersedia,
+`ErrorResponse` juga menyertakan `H=<hint>` dan `P=<posisi>`; `P` adalah
+indeks karakter 1-based di dalam teks query (bukan offset byte) dan dihitung
+dari `*sql.ParseError`. Detail internal (`errs.Error.Detail`) dan `Cause`
+tidak pernah dikirim; field `D` tidak dipakai.
+
+Semua error dinormalisasi oleh `sql.NormalizeError`/
+`sql.NormalizeErrorWithSource` (`internal/sql/errors.go`) sebelum dikirim dan
+pada batas API publik `Session` (`ExecuteSQL`, `Execute`, `Prepare`,
+`PreparedStatement.Execute`, `Describe`, `DescribeCopy`, `CopyFrom`,
+`CopyTo`) serta `Catalog` (`OpenCatalog`, `ApplyDDL`):
+
+- `*errs.Error` yang sudah ada (langsung atau dibungkus `%w`) dipertahankan
+  beserta `Cause`-nya sehingga `errors.Is`/`errs.Is` tetap bekerja.
+- `*sql.ParseError` → `IC3001` (`42601`) dengan `P` posisi karakter dan `H`.
+- `context.Canceled` → `IC3013` (`57014`), `context.DeadlineExceeded` →
+  `IC3014` (`57014`).
+- Sentinel `internal/txn`: `ErrWriteConflict`/`ErrSerializationFailure` →
+  `IC2001` (`40001`), `ErrDeadlock` → `IC2002` (`40P01`),
+  `ErrLockNotAvailable`/`ErrLockSkipped` → `IC2003` (`55P03`),
+  `ErrTxnTooLarge` → `IC2004` (`54000`), `ErrTxnExpired` → `IC2005`
+  (`25006`), `ErrTxnClosed` → `IC2008` (`25000`), `ErrInvalidIsolation` →
+  `IC3010` (`22P02`), `ErrUnsupportedIsolation` → `IC3012` (`0A000`),
+  `ErrSavepointNotFound`/`mvcc.ErrNotFound` → `IC3002` (`42P01`),
+  `ErrEmptySavepointName`/`ErrEmptyKey`/`ErrInvalidLockOwner`/
+  `ErrInvalidLockMode`/`ErrInvalidLimits` → `IC3001` (`42601`). Jalur
+  penguncian SQL tetap memetakan transaksi kedaluwarsa pada
+  `SELECT ... FOR UPDATE/SHARE` ke `IC2008` agar perilaku ADR-0042 terjaga.
+- Sentinel `kv`: `ErrCorruption` → `IC1001` (`XX001`), `ErrIO` → `IC1004`
+  (`53100`), `ErrClosed`/`ErrLocked` → `IC4002` (`08006`),
+  `ErrWriteStall` → `IC6003` (`53400`); bila error KV membawa kode rinci di
+  dalam dua `%w` (`IC1002`/`IC1003`/`IC4002`/`IC6003`), kode rinci itu yang
+  dipakai.
+- Error non-katalog yang tidak dikenali dipetakan ke `IC1000` (`XX000`)
+  dengan `M="kesalahan internal"` tanpa membocorkan pesan aslinya.
+
+Pemetaan lengkap kode katalog:
 
 | Kode | SQLSTATE | Kondisi |
 |---|---|---|
-| `IC3001` | `42601` | parse SQL gagal, parameter tak terduga |
-| `IC3002` | `42P01` | tabel/statement/portal tidak ada |
+| `IC1000` | `XX000` | kesalahan internal tak terduga |
+| `IC1001` | `XX001` | WAL/data korup |
+| `IC1002` | `XX001` | checksum blok gagal |
+| `IC1003` | `XX001` | manifest/katalog/baris/indeks korup |
+| `IC1004` | `53100` | ruang disk habis / kesalahan I/O |
+| `IC1006` | `XX000` | data dibuat versi lebih baru |
+| `IC2001` | `40001` | konflik tulis-menulis / kegagalan serialisasi |
+| `IC2002` | `40P01` | deadlock terdeteksi |
+| `IC2003` | `55P03` | kunci tidak tersedia (`NOWAIT`/timeout) |
+| `IC2004` | `54000` | transaksi terlalu besar / batas ukuran |
+| `IC2005` | `25006` | transaksi melebihi `max_txn_age` |
+| `IC2006` | `25006` | tulis pada transaksi/replika read-only |
+| `IC2007` | `54000` | batas debt flush terlampaui |
+| `IC2008` | `25000` | transaksi tidak aktif/tertutup |
+| `IC3001` | `42601` | parse SQL gagal, argumen/sintaks tidak valid |
+| `IC3002` | `42P01` | tabel/statement/portal/savepoint/kunci tidak ada |
 | `IC3003` | `42703` | kolom tidak ada |
-| `IC3004` | `42P07` | nama statement/portal sudah ada |
-| `IC3005`–`IC3008` | `23505`/`23503`/`23502`/`23514` | pelanggaran constraint |
+| `IC3004` | `42P07` | tabel/statement/portal sudah ada |
+| `IC3005` | `23505` | pelanggaran unique/primary key |
+| `IC3006` | `23503` | pelanggaran foreign key |
+| `IC3007` | `23502` | pelanggaran not null |
+| `IC3008` | `23514` | pelanggaran check |
 | `IC3009` | `22012` | pembagian dengan nol |
-| `IC3010` | `22P02` | nilai/parameter tidak valid |
+| `IC3010` | `22P02` | representasi teks/parameter/nilai tidak valid |
 | `IC3011` | `22003` | numerik di luar rentang |
 | `IC3012` | `0A000` | fitur belum didukung |
-| `IC3013`/`IC3014` | `57014` | query dibatalkan/statement timeout |
+| `IC3013` | `57014` | query dibatalkan |
+| `IC3014` | `57014` | statement timeout |
+| `IC3015` | `54001` | query terlalu kompleks |
 | `IC4001` | `08P01` | pelanggaran protokol/format pesan |
-| `IC4002` | `08006` | I/O atau upgrade TLS gagal |
-| `IC5001` | `28P01` | proof SCRAM salah (termasuk pengguna tak dikenal) |
-| `IC5002` | `28000` | parameter user hilang, mekanisme/channel binding tidak sah, konfigurasi auth buruk |
-| `IC6002` | `53200` | batas data COPY 64 MiB atau anggaran memori tercapai |
+| `IC4002` | `08006` | I/O, koneksi, atau database tertutup/terkunci |
+| `IC4003` | `25P03` | timeout idle dalam transaksi |
+| `IC5001` | `28P01` | proof SCRAM/kata sandi salah |
+| `IC5002` | `28000` | autentikasi gagal/konfigurasi auth buruk |
+| `IC5003` | `42501` | hak tidak cukup |
+| `IC5004` | `28000` | akun terkunci |
+| `IC6001` | `53300` | terlalu banyak koneksi |
+| `IC6002` | `53200` | anggaran memori / batas data COPY 64 MiB |
+| `IC6003` | `53400` | timeout write stall |
+| `IC7001` | `XX001` | verifikasi AEAD gagal |
 | `IC7002` | `58030` | kunci/KDF tidak tersedia |
+| `IC7003` | `08004` | klien tidak mendukung PQC untuk profil high |
+| `IC7004` | `XX001` | tanda tangan tidak valid |
+| `IC8001` | `25006` | bukan leader |
+| `IC8002` | `57P03` | lag replika melebihi batas |
+| `IC9001` | `XX001` | verifikasi backup gagal |
 
 Error I/O/EOF tidak diikuti ErrorResponse karena koneksi sudah tidak dapat
 dipercaya. Pemanggil tetap bertanggung jawab menutup koneksi setelah
@@ -400,6 +465,6 @@ Belum termasuk: CancelRequest nyata, portal cursor dengan
 `DECLARE`/`FETCH`, pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`),
 `pg_catalog`/`information_schema`, TLS 1.3 hybrid X25519MLKEM768 dan
 `tls.require_pq`, sertifikat self-signed otomatis, batas waktu baca/tulis
-koneksi, rate limit login, RBAC, serta pemetaan SQLSTATE seluruh kode SQL.
-Lihat [DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045 dan
+koneksi, rate limit login, RBAC. Lihat
+[DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046 dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).

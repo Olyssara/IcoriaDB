@@ -46,6 +46,11 @@ func (p *PreparedStatement) DescribeWithParameterTypes(paramTypes []ColumnType) 
 // mengeksekusinya. Dipakai Simple Query untuk mengisi RowDescription secara
 // statis meskipun hasil tidak memiliki baris.
 func (s *Session) Describe(stmt Statement) ([]ResultColumn, error) {
+	cols, err := s.describe(stmt)
+	return cols, NormalizeError(err)
+}
+
+func (s *Session) describe(stmt Statement) ([]ResultColumn, error) {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}

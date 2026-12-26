@@ -64,6 +64,7 @@ func (e *Error) Unwrap() error { return e.Cause }
 
 // catalog diambil dari tabel "Pemetaan utama" docs/ERRORS.md.
 var catalog = map[string]Def{
+	"IC1000": {"IC1000", "XX000", 1105, No, "kesalahan internal"},
 	"IC1001": {"IC1001", "XX001", 1030, No, "wal korup"},
 	"IC1002": {"IC1002", "XX001", 1030, No, "checksum blok gagal"},
 	"IC1003": {"IC1003", "XX001", 1030, No, "manifest korup"},

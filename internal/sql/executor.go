@@ -96,7 +96,7 @@ func (s *Session) Transaction() *txn.Txn {
 func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (*Result, error) {
 	stmts, err := Parse(src, dialect)
 	if err != nil {
-		return nil, err
+		return nil, NormalizeErrorWithSource(err, src)
 	}
 	if len(stmts) == 0 {
 		return nil, errs.New("IC3001", "tidak ada pernyataan SQL", nil)
@@ -104,14 +104,22 @@ func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (
 	if len(stmts) > 1 {
 		return nil, errs.New("IC3012", "ExecuteSQL hanya menerima satu pernyataan", nil)
 	}
-	return s.executeStmt(ctx, stmts[0], nil, dialect)
+	res, err := s.executeStmt(ctx, stmts[0], nil, dialect)
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return res, nil
 }
 
 // Execute mengeksekusi pernyataan yang didukung executor: SELECT, DML
 // INSERT/UPDATE/DELETE, DDL CREATE/DROP, serta PREPARE/EXECUTE/DEALLOCATE.
 // Untuk pernyataan berparameter gunakan Session.Prepare atau EXECUTE SQL.
 func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) {
-	return s.executeStmt(ctx, stmt, nil, Postgres)
+	res, err := s.executeStmt(ctx, stmt, nil, Postgres)
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return res, nil
 }
 
 func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Value, dialect Dialect) (*Result, error) {

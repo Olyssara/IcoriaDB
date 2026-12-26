@@ -143,3 +143,28 @@ serta COPY IN/OUT text/CSV/binary dan batas/error terkait. Metadata hasil
 (`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
 `Session.Describe`) diuji di `internal/sql/describe_test.go`. Rincian protokol
 ada di [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).
+
+## Pemetaan SQLSTATE
+
+`internal/errs/errs_test.go` memverifikasi katalog `ICxxxx` termasuk kode
+internal umum `IC1000` (`XX000`) dan fallback kode tak dikenal.
+`internal/sql/errors_test.go` menguji `NormalizeError`/
+`NormalizeErrorWithSource` secara table-driven untuk seluruh sentinel
+`internal/txn`, `kv`, `mvcc`, `context.Canceled`/`DeadlineExceeded`, serta
+`*sql.ParseError`: kode/SQLSTATE, posisi karakter 1-based dengan sumber UTF-8
+multibyte dan fallback offset byte, `Hint`, preservasi kode `*errs.Error`
+langsung/terbungkus maupun kode rinci dalam rantai error `kv`, fallback
+`IC1000` yang tidak membocorkan pesan/cause, dan normalisasi entry point
+`Session` (`ExecuteSQL` pada context batal, kegagalan store, dan parse error).
+`internal/wire/pg/protocol_test.go` menguji field `H`/`P` pada
+`ErrorResponse`, tidak adanya field `D`/detail internal, serta pemetaan
+`WriteQueryError` untuk context, konflik tulis/serialisasi, deadlock, kunci,
+transaksi kedaluwarsa/tertutup/terlalu besar, store tertutup, write stall,
+dan error tak dikenal. `internal/wire/pg/query_test.go` menguji pemetaan
+SQLSTATE end-to-end lewat koneksi in-memory untuk parse (`42601` dengan `P`/`H`
+termasuk UTF-8 multibyte pada Simple dan Extended Query), tabel/kolom tidak
+ada (`42P01`/`42703`), pelanggaran constraint (`23505`), pembagian nol
+(`22012`), cast tidak valid (`22P02`), overflow (`22003`), fitur belum
+didukung (`0A000`), serta store tertutup (`08006`) dengan pemulihan koneksi
+setelah seluruh error. Rincian ada di
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).

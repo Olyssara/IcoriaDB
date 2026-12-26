@@ -58,6 +58,13 @@ func TestErrs_kodeTakDikenal_fallbackGenerik(t *testing.T) {
 	}
 }
 
+func TestErrs_kodeInternalUmum(t *testing.T) {
+	d, ok := Get("IC1000")
+	if !ok || d.SQLState != "XX000" || d.Msg != "kesalahan internal" {
+		t.Fatalf("definisi IC1000 = %+v, %t", d, ok)
+	}
+}
+
 func TestErrs_wrapNil_nil(t *testing.T) {
 	if Wrap(nil, "IC1004", "") != nil {
 		t.Fatal("wrap nil harus nil")

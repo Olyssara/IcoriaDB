@@ -301,3 +301,56 @@ COPY IN/OUT, CopyFail/data rusak/pesan fatal, multi-statement/pipelining,
 penolakan Extended, codec pesan/chunking, perluasan `FuzzQueryDecoder`, dan
 `-race`. Lihat [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0046: Normalisasi error dan pemetaan SQLSTATE di `internal/sql` dan `internal/wire/pg`
+
+**Diterima.** Semua error yang keluar dari batas API publik SQL dinormalisasi
+oleh `sql.NormalizeError`/`sql.NormalizeErrorWithSource`
+(`internal/sql/errors.go`) menjadi `*errs.Error` dengan kode `ICxxxx` dan
+SQLSTATE yang stabil. Entry point yang dinormalisasi adalah `Session`
+(`ExecuteSQL`, `Execute`, `Prepare`, `PreparedStatement.Execute`, `Describe`,
+`DescribeCopy`, `CopyFrom`, `CopyTo`) serta `Catalog` (`OpenCatalog`,
+`ApplyDDL`). `*errs.Error` yang sudah ada (langsung atau dalam rantai `%w`)
+dipertahankan apa adanya; `Cause` selalu dipertahankan sehingga
+`errors.Is`/`errs.Is` tetap menjangkau error asli, termasuk kegagalan injeksi
+store dan `context.Canceled`.
+
+`*sql.ParseError` dipetakan ke `IC3001` (`42601`) dengan `Hint` dan
+`Position` karakter 1-based di dalam sumber SQL (`utf8.RuneCountInString`
+atas prefix sampai offset, fallback offset+1 bila sumber kosong).
+`context.Canceled`/`DeadlineExceeded` dipetakan ke `IC3013`/`IC3014`
+(`57014`). Sentinel `internal/txn` dipetakan ke `IC2001` (`40001`) untuk
+konflik tulis/serialisasi, `IC2002` (`40P01`) deadlock, `IC2003` (`55P03`)
+kunci tidak tersedia/dilewati, `IC2004` (`54000`) transaksi terlalu besar,
+`IC2005` (`25006`) transaksi kedaluwarsa, `IC2008` (`25000`) transaksi
+tertutup, `IC3010` (`22P02`) isolasi tidak dikenal, `IC3012` (`0A000`)
+isolasi belum didukung, `IC3002` (`42P01`) savepoint/key tidak ditemukan,
+serta `IC3001` (`42601`) untuk argumen tidak valid. Jalur penguncian SQL
+(`mapSelectLockError`) tetap memetakan transaksi kedaluwarsa pada
+`SELECT ... FOR UPDATE/SHARE` ke `IC2008` sesuai ADR-0042. Sentinel `kv`
+dipetakan ke `IC1001` (`XX001`) korupsi, `IC1004` (`53100`) I/O,
+`IC4002` (`08006`) tertutup/terkunci, dan `IC6003` (`53400`) write stall;
+bila rantai error membawa `*errs.Error` rinci (mis. `IC1002`/`IC1003`), kode
+rinci itu yang dipertahankan. Error non-katalog yang tidak dikenali
+dipetakan ke kode baru `IC1000` (`XX000`, pesan "kesalahan internal") tanpa
+membocorkan pesan aslinya; fallback `IC3001` pada `normalizeQueryError`
+dihapus. `normalizeQueryError` di wire menjadi delegasi ke
+`sql.NormalizeError`.
+
+`ErrorResponse` (`internal/wire/pg/protocol.go`) kini mengirim field
+opsional `H` (`errs.Error.Hint`) dan `P` (`errs.Error.Position`) selain
+`S`/`V`/`C`/`M`; `Detail` dan `Cause` tetap tidak pernah dikirim dan field
+`D` tidak dipakai. Parse error Simple Query memakai
+`NormalizeErrorWithSource(err, query)`, sedangkan Extended Query `Parse`
+memakai sumber pesan Parse sehingga posisi `P` dihitung dalam karakter, bukan
+byte, dan konsisten untuk sumber UTF-8 multibyte.
+
+Keputusan ini tidak mengubah format on-disk maupun dependency. Uji mencakup
+table-driven seluruh sentinel `txn`/`kv`/`mvcc`/context, `ParseError` dengan
+karakter multibyte dan fallback posisi, preservasi kode `*errs.Error` dan
+rantai `Cause`, fallback `IC1000` yang aman, normalisasi entry point
+`Session`/`Catalog`, field `H`/`P` tanpa `D`/detail internal, pemetaan wire
+end-to-end untuk parse/constraint/txn-lock/COPY/store tertutup, serta
+koneksi yang tetap hidup setelah error. Lihat
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) dan
+[TESTING_QUALITY.md](TESTING_QUALITY.md).
