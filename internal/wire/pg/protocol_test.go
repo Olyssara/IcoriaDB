@@ -2,12 +2,15 @@ package pg
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
+	"github.com/Olyssara/IcoriaDB/kv"
 )
 
 func startupPacket(t *testing.T, params ...Param) []byte {
@@ -219,6 +222,69 @@ func TestProtocol_writeErrorAman(t *testing.T) {
 	fields = decodeErrorFields(t, msg.Payload)
 	if fields['C'] != "XX000" || strings.Contains(fields['M'], "rahasia") {
 		t.Fatalf("fields fallback = %v", fields)
+	}
+}
+
+func TestProtocol_writeErrorHintPositionTanpaDetail(t *testing.T) {
+	var buf bytes.Buffer
+	ie := errs.New("IC3001", "detail internal rahasia", errors.New("cause internal"))
+	ie.Hint = "periksa sintaks SQL"
+	ie.Position = 7
+	if err := WriteQueryError(&buf, ie); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := ReadMessage(&buf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := decodeErrorFields(t, msg.Payload)
+	if fields['S'] != "ERROR" || fields['C'] != "42601" || fields['M'] != "kesalahan sintaks" {
+		t.Fatalf("fields = %v", fields)
+	}
+	if fields['H'] != "periksa sintaks SQL" || fields['P'] != "7" {
+		t.Fatalf("hint/position = %v", fields)
+	}
+	if fields['D'] != "" || strings.Contains(fields['M'], "rahasia") || strings.Contains(fields['M'], "cause") {
+		t.Fatalf("detail internal bocor: %v", fields)
+	}
+}
+
+func TestProtocol_writeQueryErrorMemetakanSentinel(t *testing.T) {
+	cases := []struct {
+		name  string
+		err   error
+		state string
+		msg   string
+	}{
+		{"context batal", context.Canceled, "57014", "query dibatalkan"},
+		{"write conflict", txn.ErrWriteConflict, "40001", "ulangi transaksi"},
+		{"serialization", txn.ErrSerializationFailure, "40001", "ulangi transaksi"},
+		{"deadlock", txn.ErrDeadlock, "40P01", "deadlock terdeteksi"},
+		{"lock timeout", txn.ErrLockNotAvailable, "55P03", "timeout kunci"},
+		{"txn terlalu besar", txn.ErrTxnTooLarge, "54000", "transaksi terlalu besar"},
+		{"txn tertutup", txn.ErrTxnClosed, "25000", "transaksi tidak aktif"},
+		{"kv tertutup", kv.ErrClosed, "08006", "koneksi gagal"},
+		{"kv write stall", kv.ErrWriteStall, "53400", "timeout write stall"},
+		{"tak dikenal", errors.New("rahasia"), "XX000", "kesalahan internal"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := WriteQueryError(&buf, tc.err); err != nil {
+				t.Fatal(err)
+			}
+			msg, err := ReadMessage(&buf, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := decodeErrorFields(t, msg.Payload)
+			if fields['S'] != "ERROR" || fields['C'] != tc.state || fields['M'] != tc.msg {
+				t.Fatalf("fields = %v, mau C=%s M=%q", fields, tc.state, tc.msg)
+			}
+			if strings.Contains(fields['M'], "rahasia") {
+				t.Fatalf("pesan tidak aman: %q", fields['M'])
+			}
+		})
 	}
 }
 

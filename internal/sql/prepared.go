@@ -39,7 +39,7 @@ func (s *Session) Prepare(src string, dialect Dialect) (*PreparedStatement, erro
 	}
 	stmts, err := Parse(src, dialect)
 	if err != nil {
-		return nil, err
+		return nil, NormalizeErrorWithSource(err, src)
 	}
 	if len(stmts) == 0 {
 		return nil, errs.New("IC3001", "tidak ada pernyataan SQL", nil)
@@ -47,7 +47,11 @@ func (s *Session) Prepare(src string, dialect Dialect) (*PreparedStatement, erro
 	if len(stmts) > 1 {
 		return nil, errs.New("IC3012", "Prepare hanya menerima satu pernyataan", nil)
 	}
-	return newPreparedStatement(s, dialect, src, stmts[0], nil)
+	ps, err := newPreparedStatement(s, dialect, src, stmts[0], nil)
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return ps, nil
 }
 
 func newPreparedStatement(s *Session, dialect Dialect, src string, stmt Statement, types []TypeName) (*PreparedStatement, error) {
@@ -130,7 +134,7 @@ func (p *PreparedStatement) Execute(ctx context.Context, params ...Value) (*Resu
 		return nil, errs.New("IC2004", "prepared statement belum diinisialisasi", nil)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, NormalizeError(err)
 	}
 	if len(params) != p.paramCount {
 		return nil, errs.New("IC3010", fmt.Sprintf("jumlah parameter tidak cocok: diberi %d, perlu %d", len(params), p.paramCount), nil)
@@ -140,14 +144,18 @@ func (p *PreparedStatement) Execute(ctx context.Context, params ...Value) (*Resu
 		if len(p.paramTypes) > 0 {
 			cv, err := CastValue(v, p.paramTypes[i])
 			if err != nil {
-				return nil, fmt.Errorf("parameter $%d: %w", i+1, err)
+				return nil, NormalizeError(fmt.Errorf("parameter $%d: %w", i+1, err))
 			}
 			bound[i] = cv
 			continue
 		}
 		bound[i] = v.Clone()
 	}
-	return p.session.executeStmt(ctx, p.stmt, bound, p.dialect)
+	res, err := p.session.executeStmt(ctx, p.stmt, bound, p.dialect)
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return res, nil
 }
 
 func (s *Session) execPrepare(ctx context.Context, stmt *PrepareStmt, dialect Dialect) (*Result, error) {

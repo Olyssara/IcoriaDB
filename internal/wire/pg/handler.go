@@ -238,24 +238,7 @@ func wrapWriteErr(err error) error {
 }
 
 func normalizeQueryError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ie *errs.Error
-	if errors.As(err, &ie) {
-		return err
-	}
-	var pe *sql.ParseError
-	if errors.As(err, &pe) {
-		return errs.Wrap(err, "IC3001", "parse SQL gagal")
-	}
-	if errors.Is(err, context.Canceled) {
-		return errs.Wrap(err, "IC3013", "query dibatalkan")
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errs.Wrap(err, "IC3014", "statement timeout")
-	}
-	return errs.Wrap(err, "IC3001", "kesalahan SQL")
+	return sql.NormalizeError(err)
 }
 
 func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
@@ -265,7 +248,7 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 	}
 	stmts, err := sql.Parse(query, sql.Postgres)
 	if err != nil {
-		return h.finishSimpleError(err)
+		return h.finishSimpleError(sql.NormalizeErrorWithSource(err, query))
 	}
 	if len(stmts) == 0 {
 		if werr := wrapWriteErr(writeEmptyQueryResponse(h.w)); werr != nil {
@@ -521,7 +504,7 @@ func (h *queryHandler) handleParse(payload []byte) error {
 func (h *queryHandler) buildStatement(m ParseMessage) (*pgStatement, error) {
 	stmts, err := sql.Parse(m.Query, sql.Postgres)
 	if err != nil {
-		return nil, err
+		return nil, sql.NormalizeErrorWithSource(err, m.Query)
 	}
 	if len(stmts) == 0 {
 		return &pgStatement{source: m.Query, empty: true}, nil

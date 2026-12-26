@@ -214,14 +214,14 @@ func OpenCatalog(store Store) (*Catalog, error) {
 	c := &Catalog{store: store, state: newCatalogState()}
 	raw, found, err := store.Get(CatalogKey())
 	if err != nil {
-		return nil, fmt.Errorf("sql: baca katalog: %w", err)
+		return nil, NormalizeError(fmt.Errorf("sql: baca katalog: %w", err))
 	}
 	if !found {
 		return c, nil
 	}
 	st, err := decodeCatalog(raw)
 	if err != nil {
-		return nil, err
+		return nil, NormalizeError(err)
 	}
 	c.state = st
 	return c, nil
@@ -277,7 +277,8 @@ func (c *Catalog) TableByID(id uint64) (Table, bool) {
 // ApplyDDL menerapkan satu atau lebih pernyataan DDL secara atomik:
 // seluruh pernyataan berhasil dan tersimpan dalam satu batch, atau tidak
 // ada perubahan sama sekali (state di memori maupun store).
-func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (uint64, error) {
+func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uint64, err error) {
+	defer func() { err = NormalizeError(err) }()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {

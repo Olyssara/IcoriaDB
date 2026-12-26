@@ -6,9 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -1456,4 +1458,96 @@ func FuzzQueryDecoder(f *testing.F) {
 			t.Fatalf("error decode numeric bukan IC3010: %v", decErr)
 		}
 	})
+}
+
+func TestQuery_pemetaanSQLSTATE(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	cases := []struct {
+		src   string
+		state string
+		pos   string
+	}{
+		{`SELECT * FROM tidak_ada`, "42P01", ""},
+		{`SELECT tidak_ada FROM items`, "42703", ""},
+		{`SELECT FROM`, "42601", "8"},
+		{`INSERT INTO items (id) VALUES (1)`, "23505", ""},
+		{`SELECT 1 / 0`, "22012", ""},
+		{`SELECT 1 + 'x'`, "22P02", ""},
+		{`SELECT 9223372036854775807 + 1`, "22003", ""},
+		{`SELECT tidak_ada(1)`, "0A000", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.src, func(t *testing.T) {
+			h.send(qSimple(t, tc.src))
+			fields := h.readError()
+			if fields['S'] != "ERROR" || fields['C'] != tc.state {
+				t.Fatalf("error %q = %+v, mau SQLSTATE %s", tc.src, fields, tc.state)
+			}
+			if tc.pos != "" {
+				if fields['P'] != tc.pos || fields['H'] == "" {
+					t.Fatalf("posisi/hint error %q = %+v", tc.src, fields)
+				}
+			}
+			assertReady(t, h.readMsg(), 'I')
+		})
+	}
+
+	// Parse Extended memakai posisi karakter 1-based pada sumber UTF-8.
+	src := "SELECT '😀' FROM"
+	h.send(qParse(t, "s_pos", src, nil), EncodeSync())
+	fields := h.readError()
+	wantPos := strconv.Itoa(utf8.RuneCountInString(src) + 1)
+	if fields['S'] != "ERROR" || fields['C'] != "42601" || fields['P'] != wantPos || fields['H'] == "" {
+		t.Fatalf("error Parse posisi = %+v, mau P=%s", fields, wantPos)
+	}
+	assertReady(t, h.readMsg(), 'I')
+
+	// Koneksi tetap dapat memproses query setelah seluruh error di atas.
+	h.send(qSimple(t, `SELECT count(*) FROM items`))
+	h.expect(MsgRowDescription)
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"3"})
+	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SELECT 1" {
+		t.Fatalf("tag = %q", tag)
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+func TestQuery_errorStoreTertutupMenjadi08006(t *testing.T) {
+	fs := vfs.NewMem()
+	db, err := kv.Open("data", &kv.Options{InsecureNoEncryption: true, FS: fs, SyncAlways: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := sql.OpenCatalog(&sql.KVStore{DB: db})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	s, err := sql.NewSession(c, &sql.KVStore{DB: db})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := s.ExecuteSQL(context.Background(), `CREATE TABLE t (id INT)`, sql.Postgres); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	h, _ := startQueryHarness(t, s)
+	defer h.stop()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.send(qSimple(t, `SELECT * FROM t`))
+	fields := h.readError()
+	if fields['S'] != "ERROR" || fields['C'] != "08006" || fields['M'] != "koneksi gagal" {
+		t.Fatalf("error store tertutup = %+v", fields)
+	}
+	if strings.Contains(fields['M'], "ditutup") {
+		t.Fatalf("detail internal bocor: %q", fields['M'])
+	}
+	assertReady(t, h.readMsg(), 'I')
 }
