@@ -55,7 +55,7 @@ func TestNewTLSUpgrade_requiresHybridGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverConn, clientConn := net.Pipe()
-	defer clientConn.Close()
+	t.Cleanup(func() { _ = clientConn.Close() })
 	type result struct {
 		conn    env.Conn
 		binding []byte
@@ -79,12 +79,12 @@ func TestNewTLSUpgrade_requiresHybridGroup(t *testing.T) {
 	if got := client.ConnectionState().CurveID; got != tls.X25519MLKEM768 {
 		t.Fatalf("grup TLS = %v; mau X25519MLKEM768", got)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 	got := <-resultCh
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
-	defer got.conn.Close()
+	t.Cleanup(func() { _ = got.conn.Close() })
 	if len(got.binding) == 0 {
 		t.Fatal("channel binding kosong")
 	}
@@ -96,7 +96,7 @@ func TestNewTLSUpgrade_rejectsSimulatedConn(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, simulated := pipePair()
-	defer simulated.Close()
+	t.Cleanup(func() { _ = simulated.Close() })
 	_, _, err = upgrade(simulated)
 	if err == nil {
 		t.Fatal("koneksi simulasi seharusnya ditolak")
@@ -110,7 +110,7 @@ func TestNewTLSUpgrade_requiresHybrid_rejectsClassicalClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverConn, clientConn := net.Pipe()
-	defer clientConn.Close()
+	t.Cleanup(func() { _ = clientConn.Close() })
 	resultCh := make(chan error, 1)
 	go func() {
 		_, _, err := upgrade(testTLSConn{serverConn})
@@ -137,7 +137,7 @@ func TestNewTLSUpgrade_allowsClassicalWhenPQOptional(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverConn, clientConn := net.Pipe()
-	defer clientConn.Close()
+	t.Cleanup(func() { _ = clientConn.Close() })
 	resultCh := make(chan error, 1)
 	go func() {
 		conn, _, err := upgrade(testTLSConn{serverConn})
@@ -155,7 +155,7 @@ func TestNewTLSUpgrade_allowsClassicalWhenPQOptional(t *testing.T) {
 	if err := client.Handshake(); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 	if err := <-resultCh; err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestNewTLSUpgrade_hybridTLSPlusSCRAMPlusEndToEnd(t *testing.T) {
 	netServer, netClient := net.Pipe()
 	serverConn := testTLSConn{netServer}
 	clientConn := testTLSConn{netClient}
-	defer clientConn.Close()
+	t.Cleanup(func() { _ = clientConn.Close() })
 	result := acceptAsync(server, serverConn)
 
 	if _, err := clientConn.Write(EncodeSSLRequest()); err != nil {
@@ -202,7 +202,7 @@ func TestNewTLSUpgrade_hybridTLSPlusSCRAMPlusEndToEnd(t *testing.T) {
 	if err := client.Handshake(); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 	if got := client.ConnectionState().CurveID; got != tls.X25519MLKEM768 {
 		t.Fatalf("grup TLS = %v; mau X25519MLKEM768", got)
 	}

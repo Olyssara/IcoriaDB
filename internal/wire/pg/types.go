@@ -560,11 +560,11 @@ func commandTag(stmt sql.Statement, res *sql.Result) string {
 	if res == nil {
 		res = &sql.Result{}
 	}
-	switch stmt.(type) {
+	switch s := stmt.(type) {
 	case *sql.SelectStmt:
 		return fmt.Sprintf("SELECT %d", len(res.Rows))
 	case *sql.ConfigStmt:
-		if stmt.(*sql.ConfigStmt).Show {
+		if s.Show {
 			return "SHOW"
 		}
 		return "SET"

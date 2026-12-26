@@ -36,6 +36,9 @@ func SelfSignedTLSFiles(now time.Time, hosts []string, rnd env.Rand) (certPEM, k
 	if err != nil {
 		return nil, nil, err
 	}
+	// Go 1.26 deprecates D access; clearing the scalar remains necessary here.
+	//lint:ignore SA1019 zeroize the generated private scalar before returning.
+	//nolint:staticcheck // access to D is only for zeroization.
 	defer key.D.SetInt64(0)
 	serialBytes := make([]byte, 16)
 	if _, err := io.ReadFull(reader, serialBytes); err != nil {

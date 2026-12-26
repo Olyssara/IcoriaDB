@@ -85,7 +85,7 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 	if err != nil {
 		return errs.Wrap(err, "IC4002", "listen PostgreSQL")
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	server, err := pg.NewServer(pg.ServerOptions{
 		TLS: upgrade,
 		Auth: pg.AuthOptions{
@@ -248,7 +248,7 @@ func readBootstrapPassword(path string) ([]byte, error) {
 	if err != nil {
 		return nil, errs.Wrap(err, "IC5002", "baca file password bootstrap")
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
 		return nil, errs.Wrap(err, "IC5002", "stat file password bootstrap")
@@ -300,7 +300,7 @@ func ensureServerCertificate(certPath, keyPath, listen string, rnd env.Rand) (st
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", errs.Wrap(err, "IC7002", "buat direktori sertifikat TLS")
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- direktori harus punya bit execute; izin 0700 membatasi akses ke pemilik.
 		return "", "", errs.Wrap(err, "IC7002", "batasi izin direktori sertifikat TLS")
 	}
 	certPath = filepath.Join(dir, "server.crt")
@@ -341,13 +341,13 @@ func ensureServerCertificate(certPath, keyPath, listen string, rnd env.Rand) (st
 		}
 		_ = os.Remove(keyPath)
 	}
-	cert, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	cert, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- path berasal dari UserConfigDir dan nama file konstan.
 	if err != nil {
 		zeroBytes(keyPEM)
 		return "", "", errs.Wrap(err, "IC7002", "buat sertifikat TLS")
 	}
 	createdCert = true
-	if _, err := cert.Write(certPEM); err == nil {
+	if _, err = cert.Write(certPEM); err == nil {
 		err = cert.Sync()
 	}
 	if closeErr := cert.Close(); err == nil {
@@ -358,13 +358,13 @@ func ensureServerCertificate(certPath, keyPath, listen string, rnd env.Rand) (st
 		zeroBytes(keyPEM)
 		return "", "", errs.Wrap(err, "IC7002", "simpan sertifikat TLS")
 	}
-	key, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400)
+	key, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400) // #nosec G304 -- path berasal dari UserConfigDir dan nama file konstan.
 	if err != nil {
 		cleanup()
 		zeroBytes(keyPEM)
 		return "", "", errs.Wrap(err, "IC7002", "buat private key TLS")
 	}
-	if _, err := key.Write(keyPEM); err == nil {
+	if _, err = key.Write(keyPEM); err == nil {
 		err = key.Sync()
 	}
 	if closeErr := key.Close(); err == nil {
