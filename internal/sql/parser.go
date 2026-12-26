@@ -218,7 +218,7 @@ func (p *parser) parseConfig(show bool) Statement {
 		if !ok {
 			return nil
 		}
-		return &ConfigStmt{Name: name, Value: value}
+		return &ConfigStmt{Name: name, Value: value, ValueSet: true}
 	}
 	if !p.matchKeyword("TO") && !p.matchOperator("=") {
 		p.fail("SET memerlukan TO atau =")
@@ -231,7 +231,7 @@ func (p *parser) parseConfig(show bool) Statement {
 	if !ok {
 		return nil
 	}
-	return &ConfigStmt{Name: name, Value: value}
+	return &ConfigStmt{Name: name, Value: value, ValueSet: true}
 }
 
 func (p *parser) parseConfigValue() (string, bool) {

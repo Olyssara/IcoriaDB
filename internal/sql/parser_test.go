@@ -981,7 +981,7 @@ func checkParserStatement(stmt Statement) error {
 			return fmt.Errorf("DEALLOCATE tanpa nama")
 		}
 	case *ConfigStmt:
-		if s.Name == "" || (!s.Show && s.Value == "" && !s.Default) {
+		if s.Name == "" || (!s.Show && !s.ValueSet && s.Value == "" && !s.Default) {
 			return fmt.Errorf("SHOW/SET konfigurasi tidak lengkap")
 		}
 	default:
@@ -1264,19 +1264,21 @@ func TestParser_showSetSessionSettings(t *testing.T) {
 		wantVal  string
 		show     bool
 		def      bool
+		valueSet bool
 	}{
-		{"SHOW TimeZone", "TimeZone", "", true, false},
-		{"SHOW TIME ZONE", "TimeZone", "", true, false},
-		{"SET TimeZone TO 'UTC'", "TimeZone", "UTC", false, false},
-		{"SET SESSION application_name = 'client'", "application_name", "client", false, false},
-		{"SET DateStyle TO ISO, MDY", "DateStyle", "ISO, MDY", false, false},
-		{"SET TIME ZONE 'UTC'", "TimeZone", "UTC", false, false},
-		{"SET client_encoding TO DEFAULT", "client_encoding", "", false, true},
-		{"SET application_name TO 5e2", "application_name", "5e2", false, false},
+		{"SHOW TimeZone", "TimeZone", "", true, false, false},
+		{"SHOW TIME ZONE", "TimeZone", "", true, false, false},
+		{"SET TimeZone TO 'UTC'", "TimeZone", "UTC", false, false, true},
+		{"SET SESSION application_name = 'client'", "application_name", "client", false, false, true},
+		{"SET DateStyle TO ISO, MDY", "DateStyle", "ISO, MDY", false, false, true},
+		{"SET TIME ZONE 'UTC'", "TimeZone", "UTC", false, false, true},
+		{"SET TIME ZONE ''", "TimeZone", "", false, false, true},
+		{"SET client_encoding TO DEFAULT", "client_encoding", "", false, true, false},
+		{"SET application_name TO 5e2", "application_name", "5e2", false, false, true},
 	}
 	for _, tc := range cases {
 		stmt := mustParseOne(t, tc.src, Postgres).(*ConfigStmt)
-		if stmt.Name != tc.wantName || stmt.Value != tc.wantVal || stmt.Show != tc.show || stmt.Default != tc.def {
+		if stmt.Name != tc.wantName || stmt.Value != tc.wantVal || stmt.Show != tc.show || stmt.Default != tc.def || stmt.ValueSet != tc.valueSet {
 			t.Errorf("Parse(%q) = %+v", tc.src, stmt)
 		}
 	}
