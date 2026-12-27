@@ -1,6 +1,6 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Draf; menunggu review maintainer
+- **Status:** Diterima; belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
@@ -203,7 +203,7 @@ Risiko terbesar:
 - Jalur tulis yang lupa mengambil penjaga akan melanggar constraint tanpa error. Pengambilan penjaga perlu dipusatkan di `mutationBatch`.
 - SSI pada tahap 6 mencatat rentang baca. Karena DML memindai seluruh tabel, hampir semua penulis pada tabel yang sama akan dianggap konflik sampai validasi constraint memakai indeks.
 
-Keputusan untuk maintainer:
+Keputusan maintainer (2026-12-27): kelima rekomendasi berikut diterima.
 
 1. **`READ COMMITTED` dengan kunci dan pengulangan pernyataan (4.4).** Rekomendasi: setuju, karena paling dekat dengan perilaku PostgreSQL. Biayanya implementasi lebih rumit daripada optimistis murni.
 2. **`seq` engine sebagai timestamp, HLC ditunda (4.2).** Rekomendasi: setuju.
