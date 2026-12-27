@@ -1,144 +1,219 @@
 ---- MODULE Compaction ----
 (***************************************************************************)
-(* Spec #2 (docs/FORMAL_SPECS.md): version set + compaction atomik.       *)
-(*                                                                        *)
-(* Invarian yang diperiksa TLC:                                           *)
-(*  InvKomplit — setiap pasangan (kunci, nilai) yang sudah ter-commit     *)
-(*  dan belum di-delete terlihat pada versi aktif; crash di titik mana    *)
-(*  pun tidak mengubah isi versi (file output yang belum di-Append        *)
-(*  menjadi yatim dan dibersihkan sweep pemulihan, tidak pernah          *)
-(*  dirujuk versi).                                                       *)
-(*                                                                        *)
-(* Model operasi:                                                         *)
-(*  Flush    — memtable penuh jadi satu file L0 (edit atomik).           *)
-(*  Compact  — sekelompok file input diganti file output berisi versi    *)
-(*             terbaru per kunci, dalam SATU edit (ganti-versi atomik).   *)
-(*  Crash    — pending dibuang, disk & version tak berubah.              *)
-(*  Recover  — sweep yatim; versi tetap konsisten.                       *)
-(*                                                                        *)
-(*  Model anggaran (RFC 0002): biaya job diabstraksikan sebagai          *)
-(*  JobCost(I); hanya Compact dengan JobCost(I) <= Budget yang boleh     *)
-(*  mengubah state. Kandidat oversize menghasilkan CompactRejected       *)
-(*  (error terukur, state tetap). Angka byte konkret dan akuntansi       *)
-(*  deterministik ada di kode/RFC; spec ini memeriksa invariannya.       *)
+(* Version set, flush, dan compaction dengan snapshot aktif (RFC 0005      *)
+(* bagian 4.11, ADR-0049). Yang diperiksa: compaction boleh berjalan saat  *)
+(* snapshot ditahan asalkan sweep menghormati versi yang dipin dan file    *)
+(* output yang belum tercatat di manifest.                                 *)
+(*                                                                         *)
+(* Pemetaan ke kode:                                                       *)
+(*   Rotate/FlushInstall/FlushPublish  Engine.rotate, FlushSSTable,        *)
+(*                                     Engine.finishFlush                  *)
+(*   CompactStart/Write/Install        Engine.runCompaction                *)
+(*   CompactAmbiguous                  manifest.ErrAppendAmbiguous         *)
+(*   Sweep                             VersionSet.collectObsolete          *)
+(*   TakeSnap/ReleaseSnap              Engine.Snapshot, Snapshot.Release   *)
+(*                                                                         *)
+(* Level 1 mewakili level terbawah, tempat tombstone dibuang. Durabilitas  *)
+(* WAL diasumsikan (WalDurability.tla): commit yang di-ack selalu pulih.   *)
+(* Anggaran memori hanya membatasi pilihan input, jadi tidak dimodelkan:   *)
+(* CompactStart memilih sembarang prefix L0.                               *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, TLC, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets, TLC
 
-CONSTANT Keys, Values, Deleted, Budget
-ASSUME Keys # {}
-ASSUME Deleted \notin Values
+CONSTANTS Keys, Slots, MaxSeq, MaxFiles, MaxCrash
 
 VARIABLES
-  data,       \* nilai ter-commit per kunci: [Keys -> Values]
-  deleted,    \* kunci yang di-delete
-  disk,       \* file_id -> isi [Keys -> Values]
-  version,    \* himpunan (level, file_id) dirujuk versi aktif
+  hist,     \* ghost: semua entri yang pernah di-commit
+  seq,      \* seq commit terakhir
+  mem,      \* memtable aktif: himpunan entri
+  imm,      \* memtable beku yang belum dipublikasikan (paling banyak satu)
+  flushed,  \* TRUE bila file untuk imm sudah terpasang di versi
+  disk,     \* id -> himpunan entri, hanya file yang ada di disk
+  ver,      \* versi current di memori: [l0, l1, last]
+  man,      \* versi menurut manifest di disk
   nextId,
-  pending,    \* file output yang sedang ditulis (belum di-Append)
-  up,
-  lastCost    \* biaya logis job terakhir yang mengubah state (0 = belum ada)
-vars == <<data, deleted, disk, version, nextId, pending, up, lastCost>>
+  comp,     \* job compaction: [on, l0, l1, out, written]
+  pending,  \* id output yang dilindungi dari sweep
+  snaps,    \* slot -> snapshot atau NoSnap
+  failed,   \* TRUE setelah append manifest ambigu; tulisan ditolak
+  up, crashes
+vars == <<hist, seq, mem, imm, flushed, disk, ver, man, nextId, comp,
+          pending, snaps, failed, up, crashes>>
 
-FMap == [Keys -> Values]
-FSet == SUBSET ( {0,1,2} \X DOMAIN disk )
+NoSnap == [on |-> FALSE]
+NoComp == [on |-> FALSE, l0 |-> <<>>, l1 |-> {}, out |-> 0, written |-> FALSE]
+Range(s) == {s[i] : i \in 1..Len(s)}
+Refs(v) == Range(v.l0) \cup v.l1
+Pinned == UNION {IF snaps[s].on THEN Refs(snaps[s].ver) ELSE {} : s \in Slots}
+
+Newest(E, k) == CHOOSE e \in E : e.k = k /\ \A f \in E : f.k = k => f.s <= e.s
+
+\* Nilai menurut riwayat: 0 = tidak ada atau terhapus, selain itu seq penulis.
+Expected(ts, k) ==
+  LET E == {e \in hist : e.k = k /\ e.s <= ts}
+  IN IF E = {} \/ Newest(E, k).del THEN 0 ELSE Newest(E, k).s
+
+\* Engine.lookup: sumber pertama yang memuat versi terlihat menentukan hasil.
+RECURSIVE Find(_, _, _)
+Find(srcs, ts, k) ==
+  IF srcs = <<>> THEN 0
+  ELSE LET E == {e \in Head(srcs) : e.k = k /\ e.s <= ts}
+       IN IF E = {} THEN Find(Tail(srcs), ts, k)
+          ELSE IF Newest(E, k).del THEN 0 ELSE Newest(E, k).s
+
+FileSrcs(v) ==
+  [i \in 1..Len(v.l0) |-> disk[v.l0[Len(v.l0) + 1 - i]]]
+    \o <<UNION {disk[f] : f \in v.l1}>>
+Readable(v) == Refs(v) \subseteq DOMAIN disk
 
 Init ==
-  /\ data = [k \in Keys |-> Deleted]
-  /\ deleted = {}
-  /\ disk = {}
-  /\ version = {}
-  /\ nextId = 0
-  /\ pending = {}
-  /\ up = TRUE
-  /\ lastCost = 0
+  /\ hist = {} /\ seq = 0 /\ mem = {} /\ imm = {} /\ flushed = FALSE
+  /\ disk = <<>>
+  /\ ver = [l0 |-> <<>>, l1 |-> {}, last |-> 0] /\ man = ver
+  /\ nextId = 1 /\ comp = NoComp /\ pending = {}
+  /\ snaps = [s \in Slots |-> NoSnap]
+  /\ failed = FALSE /\ up = TRUE /\ crashes = 0
 
-\* pasangan (level, id) -> hanya level 0..2 dalam model
-OKf(f) == f[1] \in 0..2 /\ f[2] \in DOMAIN disk
+Commit(k, d) ==
+  /\ up /\ ~failed /\ seq < MaxSeq
+  /\ LET e == [k |-> k, s |-> seq + 1, del |-> d]
+     IN /\ hist' = hist \cup {e}
+        /\ mem' = mem \cup {e}
+  /\ seq' = seq + 1
+  /\ UNCHANGED <<imm, flushed, disk, ver, man, nextId, comp, pending, snaps,
+                 failed, up, crashes>>
 
-\* nilai terlihat kunci k: dari file level terkecil yang memuatnya
-Visible(k) ==
-    LET hit == {f \in version : k \in DOMAIN disk[f[2]]}
-    IN IF hit = {} THEN Deleted
-       ELSE disk[(CHOOSE f \in hit : \A g \in hit : g[1] >= f[1])[2]][k]
+Rotate ==
+  /\ up /\ ~failed /\ mem # {} /\ imm = {}
+  /\ imm' = mem /\ mem' = {} /\ flushed' = FALSE
+  /\ UNCHANGED <<hist, seq, disk, ver, man, nextId, comp, pending, snaps,
+                 failed, up, crashes>>
 
-Commit(b) ==
-    /\ up /\ b \in [Keys -> Values]
-    /\ data' = [k \in Keys |-> b[k]]
-    /\ deleted' = {k \in Keys : b[k] = Deleted}
-    /\ UNCHANGED <<disk, version, nextId, pending, up, lastCost>>
+FlushInstall ==
+  /\ up /\ ~failed /\ imm # {} /\ ~flushed /\ nextId <= MaxFiles
+  /\ disk' = disk @@ (nextId :> imm)
+  /\ ver' = [ver EXCEPT !.l0 = Append(@, nextId),
+                        !.last = CHOOSE n \in {e.s : e \in imm} :
+                                   \A e \in imm : e.s <= n]
+  /\ man' = ver' /\ nextId' = nextId + 1 /\ flushed' = TRUE
+  /\ UNCHANGED <<hist, seq, mem, imm, comp, pending, snaps, failed, up, crashes>>
 
-Flush ==
-    /\ up /\ data # [k \in Keys |-> Deleted]
-    /\ disk' = disk \cup {nextId |-> data}
-    /\ version' = version \cup {[0, nextId]}
-    /\ nextId' = nextId + 1
-    /\ UNCHANGED <<data, deleted, pending, up, lastCost>>
+FlushPublish ==
+  /\ up /\ flushed
+  /\ imm' = {} /\ flushed' = FALSE
+  /\ UNCHANGED <<hist, seq, mem, disk, ver, man, nextId, comp, pending, snaps,
+                 failed, up, crashes>>
 
-\* abstraksi biaya job; cukup untuk memeriksa pengikatan anggaran transisi state
-JobCost(I) == Cardinality(I) * 2
+\* Tidak ada syarat "tanpa snapshot": inilah yang dilonggarkan ADR-0049.
+CompactStart(n) ==
+  /\ up /\ ~failed /\ ~comp.on /\ n \in 1..Len(ver.l0) /\ nextId <= MaxFiles
+  /\ comp' = [on |-> TRUE, l0 |-> SubSeq(ver.l0, 1, n), l1 |-> ver.l1,
+              out |-> nextId, written |-> FALSE]
+  /\ pending' = pending \cup {nextId}
+  /\ nextId' = nextId + 1
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, disk, ver, man, snaps, failed,
+                 up, crashes>>
 
-\* compaction satu kelompok input I (subset version): output = satu file
-\* berisi versi terbaru per kunci; penggantian versi = satu langkah
-\* atomik (Append). Crash hanya boleh memotong sebelum/sesudah langkah.
-Compact(I) ==
-    /\ up /\ I \in SUBSET version /\ I # {}
-    /\ JobCost(I) <= Budget
-    /\ LET merged ==
-           [k \in Keys |->
-             LET s == {f \in I : k \in DOMAIN disk[f[2]]}
-             IN IF s = {} THEN Deleted
-                ELSE disk[(CHOOSE f \in s : \A g \in s : g[1] >= f[1])[2]][k]]
-           outLvl == (\* level output = level input tertinggi
-                CHOOSE f \in I : \A g \in I : f[1] >= g[1])[1]
-       IN /\ disk' = disk \cup {nextId |-> merged}
-          /\ version' = (version \ I) \cup {[outLvl, nextId]}
-          /\ nextId' = nextId + 1
-          /\ lastCost' = JobCost(I)
-    /\ UNCHANGED <<data, deleted, pending, up>>
+\* Versi terbaru per kunci; tombstone dibuang karena output level terbawah.
+Merged ==
+  LET E == UNION {disk[f] : f \in Range(comp.l0) \cup comp.l1}
+      N == {Newest(E, k) : k \in {e.k : e \in E}}
+  IN {e \in N : ~e.del}
 
-\* job jatuh tempo yang melebihi Budget: error terukur, tanpa mutasi state
-CompactRejected(I) ==
-    /\ up /\ I \in SUBSET version /\ I # {}
-    /\ JobCost(I) > Budget
-    /\ UNCHANGED <<data, deleted, disk, version, nextId, pending, up, lastCost>>
+CompactWrite ==
+  /\ up /\ comp.on /\ ~comp.written
+  /\ disk' = disk @@ (comp.out :> Merged)
+  /\ comp' = [comp EXCEPT !.written = TRUE]
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, ver, man, nextId, pending, snaps,
+                 failed, up, crashes>>
 
-Crash == /\ up' = FALSE
-         /\ pending' = {}
-         /\ UNCHANGED <<data, deleted, disk, version, nextId, lastCost>>
+AfterCompact ==
+  [ver EXCEPT !.l0 = SubSeq(@, Len(comp.l0) + 1, Len(@)), !.l1 = {comp.out}]
 
-Recover == /\ ~up /\ up' = TRUE
-           /\ \* pemulihan: versi dari manifest (tidak berubah), sweep
-              \* membuang file di disk yang tidak dirujuk — version' sama.
-              UNCHANGED <<data, deleted, disk, version, nextId, pending, lastCost>>
+CompactInstall ==
+  /\ up /\ ~failed /\ comp.on /\ comp.written
+  /\ ver' = AfterCompact /\ man' = ver'
+  /\ pending' = pending \ {comp.out} /\ comp' = NoComp
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, disk, nextId, snaps, failed, up,
+                 crashes>>
 
-Next == Commit(~) | Flush | \E I \in SUBSET version : Compact(I)
-        | \E I \in SUBSET version : CompactRejected(I)
-        | Crash | Recover
+\* fsync manifest gagal: edit mungkin tersimpan, versi di memori tetap lama,
+\* dan output tetap dilindungi dari sweep.
+CompactAmbiguous ==
+  /\ up /\ ~failed /\ comp.on /\ comp.written
+  /\ man' \in {man, AfterCompact}
+  /\ failed' = TRUE /\ comp' = NoComp
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, disk, ver, nextId, pending, snaps,
+                 up, crashes>>
 
-Spec == Init /\ [][Next]_vars /\ <>[](up' # FALSE)
+Sweep ==
+  /\ up
+  /\ LET keep == DOMAIN disk \cap (Refs(ver) \cup Pinned \cup pending)
+     IN /\ keep # DOMAIN disk
+        /\ disk' = [f \in keep |-> disk[f]]
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, ver, man, nextId, comp, pending,
+                 snaps, failed, up, crashes>>
 
-TypeOK ==
-  /\ data \in FMap
-  /\ disk \in [Nat -> FMap]
-  /\ version \subseteq {f \in {0,1,2} \X Nat : f[2] \in DOMAIN disk}
-  /\ nextId \in Nat
-  /\ lastCost \in Nat
+\* Memtable aktif ikut dipegang; di kode, tulisan sesudahnya disaring seq.
+TakeSnap(s) ==
+  /\ up /\ ~snaps[s].on
+  /\ snaps' = [snaps EXCEPT ![s] =
+       [on |-> TRUE, ts |-> seq, ver |-> ver, mems |-> <<mem, imm>>]]
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, disk, ver, man, nextId, comp,
+                 pending, failed, up, crashes>>
 
-\* 1) yang dirujuk versi selalu ada isinya
-InvKonsisten == \A f \in version : f[2] \in DOMAIN disk
+ReleaseSnap(s) ==
+  /\ snaps[s].on
+  /\ snaps' = [snaps EXCEPT ![s] = NoSnap]
+  /\ UNCHANGED <<hist, seq, mem, imm, flushed, disk, ver, man, nextId, comp,
+                 pending, failed, up, crashes>>
 
-\* 2) tidak ada data hilang: nilai ter-commit (non-delete) tetap terlihat
-InvTidakHilang ==
-  \A k \in Keys :
-    (k \notin deleted /\ data[k] # Deleted) => Visible(k) = data[k]
+Crash ==
+  /\ up /\ crashes < MaxCrash
+  /\ up' = FALSE /\ crashes' = crashes + 1
+  /\ mem' = {} /\ imm' = {} /\ flushed' = FALSE
+  /\ comp' = NoComp /\ pending' = {}
+  /\ snaps' = [s \in Slots |-> NoSnap]
+  /\ UNCHANGED <<hist, seq, disk, ver, man, nextId, failed>>
 
-\* 3) yang di-delete tidak bangkit kembali
-InvTidakBangkit ==
-  \A k \in deleted : Visible(k) = Deleted
+Recover ==
+  /\ ~up /\ up' = TRUE /\ failed' = FALSE
+  /\ ver' = man
+  /\ mem' = {e \in hist : e.s > man.last}
+  /\ UNCHANGED <<hist, seq, imm, flushed, disk, man, nextId, comp, pending,
+                 snaps, crashes>>
 
-\* 4) transisi state compaction terakhir selalu dalam anggaran logis
-InvBudget == lastCost <= Budget
+Next ==
+  \/ \E k \in Keys, d \in BOOLEAN : Commit(k, d)
+  \/ Rotate \/ FlushInstall \/ FlushPublish
+  \/ \E n \in 1..MaxFiles : CompactStart(n)
+  \/ CompactWrite \/ CompactInstall \/ CompactAmbiguous
+  \/ Sweep
+  \/ \E s \in Slots : TakeSnap(s) \/ ReleaseSnap(s)
+  \/ Crash \/ Recover
 
-Inv == InvKonsisten /\ InvTidakHilang /\ InvTidakBangkit /\ InvBudget /\ TypeOK
+Spec == Init /\ [][Next]_vars
+
+\* Versi current selalu terbaca lengkap dan sama dengan riwayat commit.
+InvCurrent ==
+  up => /\ Readable(ver)
+        /\ \A k \in Keys :
+             Find(<<mem, imm>> \o FileSrcs(ver), seq, k) = Expected(seq, k)
+
+\* Snapshot tetap membaca keadaan pada seq-nya walaupun compaction berjalan.
+InvSnapshot ==
+  \A s \in Slots : snaps[s].on =>
+    /\ Readable(snaps[s].ver)
+    /\ \A k \in Keys :
+         Find(snaps[s].mems \o FileSrcs(snaps[s].ver), snaps[s].ts, k)
+           = Expected(snaps[s].ts, k)
+
+\* Crash kapan pun pulih: file yang dirujuk manifest selalu ada di disk.
+InvManifest == Readable(man)
+
+\* Input job yang sedang berjalan tidak boleh hilang di tengah pembacaan.
+InvInput == comp.on => Range(comp.l0) \cup comp.l1 \subseteq DOMAIN disk
+
+Inv == InvCurrent /\ InvSnapshot /\ InvManifest /\ InvInput
 
 ====
