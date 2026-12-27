@@ -1,0 +1,216 @@
+# RFC 0005: Transaksi SQL di Atas Engine Durabel
+
+- **Status:** Draf; menunggu review maintainer
+- **Penulis:** dibantu AI; menunggu maintainer
+- **Tanggal:** 2026-12-27
+- **Area:** sql / engine / protokol
+- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047)
+
+## 1. Ringkasan
+
+RFC ini mengusulkan cara menghubungkan transaksi ke data SQL yang durabel, sehingga `BEGIN`/`COMMIT`/`ROLLBACK`, savepoint, dan level isolasi berlaku lintas koneksi. Intinya: snapshot memakai versi yang sudah disimpan engine LSM, tulisan disangga di memori per transaksi, konflik dicegah dengan kunci baris, dan commit menjadi satu batch WAL. Format on-disk tidak berubah.
+
+## 2. Motivasi
+
+- `BEGIN`, `COMMIT`, dan `ROLLBACK` saat ini error sintaks. Banyak driver, ORM, dan alat migrasi memakainya, jadi ini menghambat rilis 0.5.
+- `internal/txn` bekerja di atas `mvcc.Store` yang hanya ada di memori dan tidak terhubung ke data SQL.
+- Penulis SQL diserialkan dengan satu semaphore per `Catalog` (ADR-0047). Semaphore itu tidak bisa dipegang sepanjang transaksi eksplisit: satu klien yang diam di tengah transaksi akan menghentikan seluruh penulis lain.
+
+## 3. Kondisi saat ini
+
+Diperiksa pada `main` `bc30cc1`. Angka berasal dari uji sementara di mesin pengembangan dengan filesystem memori; pakai sebagai petunjuk arah, bukan benchmark.
+
+| Fakta | Akibat untuk desain |
+|---|---|
+| Kunci internal engine adalah `user_key ‖ ^seq ‖ kind`; satu batch mendapat satu `seq` dan satu record WAL | Versi dan atomisitas commit sudah tersedia di engine |
+| `Engine.Snapshot` memegang versi file, memtable, dan `seq` | Snapshot transaksi tidak perlu store versi kedua |
+| `kv.Snapshot.Get` memindai dari kunci pertama: sekitar 0,19 ms pada 1.000 kunci dan 40 ms pada 100.000 kunci | Harus diperbaiki sebelum dipakai transaksi |
+| Compaction tidak dimulai selama ada snapshot. Beban uji yang sama menjalankan 8 job tanpa snapshot dan 0 job saat satu snapshot ditahan | Transaksi panjang akan menumpuk file L0 |
+| Batch di atas `MaxFlushBytes` (default 2 × memtable = 32 MiB) ditolak `IC2007`, sedangkan batas transaksi default 64 MiB | Batas harus disamakan agar kegagalan tidak baru muncul saat `COMMIT` |
+| Setiap `ScanRange` membuat snapshot sendiri | Satu `SELECT` dengan JOIN dapat membaca dua titik waktu berbeda |
+| Kunci entri indeks memuat locator baris | Dua baris dengan nilai `UNIQUE` sama menulis kunci berbeda, jadi konflik tulis per kunci saja tidak cukup |
+| `AllocateRowID` dikunci per `Session` dan menulis durabel per baris | Hanya aman karena semaphore tulis; perlu alokator bersama |
+| Simple Query multi-pernyataan meng-commit tiap pernyataan | Berbeda dari PostgreSQL, yang memakai satu transaksi implisit |
+| `ReadyForQuery` selalu melaporkan `I` | Klien tidak dapat mengetahui status transaksi |
+
+## 4. Desain
+
+### 4.1 Gambaran
+
+```text
+Session ── TxnStore (sql.Store + scan) ──┬── write set lokal (menang)
+                                         └── kv.Snapshot pada read_seq
+   │ kunci baris / penjaga / tabel ── LockManager
+   └ COMMIT ── commitMu: validasi → satu kv.Batch → catat commit terbaru
+```
+
+`Session.store` tetap menjadi titik integrasi. Selama transaksi, `Session` memakai `TxnStore` yang menggabungkan snapshot dengan tulisan lokal, sehingga executor, planner, dan validasi constraint sebagian besar tidak berubah. Pernyataan autocommit memakai jalur yang sama sebagai transaksi satu pernyataan.
+
+### 4.2 Timestamp
+
+Transaksi memakai `seq` engine sebagai `read_seq` dan `commit_seq`. HLC belum dipakai untuk versi on-disk.
+
+- `seq` sudah durabel, naik ketat, dan pulih dari WAL.
+- Nilai HLC (milidetik Unix digeser 16 bit) jauh lebih besar daripada `seq` yang realistis. Peralihan ke HLC untuk replikasi atau `AS OF` tetap mungkin tanpa membalik urutan versi, tetapi memerlukan RFC sendiri.
+
+`mvcc.Store` tidak dipakai pada jalur produksi. Perannya menjadi model referensi untuk uji diferensial.
+
+### 4.3 Pembacaan
+
+| Level | Snapshot |
+|---|---|
+| `READ COMMITTED` (default PostgreSQL) | Satu snapshot baru per pernyataan |
+| `REPEATABLE READ` | Satu snapshot per transaksi, diambil pada pernyataan pertama |
+| `SERIALIZABLE` | Ditolak `0A000` sampai tahap 6; tidak diturunkan diam-diam |
+
+`READ UNCOMMITTED` diperlakukan sebagai `READ COMMITTED`, sama seperti PostgreSQL. Seluruh pembacaan dalam satu pernyataan memakai snapshot yang sama. `SELECT` biasa tidak mengambil kunci.
+
+### 4.4 Kunci tulis
+
+Penulis mengambil kunci lewat `LockManager` yang sudah ada dan memegangnya sampai transaksi selesai.
+
+| Kunci | Mode | Diambil oleh |
+|---|---|---|
+| Tabel | shared | `INSERT`, `UPDATE`, `DELETE`, `COPY FROM`, `SELECT ... FOR UPDATE/SHARE` |
+| Tabel | exclusive | DDL pada tabel tersebut dan tabel yang dirujuk foreign key-nya |
+| Baris | exclusive | `UPDATE`, `DELETE`, `SELECT ... FOR UPDATE` |
+| Penjaga kunci unik (tabel, kolom, tuple) | exclusive | Insert, delete, atau perubahan nilai pada PK/`UNIQUE` |
+| Penjaga kunci unik milik tabel induk | shared | Insert/update anak yang merujuk foreign key |
+
+Penjaga hanya ada di memori dan tidak ditulis ke disk. Penjaga dipisah dari kunci baris agar update kolom biasa pada tabel induk tidak menghalangi insert pada tabel anak. Tuple yang memuat `NULL` tidak memerlukan penjaga.
+
+Setelah kunci didapat, penulis memeriksa apakah kunci itu di-commit transaksi lain setelah snapshot-nya:
+
+- **`READ COMMITTED`:** ulangi pernyataan dengan snapshot baru sambil tetap memegang kunci yang sudah didapat. Update bersamaan mengantre dan tidak gagal `40001`; insert duplikat menunggu, lalu menerima `23505`. Pengulangan dibatasi; bila batas habis, kembalikan `40001`.
+- **`REPEATABLE READ`:** gagal `40001`.
+
+Deadlock ditangani deteksi yang sudah ada (`40P01`). Tunggu kunci mengikuti context, dan `lock_timeout` ditambahkan sebagai batas eksplisit.
+
+### 4.5 Commit
+
+`commitMu` tingkat database membuat validasi dan urutan `seq` atomik:
+
+1. Periksa status, umur, dan ukuran transaksi.
+2. Validasi write set dan penjaga terhadap tabel commit terbaru. Untuk `READ COMMITTED`, pembandingnya adalah snapshot pernyataan yang menulis kunci itu. Dengan kunci pada 4.4, langkah ini seharusnya selalu lolos; ia menjadi lapisan pengaman kedua.
+3. Tulis satu `kv.Batch`, yaitu satu record WAL yang di-`fsync`.
+4. Catat kunci dan penjaga dengan `seq` baru, lalu pasang katalog baru bila ada DDL.
+5. Lepas `commitMu`, kunci, dan snapshot, baru kirim ack ke klien.
+
+**Tabel commit terbaru** adalah map di memori dari kunci ke `seq` terakhir. Map ini menghindari pembacaan disk di dalam `commitMu`, dan tetap mencatat penghapusan walaupun tombstone-nya sudah dibuang compaction. Entri yang lebih tua dari snapshot aktif tertua dipangkas. Ukurannya dibatasi: bila penuh, batas bawah dinaikkan dan transaksi yang snapshot-nya lebih tua gagal `40001` saat menulis. Setelah restart map kosong, dan itu benar karena tidak ada transaksi yang bertahan melewati restart.
+
+Commit penjaga *shared* juga dicatat. Dengan begitu, penghapusan baris induk mendeteksi insert anak yang di-commit setelah snapshot-nya. Dua pemegang *shared* tidak saling konflik.
+
+Seluruh penulis data SQL harus melewati jalur ini, termasuk DDL, `COPY FROM`, dan pemanggil `KVMap`.
+
+### 4.6 Hasil commit yang tidak pasti
+
+- Pembatalan context sebelum langkah 3 berarti rollback. Setelah langkah 3 dimulai, pembatalan diabaikan sampai hasilnya diketahui.
+- Bila append atau `fsync` WAL gagal, record mungkin tersimpan mungkin tidak. Server mengembalikan kode baru dengan SQLSTATE `08007` dan **tidak pernah** `40001`, karena klien mengulang `40001` secara otomatis dan dapat menulis dua kali. Engine sudah menolak tulisan berikutnya sampai dibuka ulang.
+
+### 4.7 Protokol dan SQL
+
+- Sintaks: `BEGIN`/`START TRANSACTION` dengan level isolasi dan `READ ONLY`/`READ WRITE`, `COMMIT`/`END`, `ROLLBACK`/`ABORT`, `SAVEPOINT`, `ROLLBACK TO`, `RELEASE`, `SET TRANSACTION`, dan `SHOW transaction_isolation`.
+- `ReadyForQuery` mengirim `I`, `T`, atau `E`.
+- Setelah error di dalam transaksi, status menjadi `E`. Hanya `ROLLBACK`, `ROLLBACK TO`, dan `COMMIT` yang diterima; `COMMIT` pada status ini melakukan rollback dan membalas tag `ROLLBACK`. Pernyataan lain ditolak `25P02`.
+- `BEGIN` di dalam transaksi (`25001`) serta `COMMIT`/`ROLLBACK` di luar transaksi (`25P01`) hanya menghasilkan peringatan, sehingga `NoticeResponse` perlu ditambahkan.
+- Satu pesan Simple Query multi-pernyataan menjadi satu transaksi implisit, dan rangkaian Extended Query menjadi satu transaksi implisit sampai `Sync`. Ini mengubah perilaku saat ini agar sesuai PostgreSQL.
+- Portal ditutup saat transaksi selesai. Prepared statement tetap ada.
+- `SET` di dalam transaksi dibatalkan oleh rollback.
+- Koneksi putus, `Terminate`, dan shutdown server selalu melakukan rollback serta melepas kunci dan snapshot.
+
+### 4.8 Katalog dan DDL
+
+Transaksi menyimpan salinan katalog immutable yang diambil bersama snapshot-nya, sehingga skema dan data berasal dari titik yang sama. Kunci tabel mencegah DDL mengubah tabel yang sedang ditulis.
+
+Sampai tahap 5, DDL di dalam transaksi eksplisit ditolak `0A000`. Pada tahap 5, DDL menulis katalog dan entri indeks ke write set yang sama dengan DML, sehingga bisa di-rollback. DDL dari dua transaksi saling konflik pada kunci katalog.
+
+### 4.9 Rowid
+
+Alokator rowid dipindah dari `Session` ke tingkat database dan memesan ID per blok secara durabel, di luar transaksi. Rollback atau restart meninggalkan celah, tetapi ID tidak pernah dipakai ulang. Ini juga menghilangkan satu `fsync` per baris.
+
+### 4.10 Batas sumber daya
+
+- Batas write set efektif adalah nilai terkecil antara `txn_max_size` dan kapasitas batch engine, dihitung dengan overhead per operasi. Pelanggaran dilaporkan pada pernyataan yang melewatinya, bukan saat `COMMIT`.
+- Total write set semua transaksi memiliki anggaran bersama, agar banyak koneksi tidak menghabiskan RAM.
+- Umur transaksi saat ini hanya diperiksa saat ada operasi. Klien yang diam tetap memegang kunci dan snapshot, jadi dibutuhkan pengawas aktif untuk `max_txn_age` dan `idle_in_transaction_timeout` (`25P03`).
+- Spill ke disk dan commit multi-batch berada di luar cakupan RFC ini.
+
+### 4.11 Perubahan engine
+
+1. `Snapshot.Get` memakai seek terarah.
+2. Snapshot dan hasil commit mengekspos `seq`.
+3. Compaction boleh berjalan saat ada snapshot. Versi yang dipin menahan file lamanya, dan snapshot baru selalu mengambil `seq` terbaru, jadi output compaction cukup memuat versi terbaru. Akibatnya beralih dari penumpukan L0 menjadi ruang disk sementara. Argumen ini harus dibuktikan lewat perubahan `specs/Compaction.tla`, uji model, dan crash test sebelum batasan lama dihapus.
+
+### 4.12 Urutan kunci
+
+`LockManager` → `commitMu` → mutex katalog → engine. Tidak ada tunggu kunci baris sambil memegang `commitMu`. Semaphore ADR-0047 dihapus pada akhir tahap 2.
+
+`commitMu` dipegang selama `fsync`. Ini tidak memperburuk keadaan sekarang karena engine sudah menahan mutex-nya selama `fsync`, tetapi group commit antar transaksi belum tercapai. Pemisahan append dan `fsync` menjadi pekerjaan lanjutan setelah ada benchmark.
+
+## 5. Alternatif
+
+| Opsi | Alasan ditolak |
+|---|---|
+| Tidak melakukan apa-apa | Aplikasi yang memakai transaksi tidak dapat berjalan |
+| Pegang semaphore ADR-0047 sepanjang transaksi | Satu klien diam menghentikan semua penulis |
+| `mvcc.Store` sebagai cache di depan engine | Seluruh data harus muat di RAM, dan ada dua sumber kebenaran |
+| Encode versi HLC di dalam kunci SQL | Versi menjadi ganda dengan `seq` engine dan mengubah format on-disk |
+| Optimistis murni tanpa kunci | `READ COMMITTED` akan sering gagal `40001`, sedangkan aplikasi PostgreSQL tidak mengharapkannya |
+| Baca `seq` terbaru dari engine saat validasi | Membaca disk di dalam `commitMu`, dan tombstone yang sudah dibuang tidak terlihat |
+
+## 6. Dampak
+
+| Aspek | Penilaian |
+|---|---|
+| Format on-disk | Tidak berubah; database lama dapat langsung dibuka |
+| SQL dan protokol | Fitur baru. Multi-pernyataan Simple Query menjadi atomik (perubahan perilaku) |
+| API `kv` | Penambahan `seq` pada snapshot/batch; tidak ada yang dihapus |
+| Upgrade / downgrade | Tidak ada migrasi |
+| Keamanan | Write set di RAM berisi data pengguna dan tidak boleh masuk log. Transaksi diam menjadi jalur penghabisan sumber daya, sehingga batas pada 4.10 wajib ada |
+| Performa | Penulis pada baris berbeda dapat berjalan bersamaan sampai commit. DML masih memindai seluruh tabel untuk validasi constraint; itu masalah terpisah |
+| Memori | Write set, tabel kunci, dan tabel commit terbaru; semuanya berbatas |
+
+## 7. Rencana pengujian
+
+- **Uji diferensial:** history acak ber-seed dijalankan pada implementasi baru dan `internal/txn` di atas `mvcc.Store`, lalu diperiksa `CheckHistory`.
+- **Anomali antar koneksi:** lost update, dirty read, non-repeatable read, write skew, `UNIQUE` dan foreign key bersamaan, serta DDL bersamaan dengan DML. Enam uji `TestConcurrency_*` harus tetap lulus tanpa semaphore.
+- **Crash:** `kill -9` di sekitar commit. Transaksi yang di-ack terlihat utuh; yang tidak di-ack terlihat utuh atau tidak sama sekali.
+- **Fault injection:** kegagalan append dan `fsync` menghasilkan `08007`, bukan `40001`.
+- **Kebocoran:** setelah commit, rollback, putus koneksi, dan timeout, tidak ada kunci, snapshot, atau goroutine yang tersisa.
+- **Spesifikasi:** `specs/TxnCommit.tla` untuk urutan validasi, append, pencatatan, dan ack.
+- **Klien nyata:** `psql`, pgx, psycopg 3, node-postgres, pgjdbc, dan `pgbench` dengan skrip transaksi bawaan.
+- Fuzz parser untuk sintaks baru, `-race`, dan benchmark sebelum/sesudah.
+
+## 8. Rencana implementasi
+
+| Tahap | Isi | Syarat selesai |
+|---|---|---|
+| 0 | Perubahan engine 4.11 | Uji model dan crash test lulus; compaction berjalan saat snapshot ditahan |
+| 1 | `TxnStore`, snapshot per pernyataan, `commitMu`, dan tabel commit terbaru untuk autocommit; semaphore masih ada | Uji SQL lama lulus tanpa perubahan hasil |
+| 2 | Kunci baris, penjaga, kunci tabel, dan alokator rowid; semaphore dihapus | Uji konkurensi dan diferensial lulus |
+| 3 | `BEGIN`/`COMMIT`/`ROLLBACK`, status `I`/`T`/`E`, transaksi implisit | Klien nyata lulus skenario transaksi |
+| 4 | Savepoint, batas sumber daya, dan pengawas timeout | Uji kebocoran dan batas lulus |
+| 5 | DDL di dalam transaksi | Rollback DDL dan crash test lulus |
+| 6 | `SERIALIZABLE` (SSI) | Checker isolasi bersih pada level ini |
+
+Setiap tahap dipecah menjadi PR kecil. Usulan syarat rilis 0.5 adalah tahap 0 sampai 4.
+
+## 9. Risiko dan keputusan yang diminta
+
+Risiko terbesar:
+
+- Melonggarkan compaction saat ada snapshot menyentuh jalur durabilitas.
+- Jalur tulis yang lupa mengambil penjaga akan melanggar constraint tanpa error. Pengambilan penjaga perlu dipusatkan di `mutationBatch`.
+- SSI pada tahap 6 mencatat rentang baca. Karena DML memindai seluruh tabel, hampir semua penulis pada tabel yang sama akan dianggap konflik sampai validasi constraint memakai indeks.
+
+Keputusan untuk maintainer:
+
+1. **`READ COMMITTED` dengan kunci dan pengulangan pernyataan (4.4).** Rekomendasi: setuju, karena paling dekat dengan perilaku PostgreSQL. Biayanya implementasi lebih rumit daripada optimistis murni.
+2. **`seq` engine sebagai timestamp, HLC ditunda (4.2).** Rekomendasi: setuju.
+3. **DDL di dalam transaksi untuk 0.5.** Rekomendasi: tidak wajib. Akibatnya, alat migrasi yang membungkus DDL dalam transaksi belum bisa dipakai pada 0.5.
+4. **Default `idle_in_transaction_timeout`.** Rekomendasi: 5 menit. PostgreSQL menonaktifkannya secara default, jadi ini penyimpangan yang disengaja dan perlu didokumentasikan.
+5. **Default `max_txn_age`.** Kode memakai 5 menit, sedangkan rancangan konfigurasi menyebut 1 jam. Rekomendasi: 1 jam setelah pengawas idle tersedia.
+
+## 10. Dokumen yang perlu diperbarui
+
+Saat implementasi: [TRANSACTIONS_MVCC](../TRANSACTIONS_MVCC.md), [POSTGRES_PROTOCOL](../POSTGRES_PROTOCOL.md), [QUERY_PLANNER](../QUERY_PLANNER.md), [TESTING_QUALITY](../TESTING_QUALITY.md), [CLIENT_COMPATIBILITY](../CLIENT_COMPATIBILITY.md), ADR baru di [DECISIONS](../DECISIONS.md) yang menggantikan ADR-0047, `specs/`, `TODO.md`, dan `CHANGELOG.md`.
