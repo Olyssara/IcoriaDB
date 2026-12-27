@@ -287,3 +287,25 @@ func BenchmarkMemtable_add(b *testing.B) {
 		_ = m.Add(key, ^uint64(i), val)
 	}
 }
+
+func TestMemtable_GetFrom_menyaringVersiBaru(t *testing.T) {
+	m := New(env.NewRand(7))
+	for _, e := range []struct {
+		key, val string
+		ts       uint64
+	}{{"k", "v3", 3}, {"k", "", 5}, {"k", "v7", 7}, {"k1", "lain", 1}} {
+		if err := m.Add([]byte(e.key), ^e.ts, []byte(e.val)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		snap  uint64
+		want  string
+		found bool
+	}{{2, "", false}, {3, "v3", true}, {4, "v3", true}, {5, "", true}, {6, "", true}, {7, "v7", true}, {^uint64(0), "v7", true}} {
+		v, found := m.GetFrom([]byte("k"), ^tc.snap)
+		if found != tc.found || string(v) != tc.want {
+			t.Errorf("snap %d: %q %v, ingin %q %v", tc.snap, v, found, tc.want, tc.found)
+		}
+	}
+}

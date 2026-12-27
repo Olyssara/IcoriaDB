@@ -725,11 +725,19 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 	v := e.vs.Acquire()
 	e.mu.Unlock()
 	defer e.vs.Release(v)
+	return e.lookup(v, mts, key, SnapAll)
+}
+
+// lookup mencari versi terbaru key dengan ts <= snapTs pada versi yang sudah
+// di-pin pemanggil. mts terurut terbaru dahulu. Sumber lebih baru selalu
+// memuat versi lebih baru, jadi sumber pertama yang memuat versi terlihat
+// menentukan hasilnya.
+func (e *Engine) lookup(v *manifest.Version, mts []*memtable.Memtable, key []byte, snapTs uint64) (value []byte, found bool, err error) {
 	resolver := newBlobResolver(e.fs, v.Blobs, e.opts.Keyring)
 	defer resolver.Close()
 
 	for _, mt := range mts {
-		if v2, ok := mt.Get(key); ok {
+		if v2, ok := mt.GetFrom(key, ^snapTs); ok {
 			if v2 == nil {
 				return nil, false, nil // tombstone menutup yang lama
 			}
@@ -743,7 +751,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 		files := v.Files[lvl]
 		if lvl == 0 {
 			for i := len(files) - 1; i >= 0; i-- {
-				v2, tomb, found, err := e.getSST(files[i], key, resolver)
+				v2, tomb, found, err := e.getSST(files[i], key, snapTs, resolver)
 				if err != nil {
 					return nil, false, err
 				}
@@ -763,7 +771,7 @@ func (e *Engine) Get(key []byte) (value []byte, found bool, err error) {
 			if bytes.Compare(key, f.Smallest) < 0 || bytes.Compare(key, f.Largest) > 0 {
 				continue
 			}
-			v2, tomb, found, err := e.getSST(*f, key, resolver)
+			v2, tomb, found, err := e.getSST(*f, key, snapTs, resolver)
 			if err != nil {
 				return nil, false, err
 			}
@@ -835,13 +843,13 @@ func (e *Engine) Stats() Stats {
 // berhenti pada tombstone (menutup versi SST lebih tua). Reader dipinjam
 // dari cache engine agar tidak membuka file dan memvalidasi CRC seluruh
 // file pada setiap Get; block cache dipasang sekali saat reader dibuka.
-func (e *Engine) getSST(meta manifest.FileMeta, key []byte, resolver *blobResolver) (value []byte, tombstone, found bool, err error) {
+func (e *Engine) getSST(meta manifest.FileMeta, key []byte, snapTs uint64, resolver *blobResolver) (value []byte, tombstone, found bool, err error) {
 	r, release, err := e.getReaderCache().acquire(meta.FileID)
 	if err != nil {
 		return nil, false, false, err
 	}
 	defer release()
-	value, kind, found, err := r.GetVisibleKind(key, SnapAll)
+	value, kind, found, err := r.GetVisibleKind(key, snapTs)
 	if err != nil || !found {
 		return nil, false, false, err
 	}
@@ -899,6 +907,12 @@ type Snapshot struct {
 // Release mengembalikan pinjaman versi (file lama boleh terhapus).
 func (s *Snapshot) Release() {
 	s.e.vs.Release(s.version)
+}
+
+// Get mencari nilai key pada titik snapshot tanpa membuka iterator.
+// Tombstone dilaporkan sebagai found=false.
+func (s *Snapshot) Get(key []byte) (value []byte, found bool, err error) {
+	return s.e.lookup(s.version, s.mems, key, s.snapTs)
 }
 
 // NewIterator iterator gabungan snapshot. lower/upper opsional
