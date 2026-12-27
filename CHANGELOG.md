@@ -43,6 +43,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 - Penulisan SQL konkuren dari beberapa sesi tidak lagi kehilangan update atau menerima primary key ganda tanpa error: DML, DDL, dan `COPY FROM` diserialkan per `Catalog` dengan tunggu yang dapat dibatalkan context (ADR-0047).
 - Flush tidak lagi gagal (`IC1001`, "kunci internal tidak naik") bila satu kunci adalah awalan kunci lain, misalnya `k1` dan `k10`. Bug ini ada di 0.1.0 dan membuat database menolak tulisan; database yang terdampak pulih saat dibuka dengan versi ini (ADR-0048).
+- `scripts/check-commits.sh` (job CI `commits`) kini benar-benar memeriksa commit; sebelumnya setiap commit dianggap merge dan dilewati, dan rentang yang tidak valid dilaporkan lulus.
 
 ### Format
 
