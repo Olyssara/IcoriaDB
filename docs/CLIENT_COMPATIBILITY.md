@@ -66,7 +66,7 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 | Alat | Status | Catatan |
 |---|---|---|
 | Flyway, Liquibase, golang-migrate, Atlas | ⏳ L3 | |
-| pgbench | L0 | ✅ | pgbench 15.20; 5/5 transaksi smoke `SELECT 1`, bukan benchmark performa |
+| pgbench | ✅ L0 | pgbench 15.20; 5/5 transaksi smoke `SELECT 1`, bukan benchmark performa |
 | sysbench | ⏳ | Belum diuji |
 | pgloader | ⏳ | Sumber PG/MySQL → IcoriaDB |
 | pg_dump / pg_restore | ❌ awal | Butuh katalog internal luas; pakai `icoriadb dump` |
