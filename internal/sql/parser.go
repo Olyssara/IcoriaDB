@@ -194,7 +194,7 @@ func (p *parser) parseStatement() Statement {
 func (p *parser) parseConfig(show bool) Statement {
 	if show {
 		p.expectKeyword("SHOW")
-		name, ok := p.parseConfigWord()
+		name, ok := p.parseConfigName()
 		if ok && strings.EqualFold(name, "TIME") && p.matchWord("ZONE") {
 			name = "TimeZone"
 		}
@@ -205,7 +205,7 @@ func (p *parser) parseConfig(show bool) Statement {
 	}
 	p.expectKeyword("SET")
 	p.matchKeyword("SESSION")
-	name, ok := p.parseConfigWord()
+	name, ok := p.parseConfigName()
 	if !ok {
 		return nil
 	}
@@ -247,6 +247,18 @@ func (p *parser) parseConfigValue() (string, bool) {
 		value += ", " + second
 	}
 	return value, true
+}
+
+// parseConfigName membaca nama parameter. Berbeda dari nilainya, nama harus
+// identifier: literal string atau angka adalah error sintaks di PostgreSQL.
+func (p *parser) parseConfigName() (string, bool) {
+	tok := p.cur()
+	if (tok.Type == TokenIdent || tok.Type == TokenKeyword) && tok.Lit != "" {
+		p.advance()
+		return tok.Lit, true
+	}
+	p.fail("diharapkan nama parameter sesi, dapat %s", describeToken(tok))
+	return "", false
 }
 
 func (p *parser) parseConfigWord() (string, bool) {

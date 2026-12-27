@@ -1359,3 +1359,16 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestParse_namaParameterSesi_harusIdentifier(t *testing.T) {
+	for _, src := range []string{"SET ''=0", "SET 'TimeZone' = 'UTC'", "SET 1 = 2", "SET SESSION '' TO x", `SET "" = 0`, "SHOW ''", "SHOW 1"} {
+		if _, err := Parse(src, Postgres); err == nil {
+			t.Errorf("%q harus ditolak", src)
+		}
+	}
+	for _, src := range []string{"SET TimeZone = 'UTC'", `SET "TimeZone" TO 'UTC'`, "SET application_name = ''", "SET TIME ZONE ''", "SHOW TimeZone", "SHOW TIME ZONE"} {
+		if _, err := Parse(src, Postgres); err != nil {
+			t.Errorf("%q: %v", src, err)
+		}
+	}
+}
