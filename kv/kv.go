@@ -7,7 +7,6 @@
 package kv
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -405,25 +404,14 @@ func (db *DB) NewSnapshot() (*Snapshot, error) {
 
 // Get nilai pada titik snapshot.
 func (s *Snapshot) Get(key []byte) ([]byte, error) {
-	// snapshot iterasi-only Fase 1: Get lewat iterator tunggal
-	it, err := s.NewIterator(nil, nil)
+	v, found, err := s.s.Get(key)
 	if err != nil {
-		return nil, err
+		return nil, mapErr(err)
 	}
-	defer func() { it.Close() }()
-	for it.First(); it.Valid(); it.Next() {
-		c := bytes.Compare(it.Key(), key)
-		if c == 0 {
-			return it.Value(), nil
-		}
-		if c > 0 {
-			break
-		}
+	if !found {
+		return nil, ErrNotFound
 	}
-	if err := it.Err(); err != nil {
-		return nil, err
-	}
-	return nil, ErrNotFound
+	return v, nil
 }
 
 // NewIterator iterator snapshot dengan bounds setengah-terbuka

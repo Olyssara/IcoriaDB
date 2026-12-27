@@ -39,6 +39,10 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - Parser SQL `internal/sql` (`ast.go`, `parser.go`) untuk dialek PostgreSQL dan MySQL dengan AST pernyataan SELECT/INSERT/UPDATE/DELETE/CREATE TABLE/DROP TABLE, ekspresi berpresedensi (OR/AND/NOT, perbandingan, IS, BETWEEN, IN, LIKE/ILIKE, aritmetika, CAST/`::`, fungsi, parameter, `DEFAULT`), constraint kolom/tabel (PK, UNIQUE, NOT NULL, CHECK, FOREIGN KEY/REFERENCES), tipe dasar, serta `ParseError` berposisi; uji table-driven dan fuzz `FuzzParse`.
 - Lexer SQL `internal/sql` untuk dialek PostgreSQL dan MySQL: token dengan posisi byte/baris/kolom, kata kunci case-insensitive, identifier terkutip (`"..."` dan backtick MySQL dengan escape ganda), literal string (`''`, backslash MySQL, `E'...'` PostgreSQL), komentar (`--` dengan aturan whitespace MySQL, `#` MySQL, blok bersarang PostgreSQL), parameter (`$n` PostgreSQL, `?` MySQL), angka desimal/ilmiah/hex MySQL, operator multi-karakter, serta token error untuk input tak valid; uji table-driven dan fuzz `FuzzLexer`.
 
+### Changed
+
+- `Snapshot.Get` memakai pencarian terarah seperti `DB.Get`; sebelumnya memindai dari kunci pertama sehingga waktunya tumbuh linear dengan jumlah kunci (RFC 0005 tahap 0).
+
 ### Fixed
 
 - `SET`/`SHOW` menolak literal string atau angka sebagai nama parameter, misalnya `SET '' = 0`, dengan error sintaks seperti PostgreSQL.

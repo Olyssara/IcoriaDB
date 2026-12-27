@@ -128,6 +128,30 @@ func BenchmarkMicro_GetSST(b *testing.B) {
 	}
 }
 
+// BenchmarkMicro_SnapshotGetSST mengukur pembacaan titik lewat snapshot;
+// harus sebanding dengan GetSST, tidak tumbuh linear dengan jumlah kunci.
+func BenchmarkMicro_SnapshotGetSST(b *testing.B) {
+	db, keys := reopenSST(b, 1<<20)
+	snap, err := db.NewSnapshot()
+	if err != nil {
+		b.Fatal(err)
+	}
+	rng := newBenchRNG(2)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		k := keys[int(rng.next()%uint64(len(keys)))]
+		if _, err := snap.Get(k); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	snap.Release()
+	if err := db.Close(); err != nil {
+		b.Fatal(err)
+	}
+}
+
 // BenchmarkMicro_ScanSeek mengukur scan 100 entri dari snapshot dengan
 // SeekGE pada SST (pola operasi scan YCSB E).
 func BenchmarkMicro_ScanSeek(b *testing.B) {

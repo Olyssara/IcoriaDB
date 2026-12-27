@@ -221,10 +221,17 @@ func (m *Memtable) cmpIdx(idx int32, key []byte, trailer uint64) int {
 // Get mengembalikan value versi terbaru dari key (trailer terkecil =
 // ^ts terbesar). Tombstone dikembalikan sebagai found=true, value=nil.
 func (m *Memtable) Get(key []byte) (value []byte, found bool) {
+	return m.GetFrom(key, 0)
+}
+
+// GetFrom seperti Get, tetapi hanya mempertimbangkan versi dengan trailer
+// >= minTrailer. Pembacaan snapshot memakai ^snapTs agar commit setelah
+// titik potong tidak terlihat.
+func (m *Memtable) GetFrom(key []byte, minTrailer uint64) (value []byte, found bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	// cari node pertama dengan user key == key (trailer apa pun, terkecil)
+	// cari node pertama >= (key, minTrailer)
 	prev := int32(0)
 	for l := int(m.height) - 1; l >= 0; l-- {
 		for {
@@ -232,8 +239,7 @@ func (m *Memtable) Get(key []byte) (value []byte, found bool) {
 			if nx == nilIdx {
 				break
 			}
-			c := m.cmpUser(nx, key)
-			if c >= 0 {
+			if m.cmpIdx(nx, key, minTrailer) >= 0 {
 				break
 			}
 			prev = nx
