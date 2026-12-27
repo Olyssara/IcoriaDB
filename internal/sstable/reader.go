@@ -1,7 +1,6 @@
 package sstable
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -423,7 +422,7 @@ func (r *Reader) validateIndexData() error {
 	var seen []BlockHandle
 	for it.Valid() {
 		key, value := it.Key(), it.Value()
-		if len(key) < 9 || !first && bytes.Compare(key, lastKey) <= 0 {
+		if len(key) < 9 || !first && compareInternal(key, lastKey) <= 0 {
 			return errs.New("IC1001", "kunci index tidak naik", nil)
 		}
 		off, n := binary.Uvarint(value)

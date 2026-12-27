@@ -78,7 +78,7 @@ kind: 1=PUT 2=DELETE 3=SINGLE_DELETE 4=RANGE_DELETE 5=MERGE 6=COMMIT_MARK
 [properties block][metaindex block][footer 64B]
 ```
 
-**Blok plaintext (format v1 dan v2):**
+**Blok plaintext (format v1, v2, dan v3):**
 
 ```text
 payload(n) | compression(1) | crc32c(4)
@@ -92,7 +92,7 @@ hasil tidak lebih kecil, writer menyimpan payload tanpa kompresi dan menandai
 blok `0`. Reader membatasi hasil dekompresi hingga 64 MiB. Kompresi diterapkan
 sebelum enkripsi.
 
-**Blok terenkripsi (format v2, suite 1):**
+**Blok terenkripsi (format v2 dan v3, suite 1):**
 
 ```text
 ciphertext(payload) | compression(1) | crc32c(4) | aead_tag(16)
@@ -100,7 +100,14 @@ ciphertext(payload) | compression(1) | crc32c(4) | aead_tag(16)
 
 Compression diikat sebagai AAD, bukan dienkripsi. CRC dihitung atas `ciphertext‖compression`; tag GCM mengautentikasi payload. AAD = `header(64 B)‖file_id(8 B, BE)‖block_offset(8 B, BE)‖compression(1 B)`. Nonce = `nonce_prefix(8 B, BE)‖block_offset(4 B, BE)`. Karena counter nonce memakai offset 32-bit, SST terenkripsi dibatasi di bawah 4 GiB. Footer/file CRC tetap plaintext; file CRC mencakup semua byte sebelum footer. Compression yang didukung: `0=none`, `1=lz4`, `2=zstd`; decoder menolak nilai lain.
 
-Writer saat ini menghasilkan `format_ver=2`; reader tetap menerima SST plaintext v1. v1 tidak dienkripsi. Tidak ada migrasi otomatis: rewrite melalui compaction bila perlu mengenkripsi file lama.
+Writer saat ini menghasilkan `format_ver=3`; reader tetap menerima v1 (selalu plaintext) dan v2. Tidak ada migrasi otomatis: file lama dibaca apa adanya dan ditulis ulang sebagai v3 saat compaction.
+
+| `format_ver` | Perbedaan |
+|---|---|
+| 1 | Plaintext saja |
+| 2 | Menambah enkripsi blok |
+| 3 | Layout byte sama dengan v2; urutan kunci menurut user key lalu versi (lihat Internal key) |
+
 **Data block** (target 4-16 KB, prefix-compressed):
 
 ```text
@@ -110,6 +117,8 @@ restart setiap 16 entry (shared=0)
 ```
 
 **Internal key** = `user_key ‖ ts_inv(8) ‖ kind(1)`; `ts_inv = ^commit_ts` big-endian sehingga versi terbaru terurut lebih dulu. `kind`: 1=VALUE 2=TOMBSTONE 3=BLOB_PTR.
+
+**Urutan kunci (v3):** bandingkan `user_key` per byte, lalu `ts_inv ‖ kind`. Ini berlaku untuk blok data dan index. Blok properti dan metaindex tetap diurutkan per byte. Writer v1/v2 mewajibkan kunci utuh naik per byte dan menerima entri dalam urutan user key, sehingga semua file v1/v2 yang sah juga naik menurut urutan v3 dan dibaca dengan pembanding yang sama. File v3 dapat memuat `k1` dan `k10` sekaligus, yang tidak naik menurut urutan lama; karena itu versinya dinaikkan agar binary lama menolak file tersebut (ADR-0048).
 
 **Index block:** entry per data block `(separator_key → block_handle{offset varint, size varint})`. File > 64 MB memakai index dua tingkat (top-level + partisi).
 

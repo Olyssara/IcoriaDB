@@ -42,6 +42,15 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 ### Fixed
 
 - Penulisan SQL konkuren dari beberapa sesi tidak lagi kehilangan update atau menerima primary key ganda tanpa error: DML, DDL, dan `COPY FROM` diserialkan per `Catalog` dengan tunggu yang dapat dibatalkan context (ADR-0047).
+- Flush tidak lagi gagal (`IC1001`, "kunci internal tidak naik") bila satu kunci adalah awalan kunci lain, misalnya `k1` dan `k10`. Bug ini ada di 0.1.0 dan membuat database menolak tulisan; database yang terdampak pulih saat dibuka dengan versi ini (ADR-0048).
+
+### Format
+
+- SSTable naik ke `format_ver=3`: layout byte tetap, urutan kunci menurut user key lalu versi. File v1 dan v2 tetap terbaca.
+
+### Migration
+
+- Tidak ada langkah manual. Setelah versi ini menulis SSTable, database tidak dapat dipakai lagi oleh 0.1.0 (satu arah); buat salinan data sebelum upgrade bila perlu kembali.
 
 ## [0.1.0] - 2026-12-23
 
