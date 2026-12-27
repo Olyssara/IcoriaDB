@@ -254,6 +254,11 @@ func (s *Session) copyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (in
 	if len(data) > MaxCopyDataSize {
 		return 0, errs.New("IC6002", "data COPY melebihi batas 64 MiB", nil)
 	}
+	unlock, err := s.catalog.lockWrites(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	table, ok := s.catalog.LookupTable(stmt.Table)
 	if !ok {
 		return 0, errs.New("IC3002", "tabel tidak ada: "+strings.Join(stmt.Table, "."), nil)

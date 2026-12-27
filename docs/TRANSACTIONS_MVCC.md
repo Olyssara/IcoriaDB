@@ -347,6 +347,20 @@ isolasi (ADR-0041):
   membuktikan setiap jenis anomali dan history tidak valid memang terdeteksi
   sehingga checker tidak sekadar selalu lulus.
 
+### Serialisasi penulis SQL (sementara)
+
+Sampai transaksi terhubung ke engine, `INSERT`/`UPDATE`/`DELETE`, DDL, dan
+`COPY FROM` dari seluruh `Session` yang berbagi satu `Catalog` dijalankan satu
+per satu lewat `Catalog.writeSem`. Kunci dipegang sejak pembacaan skema sampai
+batch diterapkan, sehingga tidak ada lost update atau pelanggaran
+PK/UNIQUE/FK akibat penulis yang saling menyela. Tunggu kunci mengikuti
+context (`IC3013`/`IC3014`). Data `COPY FROM` sudah diterima penuh sebelum
+kunci diambil, jadi klien lambat tidak menahan penulis lain.
+
+`SELECT` tidak mengambil kunci ini. Jaminan hanya berlaku per pernyataan dan
+hanya untuk satu `Catalog` per store; pemanggil langsung `KVMap` atau
+`Store.Apply` tidak terlindungi. Lihat [ADR-0047](DECISIONS.md).
+
 ### Batasan saat ini
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
