@@ -524,6 +524,117 @@ func TestQuery_sessionInformationFunctions(t *testing.T) {
 	assertReady(t, h.readMsg(), 'I')
 }
 
+func TestQuery_informationSchema(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	h.send(qSimple(t, `SELECT table_schema, table_name FROM information_schema.tables WHERE table_name = 'items'`))
+	fields := decodeRowDescription(t, h.expect(MsgRowDescription).Payload)
+	if len(fields) != 2 || fields[0].TypeOID != OIDText || fields[1].TypeOID != OIDText {
+		t.Fatalf("metadata information_schema.tables = %+v", fields)
+	}
+	if got := rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)); strings.Join(got, ".") != "public.items" {
+		t.Fatalf("tabel information_schema = %v", got)
+	}
+	if got := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); got != "SELECT 1" {
+		t.Fatalf("tag = %q", got)
+	}
+	assertReady(t, h.readMsg(), 'I')
+
+	h.send(qSimple(t, `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'harga'`))
+	fields = decodeRowDescription(t, h.expect(MsgRowDescription).Payload)
+	if len(fields) != 2 || fields[0].TypeOID != OIDText || fields[1].TypeOID != OIDText {
+		t.Fatalf("metadata information_schema.columns = %+v", fields)
+	}
+	if got := rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)); strings.Join(got, ".") != "harga.numeric" {
+		t.Fatalf("kolom information_schema = %v", got)
+	}
+	if got := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); got != "SELECT 1" {
+		t.Fatalf("tag = %q", got)
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+func TestQuery_rewritePSQLTableList(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	h.send(qSimple(t, rewritePSQLTableList(`SELECT n.nspname as "Schema",
+  c.relname as "Name",
+  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'i' THEN 'index' WHEN 'S' THEN 'sequence' WHEN 't' THEN 'TOAST table' WHEN 'f' THEN 'foreign table' WHEN 'p' THEN 'partitioned table' WHEN 'I' THEN 'partitioned index' END as "Type",
+  pg_catalog.pg_get_userbyid(c.relowner) as "Owner"
+FROM pg_catalog.pg_class c
+     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
+WHERE c.relkind IN ('r','p','')
+      AND n.nspname <> 'pg_catalog'
+      AND n.nspname !~ '^pg_toast'
+      AND n.nspname <> 'information_schema'
+  AND pg_catalog.pg_table_is_visible(c.oid)
+ORDER BY 1,2;`)))
+	fields := decodeRowDescription(t, h.expect(MsgRowDescription).Payload)
+	if len(fields) != 4 {
+		t.Fatalf("kolom hasil \\dt = %+v", fields)
+	}
+	if got := rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)); strings.Join(got, ".") != "public.items.table.alice" {
+		t.Fatalf("baris hasil \\dt = %v", got)
+	}
+	if got := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); got != "SELECT 1" {
+		t.Fatalf("tag = %q", got)
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+func TestRewritePSQLTableList(t *testing.T) {
+	query := `SELECT n.nspname as "Schema",
+  c.relname as "Name",
+  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'i' THEN 'index' WHEN 'S' THEN 'sequence' WHEN 't' THEN 'TOAST table' WHEN 'f' THEN 'foreign table' WHEN 'p' THEN 'partitioned table' WHEN 'I' THEN 'partitioned index' END as "Type",
+  pg_catalog.pg_get_userbyid(c.relowner) as "Owner"
+FROM pg_catalog.pg_class c
+     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
+WHERE c.relkind IN ('r','p','')
+      AND n.nspname <> 'pg_catalog'
+      AND n.nspname !~ '^pg_toast'
+      AND n.nspname <> 'information_schema'
+  AND pg_catalog.pg_table_is_visible(c.oid)
+ORDER BY 1,2;`
+	want := `SELECT table_schema AS "Schema", table_name AS "Name", 'table' AS "Type", current_user AS "Owner"
+FROM information_schema.tables
+WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema'
+ORDER BY 1,2`
+	if got := rewritePSQLTableList(query); got != want {
+		t.Fatalf("rewritePSQLTableList mismatch:\n%s", got)
+	}
+	if got := rewritePSQLTableList("  " + strings.ReplaceAll(query, "\n", "\n    ") + "  "); got != want {
+		t.Fatalf("rewritePSQLTableList bergantung indentasi:\n%s", got)
+	}
+	ordinary := `SELECT * FROM pg_catalog.pg_tables`
+	if got := rewritePSQLTableList(ordinary); got != ordinary {
+		t.Fatalf("query di luar subset diubah: %q", got)
+	}
+	relation := `SELECT c.oid,
+  n.nspname,
+  c.relname
+FROM pg_catalog.pg_class c
+     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relname OPERATOR(pg_catalog.~) '^(items)$' COLLATE pg_catalog.default
+  AND pg_catalog.pg_table_is_visible(c.oid)
+ORDER BY 2, 3`
+	wantRelation := `SELECT table_name AS oid, table_schema AS nspname, table_name AS relname FROM information_schema.tables WHERE table_name = 'items' ORDER BY 2, 3`
+	if got := rewritePSQLTableList(relation); got != wantRelation {
+		t.Fatalf("lookup \u005cd tidak ditulis ulang:\n%s", got)
+	}
+	indexLookup := `SELECT c2.relname, i.indisprimary, i.indisunique, i.indisclustered, i.indisvalid, pg_catalog.pg_get_indexdef(i.indexrelid, 0, true), pg_catalog.pg_get_constraintdef(con.oid, true), contype, condeferrable, condeferred, i.indisreplident, c2.reltablespace FROM pg_catalog.pg_class c, pg_catalog.pg_class c2, pg_catalog.pg_index i LEFT JOIN pg_catalog.pg_constraint con ON (conrelid = i.indrelid AND conindid = i.indexrelid AND contype IN ('p','u','x')) WHERE c.oid = 'items' AND c.oid = i.indrelid AND i.indexrelid = c2.oid ORDER BY i.indisprimary DESC, c2.relname`
+	if got := rewritePSQLQuery(indexLookup); !strings.Contains(got, "WHERE false") {
+		t.Fatalf("lookup indeks \\d tidak ditulis ulang:\n%s", got)
+	}
+}
+
 func TestQuery_showSetSessionSetting(t *testing.T) {
 	session, cleanup := newPGTestSession(t)
 	defer cleanup()

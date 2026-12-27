@@ -257,6 +257,7 @@ func TestCatalog_rejectsDDLInSystemSchema(t *testing.T) {
 	for _, source := range []string{
 		`CREATE TABLE pg_catalog.fake (id INT)`,
 		`CREATE INDEX fake_idx ON pg_catalog.pg_tables (tablename)`,
+		`CREATE TABLE information_schema.fake (id INT)`,
 	} {
 		stmts, err := Parse(source, Postgres)
 		if err != nil {

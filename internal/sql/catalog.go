@@ -291,7 +291,7 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 	changed := false
 	for _, stmt := range stmts {
 		if systemCatalogDDL(stmt) {
-			return c.state.version, errs.New("IC3001", "DDL pada schema pg_catalog tidak diizinkan", nil)
+			return c.state.version, errs.New("IC3001", "DDL pada schema sistem tidak diizinkan", nil)
 		}
 		var (
 			ch  bool
@@ -357,7 +357,9 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 }
 
 func systemCatalogDDL(stmt Statement) bool {
-	isSystem := func(name QualifiedName) bool { return len(name) == 2 && strings.EqualFold(name[0], "pg_catalog") }
+	isSystem := func(name QualifiedName) bool {
+		return len(name) == 2 && (strings.EqualFold(name[0], "pg_catalog") || strings.EqualFold(name[0], "information_schema"))
+	}
 	switch st := stmt.(type) {
 	case *CreateTableStmt:
 		return st != nil && isSystem(st.Name)

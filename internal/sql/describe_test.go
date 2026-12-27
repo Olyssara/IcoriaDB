@@ -84,6 +84,58 @@ func TestSession_pgTablesVirtualReadOnly(t *testing.T) {
 	}
 }
 
+func TestSession_informationSchema_bacaSaja(t *testing.T) {
+	s, db := newExecutorTestSession(t)
+	defer func() { _ = db.Close() }()
+	s.SetRuntimeInfo("operator", "appdb", "PostgreSQL 16.0")
+	s.SetSystemCatalog("information_schema.schemata", Table{Name: QualifiedName{"information_schema", "schemata"}, Columns: []Column{
+		{Name: "catalog_name", Type: TypeName{Name: "TEXT"}}, {Name: "schema_name", Type: TypeName{Name: "TEXT"}}, {Name: "schema_owner", Type: TypeName{Name: "TEXT"}},
+	}})
+	s.SetSystemCatalog("information_schema.tables", Table{Name: QualifiedName{"information_schema", "tables"}, Columns: []Column{
+		{Name: "table_catalog", Type: TypeName{Name: "TEXT"}}, {Name: "table_schema", Type: TypeName{Name: "TEXT"}}, {Name: "table_name", Type: TypeName{Name: "TEXT"}},
+		{Name: "table_type", Type: TypeName{Name: "TEXT"}}, {Name: "is_insertable_into", Type: TypeName{Name: "TEXT"}}, {Name: "is_typed", Type: TypeName{Name: "TEXT"}},
+	}})
+	s.SetSystemCatalog("information_schema.columns", Table{Name: QualifiedName{"information_schema", "columns"}, Columns: []Column{
+		{Name: "table_catalog", Type: TypeName{Name: "TEXT"}}, {Name: "table_schema", Type: TypeName{Name: "TEXT"}}, {Name: "table_name", Type: TypeName{Name: "TEXT"}},
+		{Name: "column_name", Type: TypeName{Name: "TEXT"}}, {Name: "ordinal_position", Type: TypeName{Name: "BIGINT"}}, {Name: "column_default", Type: TypeName{Name: "TEXT"}},
+		{Name: "is_nullable", Type: TypeName{Name: "TEXT"}}, {Name: "data_type", Type: TypeName{Name: "TEXT"}}, {Name: "character_maximum_length", Type: TypeName{Name: "BIGINT"}},
+		{Name: "numeric_precision", Type: TypeName{Name: "BIGINT"}}, {Name: "numeric_scale", Type: TypeName{Name: "BIGINT"}}, {Name: "udt_catalog", Type: TypeName{Name: "TEXT"}},
+		{Name: "udt_schema", Type: TypeName{Name: "TEXT"}}, {Name: "udt_name", Type: TypeName{Name: "TEXT"}}, {Name: "is_identity", Type: TypeName{Name: "TEXT"}}, {Name: "is_generated", Type: TypeName{Name: "TEXT"}},
+	}})
+	sqlText := `SELECT table_schema, table_name FROM information_schema.tables WHERE table_catalog = 'appdb' AND table_name = 'users'`
+	result, err := s.ExecuteSQL(context.Background(), sqlText, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 1 || result.Rows[0][0].Text != "public" || result.Rows[0][1].Text != "users" {
+		t.Fatalf("information_schema.tables = %+v", result.Rows)
+	}
+	result, err = s.ExecuteSQL(context.Background(), `SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'public'`, Postgres)
+	if err != nil || len(result.Rows) != 1 || result.Rows[0][0].Text != "public" {
+		t.Fatalf("information_schema.schemata = %+v, %v", result, err)
+	}
+	result, err = s.ExecuteSQL(context.Background(), `SELECT column_name, ordinal_position, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'skor'`, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 1 || result.Rows[0][0].Text != "skor" || result.Rows[0][1].Int != 5 || result.Rows[0][2].Text != "numeric" || result.Rows[0][3].Text != "YES" {
+		t.Fatalf("information_schema.columns = %+v", result.Rows)
+	}
+	result, err = s.ExecuteSQL(context.Background(), `SELECT column_default, character_maximum_length, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'id'`, Postgres)
+	if err != nil || len(result.Rows) != 1 || result.Rows[0][0].Kind != ValueNull || result.Rows[0][1].Kind != ValueNull || result.Rows[0][2].Kind != ValueNull || result.Rows[0][3].Kind != ValueNull {
+		t.Fatalf("metadata NULL information_schema.columns = %+v, %v", result, err)
+	}
+	if _, err := s.ExecuteSQL(context.Background(), `DROP TABLE information_schema.tables`, Postgres); err == nil {
+		t.Fatal("DDL pada information_schema harus ditolak")
+	}
+	if _, err := s.ExecuteSQL(context.Background(), `DELETE FROM information_schema.tables`, Postgres); err == nil {
+		t.Fatal("DML pada information_schema harus ditolak")
+	}
+	if _, err := s.ExecuteSQL(context.Background(), `CREATE TABLE information_schema.fake (id INT)`, Postgres); err == nil {
+		t.Fatal("DDL pada schema sistem harus ditolak di parser/executor")
+	}
+}
+
 func TestDescribe_dmlReturningDanTanpaBaris(t *testing.T) {
 	s, db := newExecutorTestSession(t)
 	defer func() { _ = db.Close() }()
