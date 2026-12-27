@@ -22,13 +22,43 @@ const restartInterval = 16
 // blockTrailerSize = compression(1) + crc32c(4).
 const blockTrailerSize = 5
 
-// blockBuilder membangun satu data block. Tidak thread-safe.
+// internalTrailerSize panjang akhiran kunci internal: ts_inv(8) + kind(1).
+const internalTrailerSize = 9
+
+// compareInternal membandingkan kunci internal menurut user key, lalu
+// ts_inv‖kind. Perbandingan byte atas kunci utuh tidak setara: bila satu
+// user key adalah awalan user key lain, ts_inv kunci pendek ikut
+// dibandingkan dengan isi kunci panjang (ADR-0048). Urutan ini harus sama
+// dengan urutan memtable dan merge engine.
+func compareInternal(a, b []byte) int {
+	if len(a) < internalTrailerSize || len(b) < internalTrailerSize {
+		// Bukan kunci internal sah (blok rusak): cukup deterministik.
+		return bytes.Compare(a, b)
+	}
+	ua, ub := len(a)-internalTrailerSize, len(b)-internalTrailerSize
+	if c := bytes.Compare(a[:ua], b[:ub]); c != 0 {
+		return c
+	}
+	return bytes.Compare(a[ua:], b[ub:])
+}
+
+// blockBuilder membangun satu blok. Tidak thread-safe.
 type blockBuilder struct {
 	buf        []byte
 	restarts   []uint32 // offset restart point dalam payload
 	counter    int      // entry sejak restart terakhir
 	lastKey    []byte
 	entryCount int
+	// internalKeys true untuk blok data dan index; blok properti dan
+	// metaindex memakai nama biasa yang diurutkan per byte.
+	internalKeys bool
+}
+
+func (b *blockBuilder) compare(x, y []byte) int {
+	if b.internalKeys {
+		return compareInternal(x, y)
+	}
+	return bytes.Compare(x, y)
 }
 
 func (b *blockBuilder) reset() {
@@ -42,7 +72,7 @@ func (b *blockBuilder) reset() {
 // add menambahkan entri; key harus > lastKey. Pemanggil menjamin urutan
 // naik lintas blok (builder di-reset antar blok).
 func (b *blockBuilder) add(key, value []byte) error {
-	if b.entryCount > 0 && bytes.Compare(key, b.lastKey) <= 0 {
+	if b.entryCount > 0 && b.compare(key, b.lastKey) <= 0 {
 		return errs.New("IC1001", "kunci tidak naik", nil)
 	}
 	shared := 0
@@ -256,7 +286,8 @@ func (it *blockIter) seekFirst() bool {
 	return true
 }
 
-// seekTarget memposisikan di entri pertama dengan key >= target; false
+// seekTarget memposisikan di entri pertama dengan key >= target menurut
+// compareInternal, jadi hanya untuk blok data dan index; false
 // bila semua key < target.
 func (it *blockIter) seekTarget(target []byte) bool {
 	// restart point terakhir dengan key pertamanya <= target (binary)
@@ -283,7 +314,7 @@ func (it *blockIter) seekTarget(target []byte) bool {
 			return false
 		}
 		k := it.payload[kpos : kpos+int(nonShared)]
-		if bytes.Compare(k, target) <= 0 {
+		if compareInternal(k, target) <= 0 {
 			lo = mid
 		} else {
 			hi = mid - 1
@@ -298,7 +329,7 @@ func (it *blockIter) seekTarget(target []byte) bool {
 		if !ok {
 			return false
 		}
-		if bytes.Compare(it.key, target) >= 0 {
+		if compareInternal(it.key, target) >= 0 {
 			it.offset = next
 			it.valid = true
 			return true

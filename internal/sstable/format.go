@@ -20,8 +20,10 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 )
 
-// FormatVersion versi format file SST yang ditulis.
-const FormatVersion = 2
+// FormatVersion versi format file SST yang ditulis. v3 memakai layout byte
+// v2, tetapi entri diurutkan menurut user key lalu versi (compareInternal).
+// File v1/v2 naik menurut kedua urutan sehingga dibaca dengan cara yang sama.
+const FormatVersion = 3
 
 // Magic footer: "ICDBSST\0" (8 byte).
 var magic = []byte{'I', 'C', 'D', 'B', 'S', 'S', 'T', 0}

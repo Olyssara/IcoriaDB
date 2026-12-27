@@ -93,6 +93,7 @@ func OpenBuilder(fs vfs.FS, name string, opts Options) (*Builder, error) {
 		return nil, errs.Wrap(err, "IC1001", "buat file sst")
 	}
 	b := &Builder{f: f, opts: opts}
+	b.data.internalKeys, b.index.internalKeys = true, true
 	if opts.BitsPerKey > 0 {
 		b.filter = NewFilterBuilder(opts.BitsPerKey)
 	}
@@ -215,7 +216,7 @@ func (b *Builder) seal(plain []byte, off uint64) ([]byte, error) {
 }
 
 // Add menambahkan entri. key adalah kunci internal penuh; harus naik
-// ketat dibanding semua Add sebelumnya. value nil = tombstone (kind
+// ketat menurut compareInternal dibanding semua Add sebelumnya. value nil = tombstone (kind
 // sudah tersandikan di key oleh pemanggil; value ditulis apa adanya —
 // tombstone ditandai kind byte, value kosong).
 func (b *Builder) Add(key, value []byte) error {
@@ -231,7 +232,7 @@ func (b *Builder) Add(key, value []byte) error {
 	if len(key) < 9 {
 		return errs.New("IC1001", "kunci internal terpendek 9 byte", nil)
 	}
-	if b.entries > 0 && string(key) <= string(b.lastKey) {
+	if b.entries > 0 && compareInternal(key, b.lastKey) <= 0 {
 		return errs.New("IC1001", "kunci internal tidak naik", nil)
 	}
 	if err := b.data.add(key, value); err != nil {

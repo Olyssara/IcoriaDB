@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +21,10 @@ import (
 )
 
 const crashHelperEnv = "ICORIA_CRASH_HELPER"
+
+// crashKey menghasilkan kunci yang selalu menjadi awalan kunci berikutnya
+// agar flush dan compaction setelah crash juga menguji urutan itu.
+func crashKey(i int) []byte { return []byte("key-" + strings.Repeat("0", i)) }
 
 func TestCrashSIGKILL_helper(t *testing.T) {
 	if os.Getenv(crashHelperEnv) != "1" {
@@ -44,7 +49,7 @@ func TestCrashSIGKILL_helper(t *testing.T) {
 	}
 	for i := 1; i <= count; i++ {
 		b := &wal.Batch{Ops: []wal.Op{
-			wal.OpPut(1, []byte(fmt.Sprintf("key-%02d", i)), []byte(fmt.Sprintf("value-%02d", i))),
+			wal.OpPut(1, crashKey(i), []byte(fmt.Sprintf("value-%02d", i))),
 		}}
 		if err := e.Commit(b); err != nil {
 			t.Fatal(err)
@@ -123,7 +128,7 @@ func TestCrashSIGKILL_acknowledgedCommitsSurvive(t *testing.T) {
 				t.Fatalf("recovered files missing level %d: %+v", tc.level, reopened.vs.Current().Files)
 			}
 			for i := 1; i <= tc.commits; i++ {
-				key := []byte(fmt.Sprintf("key-%02d", i))
+				key := crashKey(i)
 				got, found, err := reopened.Get(key)
 				want := fmt.Sprintf("value-%02d", i)
 				if err != nil || !found || string(got) != want {

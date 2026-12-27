@@ -374,3 +374,25 @@ integrasinya memerlukan RFC.
 Konsekuensi: throughput tulis SQL setara satu penulis; `SELECT` tidak antre.
 Keputusan ini tidak mengubah format on-disk dan digantikan saat transaksi SQL
 terhubung ke engine. Lihat [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md).
+
+## ADR-0048: Urutan kunci internal SST menurut user key (format v3)
+
+**Diterima.** SST membandingkan kunci internal `user_key‖ts_inv‖kind` sebagai
+satu deret byte, sedangkan memtable dan merge membandingkan user key lalu
+versi. Bila satu user key adalah awalan user key lain (`k1` dan `k10`), kedua
+urutan berbeda: `ts_inv` milik `k1` diawali `0xFF` sehingga terurut setelah
+`k10`. Builder menolak entri itu, flush gagal, dan engine menolak tulisan
+berikutnya. v0.1.0 terdampak. Data yang sudah di-ack tetap ada di WAL.
+
+SST kini memakai urutan yang sama dengan memtable. Layout byte tidak berubah,
+tetapi `format_ver` naik ke 3 karena pencarian biner binary lama dapat salah
+pada file dengan urutan baru. File v1/v2 tetap dibaca tanpa migrasi: builder
+lama hanya menerima entri yang naik menurut kedua urutan.
+
+Alternatif yang ditolak: encoding user key dengan terminator (mengubah semua
+file dan memperbesar kunci) serta menolak kunci berawalan di API (membatasi
+pola kunci yang umum).
+
+Konsekuensi: DB yang macet pulih saat dibuka karena WAL di-replay lalu
+dituang. Downgrade tidak didukung setelah ada file v3; binary lama menolak
+membacanya. Lihat [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md).
