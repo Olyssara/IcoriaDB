@@ -354,3 +354,23 @@ end-to-end untuk parse/constraint/txn-lock/COPY/store tertutup, serta
 koneksi yang tetap hidup setelah error. Lihat
 [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md) dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0047: Serialisasi penulis SQL antar-sesi
+
+**Diterima (sementara).** Eksekusi DML membaca seluruh baris tabel, memvalidasi
+constraint, lalu menulis satu batch. Server memberi tiap koneksi `Session`
+sendiri tanpa koordinasi, sehingga penulis konkuren kehilangan update dan dapat
+melanggar primary key tanpa error. `Catalog`, yang dibagi seluruh sesi, kini
+memegang semaphore tulis: DML, `ApplyDDL`, dan `COPY FROM` mengambilnya sebelum
+membaca skema dan melepasnya setelah batch diterapkan. Semaphore berupa kanal
+agar tunggu dapat dibatalkan context. Urutan kunci: semaphore tulis, lalu
+mutex katalog.
+
+Alternatif kunci per tabel ditolak untuk saat ini karena foreign key dan DDL
+menyentuh beberapa tabel dan memerlukan urutan kunci tersendiri. Menghubungkan
+`internal/txn` ditunda karena `mvcc.Store` masih in-memory dan pilihan
+integrasinya memerlukan RFC.
+
+Konsekuensi: throughput tulis SQL setara satu penulis; `SELECT` tidak antre.
+Keputusan ini tidak mengubah format on-disk dan digantikan saat transaksi SQL
+terhubung ke engine. Lihat [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md).

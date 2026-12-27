@@ -201,9 +201,30 @@ func copyTypeName(t TypeName) TypeName {
 
 // Catalog katalog skema berversi. Aman dipanggil lintas goroutine.
 type Catalog struct {
-	mu    sync.Mutex
-	store Store
-	state catalogState
+	// writeSem menyerialkan seluruh penulis SQL (DML, DDL, COPY FROM) antar
+	// Session yang berbagi katalog ini. Setiap penulis membaca state tabel,
+	// memvalidasi constraint, lalu menulis; tanpa serialisasi, penulis lain
+	// dapat menyela dan menyebabkan lost update atau pelanggaran constraint.
+	// Berupa kanal agar tunggu bisa dibatalkan context. Urutan kunci:
+	// writeSem lalu mu; tidak reentrant.
+	writeSem chan struct{}
+	mu       sync.Mutex
+	store    Store
+	state    catalogState
+}
+
+// lockWrites mengambil hak tulis eksklusif dan mengembalikan fungsi pelepas.
+func (c *Catalog) lockWrites(ctx context.Context) (func(), error) {
+	// Diperiksa lebih dulu karena select memilih acak bila keduanya siap.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case c.writeSem <- struct{}{}:
+		return func() { <-c.writeSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // OpenCatalog memuat katalog dari store (kosong bila belum pernah ditulis).
@@ -211,7 +232,7 @@ func OpenCatalog(store Store) (*Catalog, error) {
 	if store == nil {
 		return nil, errs.New("IC2004", "Store katalog nil", nil)
 	}
-	c := &Catalog{store: store, state: newCatalogState()}
+	c := &Catalog{writeSem: make(chan struct{}, 1), store: store, state: newCatalogState()}
 	raw, found, err := store.Get(CatalogKey())
 	if err != nil {
 		return nil, NormalizeError(fmt.Errorf("sql: baca katalog: %w", err))
@@ -279,11 +300,13 @@ func (c *Catalog) TableByID(id uint64) (Table, bool) {
 // ada perubahan sama sekali (state di memori maupun store).
 func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uint64, err error) {
 	defer func() { err = NormalizeError(err) }()
+	unlock, err := c.lockWrites(ctx)
+	if err != nil {
+		return c.Version(), err
+	}
+	defer unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return c.state.version, err
-	}
 	if len(stmts) == 0 {
 		return c.state.version, nil
 	}
