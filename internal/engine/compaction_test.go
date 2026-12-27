@@ -290,33 +290,28 @@ func TestCompaction_tombstoneNonBottom_dipertahankan(t *testing.T) {
 	}
 }
 
-func TestCompaction_snapshotAktif_ditunda(t *testing.T) {
+func TestCompaction_snapshotAktif_berjalanDanFileLamaDitahan(t *testing.T) {
 	fs := vfs.NewMem()
 	vs, model := buildFlushed(t, fs, 5, 0, func(i int) map[string][]byte {
-		return map[string][]byte{fmt.Sprintf("k%d", i): []byte("v")}
+		return map[string][]byte{"sama": []byte(fmt.Sprintf("v%d", i)), fmt.Sprintf("k%d", i): []byte("v")}
 	})
-	v := vs.Acquire() // snapshot meminjam versi
-	defer vs.Release(v)
-
-	job := pickCompaction(vs.Current(), 4, 2<<20)
-	if job == nil {
-		t.Fatal("job harus terpilih")
-	}
+	pinned := vs.Acquire() // snapshot meminjam versi
 	e := &Engine{fs: fs, vs: vs}
-	// ponytail gate: HasReaders true → maybeCompact no-op
 	if err := e.maybeCompact(); err != nil {
 		t.Fatal(err)
 	}
-	if len(vs.Current().Files[0]) != 5 {
-		t.Fatalf("L0 berubah saat snapshot hidup: %d", len(vs.Current().Files[0]))
+	if n := len(vs.Current().Files[0]); n != 0 {
+		t.Fatalf("L0 = %d, compaction harus berjalan saat snapshot hidup", n)
 	}
-	vs.Release(v)
-	if err := e.maybeCompact(); err != nil {
-		t.Fatal(err)
+	assertModel(t, fs, vs.Current(), model)
+	assertModel(t, fs, pinned, model)
+	for _, f := range pinned.Files[0] {
+		if _, err := fs.Stat(sstName(f.FileID)); err != nil {
+			t.Fatalf("input yang dipin harus tetap ada: %v", err)
+		}
 	}
-	if len(vs.Current().Files[0]) != 0 {
-		t.Fatalf("L0 %d setelah lepas, mau 0", len(vs.Current().Files[0]))
-	}
+	vs.Release(pinned)
+	assertDiskHanyaVersiCurrent(t, fs, vs)
 	assertModel(t, fs, vs.Current(), model)
 }
 

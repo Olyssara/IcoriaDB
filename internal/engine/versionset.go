@@ -162,8 +162,8 @@ func (vs *VersionSet) CleanObsolete() error {
 	return removeUnreferenced(vs.fs, vs.liveFileIDs())
 }
 
-// HasReaders true bila ada versi yang sedang dipinjam pembaca
-// (snapshot). Compaction menunda pembuangan versi selama ini.
+// HasReaders true bila ada versi yang sedang dipinjam pembaca (snapshot
+// atau Get). Dipakai migrasi enkripsi, yang wajib menghapus file lama.
 func (vs *VersionSet) HasReaders() bool {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()

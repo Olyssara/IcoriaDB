@@ -279,17 +279,16 @@ func pickCompaction(v *manifest.Version, l0Trigger int, targetSize int64) *compa
 	return nil
 }
 
-// maybeCompact menjalankan satu unit compaction bila ada pekerjaan dan
-// tidak ada snapshot yang meminjam versi (versi lama mungkin membutuhkan
-// entri yang akan dibuang). Dipanggil dari jalur commit setelah flush —
+// maybeCompact menjalankan satu unit compaction bila ada pekerjaan.
+// Snapshot aktif tidak menundanya: versi yang dipin menahan file input,
+// dan snapshot baru selalu memakai seq terbaru, jadi output cukup memuat
+// versi terbaru per kunci (ADR-0049). Dipanggil dari jalur commit setelah
+// flush —
 // ponytail: sinkron, satu job per panggilan; pekerja latar + antrean
 // menyusul bersama backpressure Fase 2.
 func (e *Engine) maybeCompact() error {
 	if e.compactWorker != nil {
 		return e.maybeCompactBackground()
-	}
-	if e.vs.HasReaders() {
-		return nil
 	}
 	job, err := pickCompactionBudgeted(e.vs.Current(), e.l0Trigger(), e.opts.TargetFileSize, e.opts.CompactionMemoryBytes)
 	if err != nil {
@@ -309,7 +308,7 @@ func (e *Engine) maybeCompactBackground() error {
 	if err := e.pollCompactionLocked(); err != nil {
 		return err
 	}
-	if e.vs.HasReaders() || e.compactWorker.isRunning() || e.compactWorker.pending() {
+	if e.compactWorker.isRunning() || e.compactWorker.pending() {
 		return nil
 	}
 	job, err := pickCompactionBudgeted(e.vs.Current(), e.l0Trigger(), e.opts.TargetFileSize, e.opts.CompactionMemoryBytes)
@@ -611,7 +610,7 @@ func (e *Engine) runCompaction(job *compactionJob) error {
 	for _, s := range sinks {
 		s.Commit()
 	}
-	// tanpa snapshot hidup → input sudah tidak dirujuk siapa pun
+	// Input yang masih dirujuk versi terpin bertahan sampai Release terakhir.
 	return e.vs.CleanObsolete()
 }
 

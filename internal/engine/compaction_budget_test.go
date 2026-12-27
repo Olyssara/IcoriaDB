@@ -227,14 +227,9 @@ func TestCompactionBudget_L0OverlapSnapshotTombstoneAndShadowing(t *testing.T) {
 		opts: Options{InsecureNoEncryption: true, TargetFileSize: target, CompactionMemoryBytes: budget},
 	}
 
+	// Snapshot aktif tidak menunda compaction berbudget.
 	pinned := vs.Acquire()
-	if err := e.maybeCompact(); err != nil {
-		t.Fatal(err)
-	}
-	if len(vs.Current().Files[0]) != 5 {
-		t.Fatal("snapshot aktif harus menunda compaction berbudget")
-	}
-	vs.Release(pinned)
+	defer vs.Release(pinned)
 
 	job, err := pickCompactionBudgeted(vs.Current(), 4, target, budget)
 	if err != nil || job == nil {
@@ -766,20 +761,15 @@ func TestCompactionBudget_getPinsVersionAgainstCompactionCleanup(t *testing.T) {
 	if err := e.maybeCompact(); err != nil {
 		t.Fatal(err)
 	}
-	if len(vs.Current().Files[0]) != 4 {
-		t.Fatal("Get yang meminjam versi harus menunda compaction pembersih file")
+	if n := len(vs.Current().Files[0]); n != 0 {
+		t.Fatalf("L0 = %d, Get yang berjalan tidak boleh menunda compaction", n)
 	}
 	close(fs.release)
 	res := <-done
 	if res.err != nil || !res.found || string(res.val) != "v3" {
 		t.Fatalf("Get=%q found=%v err=%v, mau v3", res.val, res.found, res.err)
 	}
-	if err := e.maybeCompact(); err != nil {
-		t.Fatal(err)
-	}
-	if len(vs.Current().Files[0]) != 0 {
-		t.Fatalf("compaction tidak jalan setelah Get selesai: L0=%d", len(vs.Current().Files[0]))
-	}
+	assertDiskHanyaVersiCurrent(t, base, vs) // file lama dibuang setelah Get melepas pin
 	assertModel(t, base, vs.Current(), model)
 }
 

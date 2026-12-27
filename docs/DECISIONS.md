@@ -396,3 +396,25 @@ pola kunci yang umum).
 Konsekuensi: DB yang macet pulih saat dibuka karena WAL di-replay lalu
 dituang. Downgrade tidak didukung setelah ada file v3; binary lama menolak
 membacanya. Lihat [ON_DISK_FORMAT.md](ON_DISK_FORMAT.md).
+
+## ADR-0049: Compaction berjalan saat ada snapshot aktif
+
+**Diterima.** Compaction dulu tidak dimulai selama ada versi yang dipinjam,
+termasuk oleh `Get` yang sedang berjalan. Transaksi panjang (RFC 0005) akan
+menumpuk file L0 tanpa batas dan memperlambat setiap pembacaan.
+
+Penundaan itu dihapus karena tidak diperlukan. Snapshot mem-pin versinya, dan
+sweep hanya menghapus file yang tidak dirujuk versi current, versi yang dipin,
+atau output yang belum tercatat di manifest. Snapshot baru selalu memakai `seq`
+terbaru, jadi output compaction cukup memuat versi terbaru per kunci.
+
+Bukti: `specs/Compaction.tla` diperiksa menyeluruh dengan TLC, termasuk crash
+dan append manifest yang ambigu; uji model acak dengan snapshot yang ditahan;
+dan crash test `SIGKILL` saat flush, compaction, dan snapshot berjalan
+bersamaan. Menghapus perlindungan pin atau output dari model maupun kode
+membuat pemeriksaannya gagal.
+
+Konsekuensi: file lama tetap memakai disk sampai snapshot terakhir yang
+merujuknya dilepas, jadi umur snapshot perlu dibatasi (RFC 0005 bagian 4.10).
+`EncryptAtRest` tetap menolak berjalan saat ada snapshot karena wajib menghapus
+file plaintext lama. Format on-disk tidak berubah.
