@@ -349,7 +349,7 @@ func (s *Session) SetSystemCatalog(name string, table Table) {
 	if s == nil || s.catalog == nil {
 		return
 	}
-	valid := map[string]DataType{}
+	var valid map[string]DataType
 	switch name {
 	case "pg_catalog.pg_tables":
 		valid = map[string]DataType{"schemaname": DataText, "tablename": DataText, "tableowner": DataText, "tablespace": DataText, "hasindexes": DataBool, "hasrules": DataBool}
