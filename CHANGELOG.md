@@ -5,6 +5,14 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+Rilis pre-alpha: server PostgreSQL awal dengan subset SQL, serta perbaikan bug flush yang memengaruhi 0.1.0. Pengguna 0.1.0 disarankan upgrade; baca **Format** dan **Migration** lebih dulu karena upgrade ini satu arah.
+
+Belum didukung: transaksi SQL eksplisit (`BEGIN`/`COMMIT`/`ROLLBACK`, dirancang di RFC 0005), protokol MySQL, dan katalog PostgreSQL penuh.
+
+Binary Windows tersedia tetapi belum dapat dipakai dengan enkripsi: file kunci dan password wajib berizin `0400`, sedangkan Windows tidak dapat melaporkan izin itu sehingga file selalu ditolak.
+
 ### Added
 
 - PostgreSQL `information_schema.schemata`, `tables`, `columns` baca-saja; metadata diproyeksikan dari katalog aktual dan ditolak untuk DDL/DML.
@@ -41,12 +49,14 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Changed
 
+- CI dan binary rilis memakai Go 1.27.5 lewat `toolchain` di `go.mod`; versi minimum untuk pemakai library tetap Go 1.26.
 - Compaction kini berjalan walaupun ada snapshot aktif atau `Get` yang sedang membaca; sebelumnya ditunda sehingga file L0 menumpuk. File lama tetap memakai disk sampai snapshot yang merujuknya dilepas (ADR-0049).
 - `Snapshot.Get` memakai pencarian terarah seperti `DB.Get`; sebelumnya memindai dari kunci pertama sehingga waktunya tumbuh linear dengan jumlah kunci (RFC 0005 tahap 0).
 
 ### Fixed
 
 - Memanggil `Snapshot.Release` lebih dari sekali tidak lagi melepas pin milik snapshot lain pada versi yang sama.
+- Build Windows kembali berhasil; pembacaan password bootstrap memakai `O_NOFOLLOW` yang tidak ada di Windows.
 - `SET`/`SHOW` menolak literal string atau angka sebagai nama parameter, misalnya `SET '' = 0`, dengan error sintaks seperti PostgreSQL.
 - Penulisan SQL konkuren dari beberapa sesi tidak lagi kehilangan update atau menerima primary key ganda tanpa error: DML, DDL, dan `COPY FROM` diserialkan per `Catalog` dengan tunggu yang dapat dibatalkan context (ADR-0047).
 - Flush tidak lagi gagal (`IC1001`, "kunci internal tidak naik") bila satu kunci adalah awalan kunci lain, misalnya `k1` dan `k10`. Bug ini ada di 0.1.0 dan membuat database menolak tulisan; database yang terdampak pulih saat dibuka dengan versi ini (ADR-0048).
@@ -121,5 +131,6 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 - Manifest menandai kegagalan append pasca-tulis yang ambigu (`ErrAppendAmbiguous`) agar pemanggil tidak menghapus file yang mungkin sudah dirujuk edit.
 - `MaxFlushBytes` negatif ditolak dengan `IC2004` pada mode flush sinkron maupun worker latar; sebelumnya nilai negatif diabaikan diam-diam tanpa `Env`.
 
-[Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Olyssara/IcoriaDB/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Olyssara/IcoriaDB/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Olyssara/IcoriaDB/releases/tag/v0.1.0
