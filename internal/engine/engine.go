@@ -902,11 +902,14 @@ type Snapshot struct {
 	version *manifest.Version
 	mems    []*memtable.Memtable // terbaru dahulu
 	snapTs  uint64
+	release sync.Once
 }
 
 // Release mengembalikan pinjaman versi (file lama boleh terhapus).
+// Idempoten: pelepasan ganda tidak boleh mengurangi pin snapshot lain
+// pada versi yang sama, karena file di bawahnya akan terhapus.
 func (s *Snapshot) Release() {
-	s.e.vs.Release(s.version)
+	s.release.Do(func() { s.e.vs.Release(s.version) })
 }
 
 // Get mencari nilai key pada titik snapshot tanpa membuka iterator.

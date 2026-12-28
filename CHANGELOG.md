@@ -41,10 +41,12 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Changed
 
+- Compaction kini berjalan walaupun ada snapshot aktif atau `Get` yang sedang membaca; sebelumnya ditunda sehingga file L0 menumpuk. File lama tetap memakai disk sampai snapshot yang merujuknya dilepas (ADR-0049).
 - `Snapshot.Get` memakai pencarian terarah seperti `DB.Get`; sebelumnya memindai dari kunci pertama sehingga waktunya tumbuh linear dengan jumlah kunci (RFC 0005 tahap 0).
 
 ### Fixed
 
+- Memanggil `Snapshot.Release` lebih dari sekali tidak lagi melepas pin milik snapshot lain pada versi yang sama.
 - `SET`/`SHOW` menolak literal string atau angka sebagai nama parameter, misalnya `SET '' = 0`, dengan error sintaks seperti PostgreSQL.
 - Penulisan SQL konkuren dari beberapa sesi tidak lagi kehilangan update atau menerima primary key ganda tanpa error: DML, DDL, dan `COPY FROM` diserialkan per `Catalog` dengan tunggu yang dapat dibatalkan context (ADR-0047).
 - Flush tidak lagi gagal (`IC1001`, "kunci internal tidak naik") bila satu kunci adalah awalan kunci lain, misalnya `k1` dan `k10`. Bug ini ada di 0.1.0 dan membuat database menolak tulisan; database yang terdampak pulih saat dibuka dengan versi ini (ADR-0048).
