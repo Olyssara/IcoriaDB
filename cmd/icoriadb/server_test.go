@@ -97,3 +97,21 @@ func TestEnsureServerCertificate_firstRunRestrictsPrivateKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReadBootstrapPassword_symlink_ditolak(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "password")
+	if err := os.WriteFile(target, []byte("rahasia-uji\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink tidak tersedia: %v", err)
+	}
+	if _, err := readBootstrapPassword(link); err == nil {
+		t.Fatal("symlink harus ditolak")
+	}
+	if got, err := readBootstrapPassword(target); err != nil || string(got) != "rahasia-uji" {
+		t.Fatalf("file regular = %q, %v", got, err)
+	}
+}
