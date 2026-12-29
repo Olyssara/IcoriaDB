@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml)
-![Status](https://img.shields.io/badge/status-v0.1%20(pre--alpha)-orange)
+![Status](https://img.shields.io/badge/status-v0.2%20(pre--alpha)-orange)
 ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8)
 
 > Database relasional **buatan sendiri dari nol dengan Go**: satu binary, ringan, tahan banting, bisa diakses driver **PostgreSQL maupun MySQL**, dengan keamanan **post-quantum (PQC)** sejak awal.
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha — rilis 0.1 (engine KV embedded).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik, pgx TLS hybrid wajib, dan `pgbench` smoke, termasuk fungsi sesi serta `SHOW`/`SET` terbatas. Tersedia `pg_catalog.pg_tables` dan subset baca-saja `information_schema.schemata/tables/columns`; query katalog internal `psql` seperti `\d`/`\dt` belum didukung. Protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
+**Status: pre-alpha — rilis 0.2 (engine KV embedded + server PostgreSQL awal).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik, pgx TLS hybrid wajib, dan `pgbench` smoke, termasuk fungsi sesi serta `SHOW`/`SET` terbatas. Tersedia `pg_catalog.pg_tables` dan subset baca-saja `information_schema.schemata/tables/columns`; `psql` `\dt` dan `\d <tabel>` didukung terbatas, sedangkan `\d+` dan `\l` belum. Transaksi SQL eksplisit (`BEGIN`/`COMMIT`) belum tersedia. Protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
 
 ## Mengapa IcoriaDB
 

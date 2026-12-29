@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/auth"
@@ -244,7 +243,7 @@ func decodeSCRAMCredentials(data []byte) (auth.Credentials, error) {
 }
 
 func readBootstrapPassword(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 -- file kredensial eksplisit dari operator.
+	f, err := openNoFollow(path)
 	if err != nil {
 		return nil, errs.Wrap(err, "IC5002", "baca file password bootstrap")
 	}
