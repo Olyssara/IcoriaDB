@@ -5,6 +5,18 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+### Added
+
+- `kv.Batch.Seq` dan `kv.Snapshot.Seq` melaporkan nomor commit, sehingga aplikasi dapat menentukan apakah suatu batch terlihat oleh suatu snapshot.
+
+### Changed
+
+- Setiap pernyataan SQL membaca data dan skema dari satu titik commit (RFC 0005 tahap 1, ADR-0050). `JOIN` dan validasi foreign key tidak lagi mencampur dua titik waktu.
+
+### Fixed
+
+- `SELECT` lewat indeks yang bersamaan dengan `UPDATE` atau `DELETE` tidak lagi gagal dengan error korupsi palsu (`IC1003`). Data tidak pernah rusak.
+
 ## [0.2.0] - 2026-12-28
 
 Rilis pre-alpha: server PostgreSQL awal dengan subset SQL, serta perbaikan bug flush yang memengaruhi 0.1.0. Pengguna 0.1.0 disarankan upgrade; baca **Format** dan **Migration** lebih dulu karena upgrade ini satu arah.

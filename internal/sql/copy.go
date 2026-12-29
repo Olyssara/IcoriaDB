@@ -254,11 +254,13 @@ func (s *Session) copyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (in
 	if len(data) > MaxCopyDataSize {
 		return 0, errs.New("IC6002", "data COPY melebihi batas 64 MiB", nil)
 	}
-	unlock, err := s.catalog.lockWrites(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer unlock()
+	return writeStatement(ctx, s, func(run *Session) (int64, error) {
+		return run.copyRows(ctx, stmt, opts, data)
+	})
+}
+
+// copyRows menulis baris COPY FROM di dalam writeStatement.
+func (s *Session) copyRows(ctx context.Context, stmt *CopyStmt, opts CopyOptions, data []byte) (int64, error) {
 	table, ok := s.catalog.LookupTable(stmt.Table)
 	if !ok {
 		return 0, errs.New("IC3002", "tabel tidak ada: "+strings.Join(stmt.Table, "."), nil)
@@ -349,6 +351,13 @@ func (s *Session) copyTo(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, e
 	if stmt.Direction != CopyOut {
 		return nil, errs.New("IC3012", "COPY TO memerlukan arah TO STDOUT", nil)
 	}
+	return readSnapshot(s, func(run *Session) (*CopyOutResult, error) {
+		return run.copyRowsOut(ctx, stmt)
+	})
+}
+
+// copyRowsOut membaca sumber COPY TO di dalam readSnapshot.
+func (s *Session) copyRowsOut(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, error) {
 	if stmt.Query != nil {
 		res, err := s.execSelect(ctx, stmt.Query, nil)
 		if err != nil {

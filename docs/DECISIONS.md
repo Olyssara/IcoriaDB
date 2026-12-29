@@ -418,3 +418,27 @@ Konsekuensi: file lama tetap memakai disk sampai snapshot terakhir yang
 merujuknya dilepas, jadi umur snapshot perlu dibatasi (RFC 0005 bagian 4.10).
 `EncryptAtRest` tetap menolak berjalan saat ada snapshot karena wajib menghapus
 file plaintext lama. Format on-disk tidak berubah.
+
+## ADR-0050: Satu snapshot per pernyataan dan commit tervalidasi
+
+**Diterima.** Tahap 0 dan 1 dari [RFC 0005](rfcs/0005-sql-transactions.md).
+Sebelumnya setiap scan membuat snapshot sendiri dan lookup baris dari indeks
+membaca data terbaru. `SELECT` lewat indeks yang bersamaan dengan `UPDATE`
+karena itu dapat gagal `IC1003` ("korup") pada data yang sehat, dan `JOIN`
+dapat membaca dua titik waktu.
+
+Setiap `SELECT`, DML, dan `COPY` kini membaca lewat satu `TxnStore`, yaitu
+snapshot engine ditambah tulisan lokal. Katalog dibekukan pada titik yang sama.
+Tulisan dikumpulkan, lalu di-commit sebagai satu batch oleh `committer`. Dengan
+`commitMu` dipegang, ia memeriksa apakah kunci sudah di-commit penulis lain
+setelah snapshot (`IC2001`), lalu menulis. Nomor commit berasal dari `seq`
+engine, yang diekspos lewat `kv.Batch.Seq` dan `kv.Snapshot.Seq`.
+
+Semaphore ADR-0047 masih ada, jadi konflik belum bisa muncul lewat SQL.
+Validasi dipasang lebih dulu agar penghapusan semaphore pada tahap 2 tidak
+sekaligus mengubah jalur commit. Validasi per kunci saja tidak melindungi
+`UNIQUE` dan foreign key; kunci penjaga pada tahap 2 yang melakukannya.
+
+Konsekuensi: snapshot ditahan selama pernyataan berjalan. Alokasi rowid tetap
+ditulis langsung di luar pernyataan. `Store` tanpa `ViewOpener` dibaca tanpa
+isolasi snapshot; hanya double uji yang demikian. Format on-disk tidak berubah.

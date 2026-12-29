@@ -1,6 +1,6 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Diterima; tahap 0 butir 1 dan 3 (bagian 4.11) selesai, sisanya belum diimplementasikan
+- **Status:** Diterima; tahap 0 dan 1 selesai, tahap 2 dan seterusnya belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
