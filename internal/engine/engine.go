@@ -905,6 +905,9 @@ type Snapshot struct {
 	release sync.Once
 }
 
+// Seq commit terakhir yang terlihat oleh snapshot; 0 berarti DB kosong.
+func (s *Snapshot) Seq() uint64 { return s.snapTs }
+
 // Release mengembalikan pinjaman versi (file lama boleh terhapus).
 // Idempoten: pelepasan ganda tidak boleh mengurangi pin snapshot lain
 // pada versi yang sama, karena file di bawahnya akan terhapus.
