@@ -673,11 +673,6 @@ func (d *dmlExec) buildReturningResult(table Table, alias string, items []Select
 }
 
 func (s *Session) execInsert(ctx context.Context, stmt *InsertStmt, params []Value) (*Result, error) {
-	unlock, err := s.catalog.lockWrites(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	d := s.newDMLExec(ctx, params)
 	table, err := d.lookupTable(stmt.Table)
 	if err != nil {
@@ -750,7 +745,7 @@ func (d *dmlExec) prepareInsertRows(ctx context.Context, table Table, newRows []
 	}
 	if table.PrimaryKey == nil {
 		for i := newStart; i < len(finalRows); i++ {
-			id, err := d.session.mapper.AllocateRowID(ctx, table.ID)
+			id, err := d.session.rowIDs.AllocateRowID(ctx, table.ID)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -779,11 +774,6 @@ type updateChange struct {
 }
 
 func (s *Session) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Value) (*Result, error) {
-	unlock, err := s.catalog.lockWrites(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	d := s.newDMLExec(ctx, params)
 	table, err := d.lookupTable(stmt.Table)
 	if err != nil {
@@ -894,11 +884,6 @@ func (s *Session) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Val
 }
 
 func (s *Session) execDelete(ctx context.Context, stmt *DeleteStmt, params []Value) (*Result, error) {
-	unlock, err := s.catalog.lockWrites(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	d := s.newDMLExec(ctx, params)
 	table, err := d.lookupTable(stmt.Table)
 	if err != nil {

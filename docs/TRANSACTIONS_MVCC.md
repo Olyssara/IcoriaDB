@@ -347,6 +347,20 @@ isolasi (ADR-0041):
   membuktikan setiap jenis anomali dan history tidak valid memang terdeteksi
   sehingga checker tidak sekadar selalu lulus.
 
+### Snapshot per pernyataan dan commit SQL
+
+Setiap `SELECT`, DML, dan `COPY` membaca data dan skema dari satu titik commit
+engine lewat `TxnStore` (`internal/sql/txnstore.go`). Tulisan pernyataan
+dikumpulkan di memori dan terlihat oleh pembacaan berikutnya pada `TxnStore`
+yang sama. Bila pernyataan berhasil, `committer` (`internal/sql/commit.go`)
+menulisnya sebagai satu batch; bila gagal, tidak ada yang ditulis.
+
+Sebelum menulis, `committer` membandingkan write set dengan tabel commit
+terbaru. Kunci yang di-commit penulis lain setelah snapshot ditolak `IC2001`
+(`40001`). Tabel itu hanya memuat commit yang masih relevan bagi penulis aktif
+dan dibatasi 100.000 kunci. Bila penuh, riwayatnya dibuang dan penulis dengan
+snapshot lebih tua ditolak `IC2001`. Lihat [ADR-0050](DECISIONS.md).
+
 ### Serialisasi penulis SQL (sementara)
 
 Sampai transaksi terhubung ke engine, `INSERT`/`UPDATE`/`DELETE`, DDL, dan

@@ -32,15 +32,41 @@ func (c *countingStore) ScanRange(ctx context.Context, lower, upper []byte, fn f
 	return c.KVStore.ScanRange(ctx, lower, upper, fn)
 }
 
+// OpenView menjaga agar scan lewat snapshot tetap terhitung.
+func (c *countingStore) OpenView() (ReadView, error) {
+	view, err := c.KVStore.OpenView()
+	return &countingView{ReadView: view, store: c}, err
+}
+
+type countingView struct {
+	ReadView
+	store *countingStore
+}
+
+func (v *countingView) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error {
+	v.store.fullScans++
+	return v.ReadView.ScanPrefix(ctx, prefix, fn)
+}
+
+func (v *countingView) ScanRange(ctx context.Context, lower, upper []byte, fn func(key, value []byte) (bool, error)) error {
+	v.store.rangeScans++
+	return v.ReadView.ScanRange(ctx, lower, upper, fn)
+}
+
 func (c *countingStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) error {
+	_, err := c.ApplySeq(ctx, puts, deletes)
+	return err
+}
+
+func (c *countingStore) ApplySeq(ctx context.Context, puts []KeyValue, deletes [][]byte) (uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if c.failApply != nil {
-		return c.failApply
+		return 0, c.failApply
 	}
 	c.applies++
-	return c.KVStore.Apply(ctx, puts, deletes)
+	return c.KVStore.ApplySeq(ctx, puts, deletes)
 }
 
 func (c *countingStore) resetCounts() {

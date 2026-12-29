@@ -29,8 +29,14 @@ func (s *KVStore) Get(key []byte) ([]byte, bool, error) {
 // Apply menulis puts dan deletes sebagai satu kv.Batch atomik.
 // Operasi kosong tidak menyentuh WAL.
 func (s *KVStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) error {
+	_, err := s.ApplySeq(ctx, puts, deletes)
+	return err
+}
+
+// ApplySeq seperti Apply dan mengembalikan nomor commit (lihat SeqApplier).
+func (s *KVStore) ApplySeq(ctx context.Context, puts []KeyValue, deletes [][]byte) (uint64, error) {
 	if len(puts) == 0 && len(deletes) == 0 {
-		return nil
+		return 0, nil
 	}
 	b := s.DB.NewBatch()
 	for _, p := range puts {
@@ -39,7 +45,20 @@ func (s *KVStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) 
 	for _, k := range deletes {
 		b.Delete(k)
 	}
-	return s.DB.ApplyContext(ctx, b)
+	err := s.DB.ApplyContext(ctx, b)
+	return b.Seq(), err
+}
+
+// OpenView memotong tampilan konsisten; pemanggil wajib memanggil Release.
+func (s *KVStore) OpenView() (ReadView, error) {
+	if s == nil || s.DB == nil {
+		return nil, errs.New("IC2004", "DB KV nil", nil)
+	}
+	snap, err := s.DB.NewSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	return &kvView{snap: snap}, nil
 }
 
 // ScanPrefix memindai seluruh entri dengan awalan prefix dalam urutan
@@ -53,18 +72,46 @@ func (s *KVStore) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, va
 // ScanRange memindai entri dengan lower <= kunci < upper dalam urutan
 // menaik memakai snapshot. upper nil berarti tanpa batas atas.
 func (s *KVStore) ScanRange(ctx context.Context, lower, upper []byte, fn func(key, value []byte) (bool, error)) error {
-	if s == nil || s.DB == nil {
-		return errs.New("IC2004", "DB KV nil", nil)
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	snap, err := s.DB.NewSnapshot()
+	view, err := s.OpenView()
 	if err != nil {
 		return err
 	}
-	defer snap.Release()
-	it, err := snap.NewIterator(lower, upper)
+	defer view.Release()
+	return view.ScanRange(ctx, lower, upper, fn)
+}
+
+// kvView ReadView di atas kv.Snapshot.
+type kvView struct {
+	snap *kv.Snapshot
+}
+
+func (v *kvView) Seq() uint64 { return v.snap.Seq() }
+
+func (v *kvView) Release() { v.snap.Release() }
+
+func (v *kvView) Get(key []byte) ([]byte, bool, error) {
+	val, err := v.snap.Get(key)
+	if errors.Is(err, kv.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return val, true, nil
+}
+
+func (v *kvView) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, value []byte) (bool, error)) error {
+	return v.ScanRange(ctx, prefix, PrefixEnd(prefix), fn)
+}
+
+func (v *kvView) ScanRange(ctx context.Context, lower, upper []byte, fn func(key, value []byte) (bool, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	it, err := v.snap.NewIterator(lower, upper)
 	if err != nil {
 		return err
 	}

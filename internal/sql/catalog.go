@@ -206,8 +206,9 @@ type Catalog struct {
 	// memvalidasi constraint, lalu menulis; tanpa serialisasi, penulis lain
 	// dapat menyela dan menyebabkan lost update atau pelanggaran constraint.
 	// Berupa kanal agar tunggu bisa dibatalkan context. Urutan kunci:
-	// writeSem lalu mu; tidak reentrant.
+	// writeSem, commits.mu, lalu mu; tidak reentrant.
 	writeSem chan struct{}
+	commits  *committer
 	mu       sync.Mutex
 	store    Store
 	state    catalogState
@@ -232,7 +233,7 @@ func OpenCatalog(store Store) (*Catalog, error) {
 	if store == nil {
 		return nil, errs.New("IC2004", "Store katalog nil", nil)
 	}
-	c := &Catalog{writeSem: make(chan struct{}, 1), store: store, state: newCatalogState()}
+	c := &Catalog{writeSem: make(chan struct{}, 1), commits: newCommitter(), store: store, state: newCatalogState()}
 	raw, found, err := store.Get(CatalogKey())
 	if err != nil {
 		return nil, NormalizeError(fmt.Errorf("sql: baca katalog: %w", err))
@@ -246,6 +247,21 @@ func OpenCatalog(store Store) (*Catalog, error) {
 	}
 	c.state = st
 	return c, nil
+}
+
+// openView membuka TxnStore pada store beserta katalog beku dari titik yang
+// sama. DDL memegang mu sejak sebelum batch-nya ditulis sampai state baru
+// terpasang, jadi skema dan data tidak mungkin berasal dari sisi DDL yang
+// berbeda. State aman dibagi karena DDL mengganti, bukan mengubah, state.
+// Katalog beku hanya untuk dibaca.
+func (c *Catalog) openView(store Store) (*Catalog, *TxnStore, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tx, err := openTxnStore(store)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &Catalog{store: tx, state: c.state}, tx, nil
 }
 
 // Version nomor versi katalog; naik satu setiap transaksi DDL yang
@@ -305,6 +321,8 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 		return c.Version(), err
 	}
 	defer unlock()
+	c.commits.mu.Lock()
+	defer c.commits.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(stmts) == 0 {
@@ -372,7 +390,7 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 		return c.state.version, fmt.Errorf("sql: encode katalog: %w", err)
 	}
 	puts = append([]KeyValue{{Key: CatalogKey(), Value: data}}, puts...)
-	if err := c.store.Apply(ctx, puts, deletes); err != nil {
+	if err := c.commits.applyLocked(ctx, c.store, puts, deletes, 0); err != nil {
 		return c.state.version, fmt.Errorf("sql: simpan katalog: %w", err)
 	}
 	c.state = next

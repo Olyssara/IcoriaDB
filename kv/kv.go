@@ -337,6 +337,7 @@ func (db *DB) Get(key []byte) ([]byte, error) {
 // Batch kumpulan operasi atomik (satu pemilik).
 type Batch struct {
 	ops []wal.Op
+	seq uint64
 }
 
 // NewBatch batch kosong.
@@ -356,7 +357,13 @@ func (b *Batch) Delete(key []byte) {
 func (b *Batch) Len() int { return len(b.ops) }
 
 // Reset kosongkan untuk dipakai ulang.
-func (b *Batch) Reset() { b.ops = b.ops[:0] }
+func (b *Batch) Reset() { b.ops, b.seq = b.ops[:0], 0 }
+
+// Seq nomor commit batch setelah Apply; naik ketat antar commit dan tetap
+// berlanjut setelah DB dibuka ulang. 0 berarti batch belum terlihat pembaca.
+// Seq bisa bukan nol walaupun Apply mengembalikan error, yaitu bila batch
+// sudah ter-commit dan yang gagal adalah pemeliharaan sesudahnya.
+func (b *Batch) Seq() uint64 { return b.seq }
 
 // Apply commit batch: semua atau tidak sama sekali. Nilai kembali nil =
 // dijamin bertahan crash.
@@ -368,7 +375,15 @@ func (db *DB) Apply(b *Batch) error {
 // tunggu write stall tanpa menandai database gagal. errors.Is(err,
 // context.Canceled/DeadlineExceeded) tetap dapat diperiksa pemanggil.
 func (db *DB) ApplyContext(ctx context.Context, b *Batch) error {
-	return mapErr(db.e.CommitContext(ctx, &wal.Batch{Ops: b.ops}))
+	wb := &wal.Batch{Ops: b.ops}
+	err := db.e.CommitContext(ctx, wb)
+	b.seq = 0
+	// WAL mengisi wb.Seq sebelum menulis; engine baru memajukan seq-nya
+	// setelah batch durabel dan terpasang di memtable.
+	if err == nil || db.e.Seq() >= wb.Seq {
+		b.seq = wb.Seq
+	}
+	return mapErr(err)
 }
 
 // GCBlobs menjalankan garbage collection blob log (nilai besar yang
@@ -423,6 +438,10 @@ func (s *Snapshot) NewIterator(lower, upper []byte) (*Iterator, error) {
 	}
 	return &Iterator{m: m}, nil
 }
+
+// Seq nomor commit terakhir yang terlihat snapshot. Batch dengan
+// Batch.Seq() <= Seq() terlihat, sisanya tidak.
+func (s *Snapshot) Seq() uint64 { return s.s.Seq() }
 
 // Release bebaskan snapshot.
 func (s *Snapshot) Release() { s.s.Release() }

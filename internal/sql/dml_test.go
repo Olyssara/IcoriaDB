@@ -586,14 +586,19 @@ type faultKVStore struct {
 }
 
 func (f *faultKVStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) error {
+	_, err := f.ApplySeq(ctx, puts, deletes)
+	return err
+}
+
+func (f *faultKVStore) ApplySeq(ctx context.Context, puts []KeyValue, deletes [][]byte) (uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if f.failApply != nil {
-		return f.failApply
+		return 0, f.failApply
 	}
 	f.applies++
-	return f.KVStore.Apply(ctx, puts, deletes)
+	return f.KVStore.ApplySeq(ctx, puts, deletes)
 }
 
 func TestDML_faultStoreAtomik(t *testing.T) {

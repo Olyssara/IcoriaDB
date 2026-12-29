@@ -49,7 +49,8 @@ bentuk predikat dan definisi indeks sekunder di katalog (lihat ADR-0030).
   format entri indeks (`0x02 | index_id | tuple | locator`). Predikat
   perbandingan non-NULL melewati entri NULL karena NULL tidak pernah lolos
   perbandingan.
-- `KVStore.ScanRange` membaca `[lower, upper)` dari snapshot. Setiap entri
+- Entri indeks, baris hasil lookup, dan skema dibaca dari snapshot pernyataan
+  yang sama (ADR-0050), jadi penulis lain tidak mengubah hasilnya. Setiap entri
   divalidasi (prefix indeks, payload versi `0x01`, tuple/locator, kecocokan
   dengan baris hasil lookup); ketidakcocokan dilaporkan `IC1003`.
 - Baris kandidat diurutkan kembali menurut urutan clustered tabel agar hasil

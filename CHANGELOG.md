@@ -5,7 +5,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-28
+## [0.2.0] - 2026-12-29
 
 Rilis pre-alpha: server PostgreSQL awal dengan subset SQL, serta perbaikan bug flush yang memengaruhi 0.1.0. Pengguna 0.1.0 disarankan upgrade; baca **Format** dan **Migration** lebih dulu karena upgrade ini satu arah.
 
@@ -15,6 +15,7 @@ Binary Windows tersedia tetapi belum dapat dipakai dengan enkripsi: file kunci d
 
 ### Added
 
+- `kv.Batch.Seq` dan `kv.Snapshot.Seq` melaporkan nomor commit, sehingga aplikasi dapat menentukan apakah suatu batch terlihat oleh suatu snapshot.
 - PostgreSQL `information_schema.schemata`, `tables`, `columns` baca-saja; metadata diproyeksikan dari katalog aktual dan ditolak untuk DDL/DML.
 - PostgreSQL `psql \\dt` dan `\\d <tabel>` didukung lewat rewrite terbatas terhadap pola katalog internal yang ditangkap; bukan implementasi katalog PostgreSQL umum. `\\d+`, `\\l` belum didukung/diverifikasi.
 - Verifikasi kompatibilitas Fase 5: psql TLS klasik/SQL, katalog langsung, `\\dt`, `\\d <tabel>`; pgx 5.14 hybrid/SCRAM-PLUS + introspeksi; pgbench 15.20 smoke 5 transaksi tanpa gagal. Driver lain belum diuji.
@@ -49,12 +50,14 @@ Binary Windows tersedia tetapi belum dapat dipakai dengan enkripsi: file kunci d
 
 ### Changed
 
+- Setiap pernyataan SQL membaca data dan skema dari satu titik commit (RFC 0005 tahap 1, ADR-0050). `JOIN` dan validasi foreign key tidak lagi mencampur dua titik waktu.
 - CI dan binary rilis memakai Go 1.27.5 lewat `toolchain` di `go.mod`; versi minimum untuk pemakai library tetap Go 1.26.
 - Compaction kini berjalan walaupun ada snapshot aktif atau `Get` yang sedang membaca; sebelumnya ditunda sehingga file L0 menumpuk. File lama tetap memakai disk sampai snapshot yang merujuknya dilepas (ADR-0049).
 - `Snapshot.Get` memakai pencarian terarah seperti `DB.Get`; sebelumnya memindai dari kunci pertama sehingga waktunya tumbuh linear dengan jumlah kunci (RFC 0005 tahap 0).
 
 ### Fixed
 
+- `SELECT` lewat indeks yang bersamaan dengan `UPDATE` atau `DELETE` tidak lagi gagal dengan error korupsi palsu (`IC1003`). Data tidak pernah rusak.
 - Memanggil `Snapshot.Release` lebih dari sekali tidak lagi melepas pin milik snapshot lain pada versi yang sama.
 - Build Windows kembali berhasil; pembacaan password bootstrap memakai `O_NOFOLLOW` yang tidak ada di Windows.
 - `SET`/`SHOW` menolak literal string atau angka sebagai nama parameter, misalnya `SET '' = 0`, dengan error sintaks seperti PostgreSQL.
