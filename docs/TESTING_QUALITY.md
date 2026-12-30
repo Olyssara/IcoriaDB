@@ -124,6 +124,33 @@ dan pelepasan `commitMu` saat gagal. Jalankan dengan `tla2tools.jar`:
 java -cp tla2tools.jar tlc2.TLC -config specs/TxnCommit.cfg specs/TxnCommit.tla
 ```
 
+## Transaksi SQL tahap 3
+
+Tahap 3 RFC 0005 diuji di `internal/sql/transaction_test.go` dan
+`internal/wire/pg/transaction_test.go`, dengan seed sintaks transaksi
+ditambahkan ke `FuzzParse` (`internal/sql/parser_test.go`):
+
+- `TestTransaction_*` menguji parser level isolasi/`READ ONLY`/`READ WRITE`,
+  `BEGIN`/`START TRANSACTION`/`COMMIT`/`ROLLBACK`, peringatan status, status
+  `E` dan `25P02`/`IC2011`, `READ COMMITTED` vs `REPEATABLE READ` beserta
+  konflik `IC2001`, kunci baris dan `SELECT ... FOR UPDATE/SHARE NOWAIT`,
+  `SET` yang dibatalkan rollback, DDL eksplisit ditolak `0A000`, DDL implisit
+  ditunda sampai commit, `COPY FROM` dalam transaksi dan read-only, serta API
+  `BeginImplicit`/`FinishImplicit`/`AbortImplicit` untuk commit, rollback,
+  dan status gagal.
+- `TestQuery_transaksi*` menguji alur protokol in-memory: `ReadyForQuery`
+  `I`/`T`/`E`, `NoticeResponse` `25001`/`25P01` pada Simple dan Extended,
+  status `E` termasuk portal selesai yang ditolak `25P02` dan `COMMIT` yang
+  menjadi `ROLLBACK`, Simple Query multi-pernyataan atomik (DML gagal dan DDL
+  `0A000`), Extended Query implisit sampai `Sync` yang commit/rollback dan DDL
+  tunggal yang ditunda, transaksi eksplisit lewat Extended, penutupan portal
+  saat transaksi selesai dengan prepared statement tetap ada, `SET` yang
+  dipulihkan rollback beserta `ParameterStatus`, `COPY FROM` yang di-rollback,
+  serta rollback saat `Terminate` dan EOF.
+- Kegagalan DDL di dalam transaksi implisit diuji agar tidak meninggalkan
+  tabel atau data parsial; DDL satu pernyataan tetap berhasil setelah `Sync`
+  meng-commit transaksi implisit.
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`
@@ -171,7 +198,9 @@ Query multi-statement dan tipe/NULL/query kosong/pemulihan error, `PREPARE`/
 `EXECUTE`/`DEALLOCATE`, Extended Query Parse/Bind/Describe/Execute/Close/
 Sync/Flush, format teks/biner seluruh tipe, `MaxRows`/`PortalSuspended`/
 resume, DML `RETURNING` dan `NoData`, DDL fallback, error skip sampai `Sync`,
-pipelining, `SHOW`/`SET` pada Simple dan Extended Query, Terminate, validasi argumen `Serve`, payload decoder rusak,
+pipelining, `SHOW`/`SET` pada Simple dan Extended Query, transaksi SQL
+(`BEGIN`/`COMMIT`/`ROLLBACK`, status `ReadyForQuery`, `NoticeResponse`,
+transaksi implisit atomik, rollback koneksi putus), Terminate, validasi argumen `Serve`, payload decoder rusak,
 serta COPY IN/OUT text/CSV/binary dan batas/error terkait. Metadata hasil
 (`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
 `Session.Describe`) diuji di `internal/sql/describe_test.go`. Rincian protokol

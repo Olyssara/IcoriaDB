@@ -6,7 +6,7 @@ CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
 Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
 teks/biner), **pemetaan SQLSTATE**, serta listener TLS 1.3 hybrid opsional.
-CancelRequest nyata, portal cursor, dan pernyataan transaksi SQL belum tersedia.
+Transaksi SQL eksplisit dan implisit tersedia (RFC 0005 tahap 3); CancelRequest nyata, portal cursor, dan savepoint SQL belum tersedia.
 
 ## 1. Framing pesan
 
@@ -150,7 +150,8 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   (`D`) untuk setiap baris, dan `CommandComplete` (`C`).
 - Command tag yang dipakai: `SELECT n`, `INSERT 0 n`, `UPDATE n`, `DELETE n`,
   `COPY n`, `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, `DROP INDEX`,
-  `PREPARE`, `EXECUTE`, `DEALLOCATE`, `SHOW`, `SET`; pernyataan lain memakai `OK`.
+  `PREPARE`, `EXECUTE`, `DEALLOCATE`, `SHOW`, `SET`, `BEGIN`,
+  `START TRANSACTION`, `COMMIT`, `ROLLBACK`; pernyataan lain memakai `OK`.
 - `SHOW`/`SET` mendukung parameter sesi: `application_name`, `client_encoding`
   (hanya `UTF8`), `DateStyle` (`ISO`/`ISO, MDY`), `IntervalStyle`
   (`postgres`), `TimeZone` (`UTC`/`Etc/UTC`), dan
@@ -159,9 +160,19 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   read-only, dan nilai di luar
   subset ditolak (`IC3012`). Perubahan nilai mengirim `ParameterStatus`; `SHOW`
   mengirim satu kolom teks dan command tag `SHOW`.
+- Bila Simple Query berisi lebih dari satu pernyataan dan sesi belum berada
+  dalam transaksi, seluruh pernyataan menjadi satu transaksi implisit yang
+  di-commit di akhir paket atau di-rollback seluruhnya bila ada error. Bila
+  sesi sudah berada dalam transaksi eksplisit, error menandai status `E` dan
+  `ReadyForQuery` mengirim `E`; sisa pernyataan dalam paket tersebut dihentikan.
+- DDL di dalam transaksi implisit multi-pernyataan ditolak `IC3012` (`0A000`)
+  agar atomisitas tetap terjaga; DDL satu pernyataan pada Simple Query tunggal
+  berjalan autocommit.
 - Error pada salah satu pernyataan menghentikan sisa pernyataan dalam paket
   tersebut, dikirim sebagai `ErrorResponse` severity `ERROR` (bukan `FATAL`),
-  lalu `ReadyForQuery`. Koneksi tetap dapat dipakai untuk query berikutnya.
+  lalu `ReadyForQuery` (`I` untuk transaksi implisit yang di-rollback atau `E`
+  untuk transaksi eksplisit yang gagal). Koneksi tetap dapat dipakai untuk
+  query berikutnya setelah transaksi eksplisit di-`ROLLBACK`.
 
 ### Extended Query (`P`/`B`/`D`/`E`/`C`/`H`/`S`/`X`)
 
@@ -190,19 +201,27 @@ Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
   parameter lalu `RowDescription` atau `NoData` (`n`); target `P` mengirim
   `RowDescription` memakai kode format hasil portal atau `NoData`. Nama yang
   tidak ada menghasilkan `IC3002` (`42P01`); target lain `08P01`.
-- **Execute** menjalankan portal (lazily pada Execute pertama). `MaxRows` 0
-  berarti semua baris; nilai positif yang lebih kecil dari sisa baris
-  mengirim sejumlah baris itu lalu `PortalSuspended` (`s`), dan Execute
-  berikutnya melanjutkan dari baris terakhir. Setelah selesai dikirim
-  `CommandComplete`; Execute ulang pada portal yang sudah selesai
-  mengembalikan tag yang sama tanpa mengeksekusi ulang pernyataan. Portal
-  kosong mengirim `EmptyQueryResponse`.
+- **Execute** menjalankan portal (lazily pada Execute pertama). Bila sesi
+  belum bertransaksi, Execute pertama memulai transaksi implisit yang
+  di-commit atau di-rollback pada `Sync`. `MaxRows` 0 berarti semua baris;
+  nilai positif yang lebih kecil dari sisa baris mengirim sejumlah baris itu
+  lalu `PortalSuspended` (`s`), dan Execute berikutnya melanjutkan dari baris
+  terakhir. Setelah selesai dikirim `CommandComplete`; Execute ulang pada
+  portal yang sudah selesai mengembalikan tag yang sama tanpa mengeksekusi
+  ulang pernyataan, kecuali pada status `E` portal non-kontrol ditolak
+  `25P02` dan portal `COMMIT`/`ROLLBACK` dieksekusi ulang. Portal kosong
+  mengirim `EmptyQueryResponse`. DDL tunggal ditunda sampai commit implisit;
+  DDL yang diikuti Execute lain sebelum `Sync` ditolak `0A000`.
 - **Close** menghapus statement (`S`) atau portal (`P`) lalu mengirim
   `CloseComplete` (`3`); nama yang tidak ada tetap dianggap berhasil. Target
   lain `08P01`.
 - **Flush** mem-flush buffer keluaran tanpa mengirim `ReadyForQuery`.
-- **Sync** mengakhiri siklus extended, membersihkan status error/skip, serta
-  mengirim dan mem-flush `ReadyForQuery` status `I`.
+- **Sync** mengakhiri siklus extended dan membersihkan status error/skip.
+  Transaksi implisit di-commit bila tidak ada error atau di-rollback bila
+  status `E`; portal ditutup, prepared statement tetap, lalu server mengirim
+  `ParameterStatus` untuk pengaturan yang berubah karena rollback, dan
+  mengirim serta mem-flush `ReadyForQuery` sesuai status sesi (`I`, `T`, atau
+  `E`).
 - **Terminate** mengakhiri `Serve` tanpa respons. Payload non-kosong ditolak
   `FATAL` `08P01`.
 
@@ -286,6 +305,28 @@ tetap NULL. Data teks/CSV wajib UTF-8 valid, teks bytea memakai format `\x`
 ditambah hex, dan hasil konversi akhir tetap melewati `CastValue`/validasi
 constraint (jumlah kolom, panjang, presisi, tipe) sehingga data rusak
 menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
+
+### Transaksi SQL dan ReadyForQuery
+
+- Perintah yang dikenali: `BEGIN`/`START TRANSACTION` dengan `ISOLATION LEVEL`
+  (`READ COMMITTED`, `READ UNCOMMITTED`, `REPEATABLE READ`; `SERIALIZABLE`
+  ditolak `0A000`) serta `READ ONLY`/`READ WRITE`, `COMMIT`/`END`,
+  `ROLLBACK`/`ABORT`, `SET TRANSACTION`, dan `SHOW transaction_isolation`.
+- `ReadyForQuery` mengirim `I` (tidak bertransaksi), `T` (transaksi aktif),
+  atau `E` (transaksi gagal). Status `E` hanya menerima `ROLLBACK`,
+  `ROLLBACK TO`, dan `COMMIT`; perintah lain dibalas `25P02`. `COMMIT` pada
+  status `E` melakukan rollback dan membalas tag `ROLLBACK`.
+- `BEGIN` di dalam transaksi dibalas `NoticeResponse` (`N`) severity `WARNING`
+  kode `25001` lalu tetap sukses tanpa mengubah status. `COMMIT`/`ROLLBACK`
+  di luar transaksi dibalas `NoticeResponse` `WARNING` kode `25P01`. Encoder
+  `NoticeResponse` mengirim field `S`, `V`, `C`, `M`, opsional `H`, dan
+  terminator NUL.
+- Portal ditutup saat transaksi selesai (Simple Query yang mengakhiri
+  transaksi, `Sync` transaksi implisit, `COMMIT`, atau `ROLLBACK`), sedangkan
+  prepared statement tetap tersedia. `SET` di dalam transaksi dibatalkan oleh
+  rollback dan server mengirim `ParameterStatus` untuk nilai yang kembali.
+- `Terminate`, EOF tanpa `Terminate`, pembatalan context `Serve`, dan shutdown
+  server selalu me-rollback transaksi aktif serta melepas kunci dan snapshot.
 
 ### Error recovery dan pipelining
 
@@ -471,12 +512,12 @@ fatal, multi-statement/pipelining, dan penolakan COPY Extended), serta
 text/CSV/binary.
 
 Belum termasuk: CancelRequest nyata, portal cursor dengan
-`DECLARE`/`FETCH`, pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`),
+`DECLARE`/`FETCH`, savepoint SQL dan DDL transaksional (RFC 0005 tahap 4–5),
 katalog PostgreSQL luas (tersedia hanya `pg_catalog.pg_tables` dan
 `information_schema.schemata/tables/columns`; rewrite wire terbatas membuat
 `psql \\dt` dan `psql \\d <tabel>` bekerja untuk pola query yang diuji,
 tetapi `\\d+`/`\\l` dan katalog umum belum tersedia), batas waktu baca/tulis koneksi,
 rate limit login, RBAC. Perintah meta `psql` `\\d+`/`\\l` belum kompatibel;
 `\\d` biasa dan `\\dt` hanya diuji untuk pola dasar. Lihat
-[DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046 dan
+[DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046/ADR-0052 dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).

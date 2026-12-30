@@ -29,6 +29,20 @@ type Result struct {
 	Columns      []string
 	Rows         [][]Value
 	RowsAffected int64
+	// CommandTag mengganti tag protokol bawaan bila tidak kosong
+	// (mis. START TRANSACTION atau ROLLBACK saat COMMIT pada status E).
+	CommandTag string
+	// Notices berisi peringatan yang harus dikirim sebagai NoticeResponse.
+	Notices []Notice
+}
+
+// Notice peringatan SQL non-fatal untuk protokol (mis. COMMIT di luar
+// transaksi). Code berisi SQLSTATE PostgreSQL.
+type Notice struct {
+	Severity string
+	Code     string
+	Message  string
+	Hint     string
 }
 
 // Session menjalankan query SQL di atas katalog dan store tertentu.
@@ -42,6 +56,7 @@ type Session struct {
 	rowIDs       *rowIDAllocator // alokator rowid tingkat database
 	wlocks       *writeLocks     // kunci pernyataan tulis aktif (Session sementara)
 	tx           *txn.Txn
+	txn          *sessionTxn // transaksi SQL eksplisit/implisit
 	prepared     preparedState
 	systemTables map[string]virtualTable
 	runtime      sessionRuntime
@@ -71,6 +86,9 @@ var sessionDefaults = map[string]string{
 func (s *Session) SessionSetting(name string) (string, bool) {
 	if s == nil {
 		return "", false
+	}
+	if strings.EqualFold(name, "transaction_isolation") {
+		return s.transactionIsolationName(), true
 	}
 	if v, ok := s.runtime.settings[name]; ok {
 		return v, true
@@ -118,6 +136,9 @@ func (s *Session) execConfig(st *ConfigStmt) (*Result, error) {
 	}
 	if strings.EqualFold(st.Name, "ALL") {
 		return nil, errs.New("IC3012", "SHOW ALL belum didukung; sebutkan nama parameter", nil)
+	}
+	if st.Show && strings.EqualFold(st.Name, "transaction_isolation") {
+		return &Result{Columns: []string{"transaction_isolation"}, Rows: [][]Value{{NewTextValue(s.transactionIsolationName())}}}, nil
 	}
 	if st.Show {
 		key, value, ok := s.sessionSettingCaseFold(st.Name)
@@ -305,6 +326,22 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if res, handled, err := s.handleTransactionControl(ctx, stmt); handled {
+		if err != nil && s.txn != nil && s.txn.status == txnStatusActive {
+			s.txn.status = txnStatusFailed
+		}
+		return res, err
+	}
+	if s.txn != nil {
+		if s.txn.status == txnStatusFailed {
+			return nil, errs.New("IC2011", "transaksi dibatalkan; lakukan ROLLBACK", nil)
+		}
+		res, err := s.executeInTransaction(ctx, stmt, params, dialect)
+		if err != nil && s.txn != nil && s.txn.status == txnStatusActive {
+			s.txn.status = txnStatusFailed
+		}
+		return res, err
 	}
 	switch st := stmt.(type) {
 	case *SelectStmt:

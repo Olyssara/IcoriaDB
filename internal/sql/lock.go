@@ -23,7 +23,7 @@ func (s *Session) validateSelectLock(stmt *SelectStmt) error {
 	default:
 		return errs.New("IC3001", "kekuatan kunci SELECT tidak dikenal: "+lock.Strength, nil)
 	}
-	if s.tx == nil {
+	if s.tx == nil && s.txn == nil {
 		return errs.New("IC3012", "SELECT FOR UPDATE/SHARE memerlukan transaksi", nil)
 	}
 	if len(stmt.From) != 1 || len(stmt.From[0].Joins) != 0 {
@@ -42,22 +42,29 @@ func (s *Session) lockSelectTable(ctx context.Context, stmt *SelectStmt) error {
 	if stmt == nil || stmt.Lock == nil {
 		return nil
 	}
-	if s.tx == nil {
+	if s.tx == nil && s.txn == nil {
 		return errs.New("IC3012", "SELECT FOR UPDATE/SHARE memerlukan transaksi", nil)
 	}
 	if len(stmt.From) != 1 {
 		return errs.New("IC3012", "penguncian SELECT hanya didukung untuk satu tabel tanpa JOIN", nil)
 	}
-	if err := s.tx.Lock(ctx, tableLockKey(stmt.From[0].Base.Name), txn.LockShared, txn.WaitBlock); err != nil {
-		return mapSelectLockError(err)
+	key := tableLockKey(stmt.From[0].Base.Name)
+	if s.tx != nil {
+		if err := s.tx.Lock(ctx, key, txn.LockShared, txn.WaitBlock); err != nil {
+			return mapSelectLockError(err)
+		}
+		return nil
 	}
-	return nil
+	if s.txn.wlocks == nil {
+		return errs.New("IC2004", "kunci tulis transaksi tidak tersedia", nil)
+	}
+	return s.txn.wlocks.acquire(ctx, key, txn.LockShared, false)
 }
 
 // lockSelectRow mengunci satu baris hasil SELECT. locked=false berarti
 // baris dilewati oleh SKIP LOCKED tanpa error.
 func (s *Session) lockSelectRow(ctx context.Context, env *rowEnv, lock *LockClause) (bool, error) {
-	if s.tx == nil {
+	if s.tx == nil && s.txn == nil {
 		return false, errs.New("IC3012", "SELECT FOR UPDATE/SHARE memerlukan transaksi", nil)
 	}
 	if env == nil || len(env.rowKey) == 0 {
@@ -74,14 +81,27 @@ func (s *Session) lockSelectRow(ctx context.Context, env *rowEnv, lock *LockClau
 	case lock.Nowait:
 		policy = txn.WaitNoWait
 	}
-	err := s.tx.Lock(ctx, env.rowKey, mode, policy)
+	if s.tx != nil {
+		err := s.tx.Lock(ctx, env.rowKey, mode, policy)
+		if err == nil {
+			return true, nil
+		}
+		if errors.Is(err, txn.ErrLockSkipped) {
+			return false, nil
+		}
+		return false, mapSelectLockError(err)
+	}
+	if s.txn.wlocks == nil {
+		return false, errs.New("IC2004", "kunci tulis transaksi tidak tersedia", nil)
+	}
+	err := s.txn.wlocks.acquirePolicy(ctx, rowLockKey(env.rowKey), mode, policy, true)
 	if err == nil {
 		return true, nil
 	}
 	if errors.Is(err, txn.ErrLockSkipped) {
 		return false, nil
 	}
-	return false, mapSelectLockError(err)
+	return false, err
 }
 
 func mapSelectLockError(err error) error {

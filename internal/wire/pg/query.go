@@ -31,6 +31,7 @@ const (
 	MsgParameterStatus      MsgType = 'S'
 	MsgBackendKeyData       MsgType = 'K'
 	MsgParameterDescription MsgType = 't'
+	MsgNotice               MsgType = 'N'
 )
 
 // Batas decoder pesan query.

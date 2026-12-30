@@ -190,6 +190,89 @@ type ConfigStmt struct {
 
 func (*ConfigStmt) stmtNode() {}
 
+// TransactionIsolation level isolasi SQL yang diparse dari pernyataan
+// transaksi. READ UNCOMMITTED diperlakukan sebagai READ COMMITTED.
+type TransactionIsolation uint8
+
+const (
+	// IsolationDefault berarti mode tidak disebutkan.
+	IsolationDefault TransactionIsolation = iota
+	// IsolationReadCommitted adalah READ COMMITTED/READ UNCOMMITTED.
+	IsolationReadCommitted
+	// IsolationRepeatableRead adalah REPEATABLE READ.
+	IsolationRepeatableRead
+	// IsolationSerializable adalah SERIALIZABLE (ditolak sampai tahap 6).
+	IsolationSerializable
+)
+
+// String mengembalikan nama SQL level isolasi huruf kecil.
+func (i TransactionIsolation) String() string {
+	switch i {
+	case IsolationReadCommitted:
+		return "read committed"
+	case IsolationRepeatableRead:
+		return "repeatable read"
+	case IsolationSerializable:
+		return "serializable"
+	default:
+		return ""
+	}
+}
+
+// TransactionMode opsi mode transaksi: level isolasi dan read-only/write.
+type TransactionMode struct {
+	Isolation    TransactionIsolation
+	IsolationSet bool
+	ReadOnly     bool
+	ReadOnlySet  bool
+}
+
+// BeginStmt pernyataan BEGIN atau START TRANSACTION.
+type BeginStmt struct {
+	Mode  TransactionMode
+	Start bool
+}
+
+func (*BeginStmt) stmtNode() {}
+
+// CommitStmt pernyataan COMMIT atau END.
+type CommitStmt struct{}
+
+func (*CommitStmt) stmtNode() {}
+
+// RollbackStmt pernyataan ROLLBACK atau ABORT.
+type RollbackStmt struct{}
+
+func (*RollbackStmt) stmtNode() {}
+
+// SetTransactionStmt pernyataan SET TRANSACTION.
+type SetTransactionStmt struct {
+	Mode TransactionMode
+}
+
+func (*SetTransactionStmt) stmtNode() {}
+
+// SavepointStmt pernyataan SAVEPOINT (ditunda ke tahap 4).
+type SavepointStmt struct {
+	Name string
+}
+
+func (*SavepointStmt) stmtNode() {}
+
+// RollbackToStmt pernyataan ROLLBACK TO SAVEPOINT (ditunda ke tahap 4).
+type RollbackToStmt struct {
+	Name string
+}
+
+func (*RollbackToStmt) stmtNode() {}
+
+// ReleaseStmt pernyataan RELEASE SAVEPOINT (ditunda ke tahap 4).
+type ReleaseStmt struct {
+	Name string
+}
+
+func (*ReleaseStmt) stmtNode() {}
+
 // InsertStmt pernyataan INSERT ... VALUES.
 type InsertStmt struct {
 	Table     QualifiedName

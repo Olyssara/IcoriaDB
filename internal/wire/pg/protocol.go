@@ -195,6 +195,34 @@ func writeErrorResponse(w io.Writer, err error, severity string) error {
 	return WriteMessage(w, MsgErrorResponse, payload)
 }
 
+// writeNoticeResponse menulis NoticeResponse non-fatal (mis. BEGIN di dalam
+// transaksi atau COMMIT di luar transaksi). Field yang dikirim aman untuk
+// klien: S/V/C/M dan H opsional.
+func writeNoticeResponse(w io.Writer, notice sql.Notice) error {
+	severity := notice.Severity
+	if severity == "" {
+		severity = "WARNING"
+	}
+	code := notice.Code
+	if code == "" {
+		code = "01000"
+	}
+	message := notice.Message
+	if message == "" {
+		message = "peringatan"
+	}
+	payload := make([]byte, 0, 48+len(message)+len(notice.Hint))
+	payload = appendField(payload, 'S', severity)
+	payload = appendField(payload, 'V', severity)
+	payload = appendField(payload, 'C', code)
+	payload = appendField(payload, 'M', message)
+	if notice.Hint != "" {
+		payload = appendField(payload, 'H', notice.Hint)
+	}
+	payload = append(payload, 0)
+	return WriteMessage(w, MsgNotice, payload)
+}
+
 type errorResponseInfo struct {
 	sqlstate string
 	message  string

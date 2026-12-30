@@ -780,6 +780,7 @@ func TestQuery_extendedTextPipelineDescribeMaxRows(t *testing.T) {
 		qDescribe(t, 'P', "p1"),
 		qExecute(t, "p1", 1),
 		qExecute(t, "p1", 0),
+		qExecute(t, "p1", 0),
 		EncodeSync(),
 	)
 	h.expect(MsgParseComplete)
@@ -805,12 +806,18 @@ func TestQuery_extendedTextPipelineDescribeMaxRows(t *testing.T) {
 	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SELECT 2" {
 		t.Fatalf("tag = %q", tag)
 	}
-	assertReady(t, h.readMsg(), 'I')
-
-	// Execute ulang portal yang sudah selesai mengembalikan tag yang sama.
-	h.send(qExecute(t, "p1", 0), EncodeSync())
+	// Execute ulang portal yang sudah selesai dalam transaksi yang sama
+	// mengembalikan tag yang sama.
 	if tag := decodeCommandTag(t, h.expect(MsgCommandComplete).Payload); tag != "SELECT 2" {
 		t.Fatalf("tag execute ulang = %q", tag)
+	}
+	assertReady(t, h.readMsg(), 'I')
+
+	// Sync menutup transaksi implisit sekaligus portalnya.
+	h.send(qExecute(t, "p1", 0), EncodeSync())
+	fieldsErr := h.readError()
+	if fieldsErr['S'] != "ERROR" || fieldsErr['C'] != "42P01" {
+		t.Fatalf("portal setelah Sync = %+v", fieldsErr)
 	}
 	assertReady(t, h.readMsg(), 'I')
 
@@ -821,7 +828,7 @@ func TestQuery_extendedTextPipelineDescribeMaxRows(t *testing.T) {
 	assertReady(t, h.readMsg(), 'I')
 
 	h.send(qBind(t, "p2", "s_pilih", nil, nil, nil), EncodeSync())
-	fieldsErr := h.readError()
+	fieldsErr = h.readError()
 	if fieldsErr['S'] != "ERROR" || fieldsErr['C'] != "42P01" {
 		t.Fatalf("error statement hilang = %+v", fieldsErr)
 	}

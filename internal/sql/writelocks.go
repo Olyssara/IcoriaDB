@@ -239,20 +239,33 @@ func lockWaitError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, txn.ErrDeadlock) {
+	switch {
+	case errors.Is(err, txn.ErrDeadlock):
 		return errs.New("IC2002", "deadlock terdeteksi saat menunggu kunci", err)
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	case errors.Is(err, txn.ErrLockNotAvailable):
+		return errs.New("IC2003", "baris terkunci", err)
+	case errors.Is(err, txn.ErrLockSkipped):
 		return err
+	case errors.Is(err, txn.ErrTxnClosed), errors.Is(err, txn.ErrTxnExpired):
+		return errs.New("IC2008", "transaksi tidak aktif", err)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
+	default:
+		return fmt.Errorf("sql: ambil kunci: %w", err)
 	}
-	return fmt.Errorf("sql: ambil kunci: %w", err)
 }
 
 func (w *writeLocks) acquire(ctx context.Context, key []byte, mode txn.LockMode, checkStale bool) error {
+	return w.acquirePolicy(ctx, key, mode, txn.WaitBlock, checkStale)
+}
+
+// acquirePolicy seperti acquire dengan kebijakan tunggu tertentu (NOWAIT /
+// SKIP LOCKED untuk SELECT FOR UPDATE/SHARE).
+func (w *writeLocks) acquirePolicy(ctx context.Context, key []byte, mode txn.LockMode, policy txn.WaitPolicy, checkStale bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := w.catalog.locks.Acquire(ctx, w.owner, key, mode, txn.WaitBlock); err != nil {
+	if err := w.catalog.locks.Acquire(ctx, w.owner, key, mode, policy); err != nil {
 		return lockWaitError(err)
 	}
 	if !checkStale {

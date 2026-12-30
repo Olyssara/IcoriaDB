@@ -480,7 +480,8 @@ katalog.
   pernah dipakai ulang dan fsync per baris hilang.
 - `SELECT ... FOR UPDATE/SHARE` mengambil kunci tabel shared lewat
   `LockManager` transaksi pada `Session`; penyatuan penuh dengan
-  `Catalog.locks` dan DML transaksi eksplisit menunggu tahap 3.
+  `Catalog.locks` dan DML transaksi eksplisit diselesaikan pada tahap 3
+  (ADR-0052).
 
 Bukti: `specs/TxnCommit.tla` diperiksa dengan TLC untuk urutan validasi,
 append, pencatatan, ack, dan append ambigu (tanpa pelanggaran invarian);
@@ -496,3 +497,57 @@ hanya ada di memori, dan setelah restart tidak ada transaksi aktif yang
 bertahan sehingga map kosong tetap benar. Format on-disk tidak berubah.
 `SELECT` biasa tetap tanpa kunci. Lihat [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md)
 dan [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+
+## ADR-0052: Transaksi SQL eksplisit dan implisit tahap 3
+
+**Diterima.** Tahap 3 dari [RFC 0005](rfcs/0005-sql-transactions.md) di atas
+`Catalog.locks`, `committer`, dan `TxnStore` tahap 1–2. `Session` menyimpan
+state `sessionTxn` (status `I`/`T`/`E`, level isolasi, read-only, penanda
+implisit, pemilik kunci, write set, salinan pengaturan sesi, kunci tulis,
+dan DDL tertunda) sehingga `BEGIN`/`START TRANSACTION`, `COMMIT`/`END`,
+`ROLLBACK`/`ABORT`, `SET TRANSACTION`, dan `SHOW transaction_isolation`
+bekerja lintas pernyataan tanpa mengubah format on-disk.
+
+- `READ COMMITTED` membuka snapshot baru per pernyataan sambil mempertahankan
+  write set dan kunci; `REPEATABLE READ` menahan snapshot pertama sampai
+  transaksi selesai. `READ UNCOMMITTED` dipetakan ke `READ COMMITTED`;
+  `SERIALIZABLE` ditolak `IC3012` (`0A000`) sampai tahap 6. `SET TRANSACTION`
+  hanya boleh mengubah mode sebelum pernyataan pertama. DML, `COPY FROM`, dan
+  `SELECT ... FOR UPDATE/SHARE` dalam transaksi memakai `writeLocks` milik
+  transaksi dan memegang kunci sampai commit/rollback.
+- Status `E` hanya menerima `ROLLBACK`, `ROLLBACK TO`, dan `COMMIT`; `COMMIT`
+  pada status `E` melakukan rollback dengan tag `ROLLBACK`, perintah lain
+  ditolak `IC2011` (`25P02`). `BEGIN` di dalam transaksi memberi
+  `NoticeResponse` peringatan `25001`; `COMMIT`/`ROLLBACK` di luar transaksi
+  memberi peringatan `25P01` tanpa mengubah status.
+- Simple Query multi-pernyataan dan rangkaian Extended Query sampai `Sync`
+  menjadi satu transaksi implisit. Error di dalamnya me-rollback seluruh
+  rangkaian dan mengirim `ReadyForQuery` `I`; transaksi eksplisit yang gagal
+  tetap `E`. `Sync` meng-commit transaksi implisit, menutup portal, dan
+  mempertahankan prepared statement. `SET` di dalam transaksi dipulihkan oleh
+  rollback dan wire mengirim ulang `ParameterStatus` untuk nilai yang berubah.
+- DDL implisit satu pernyataan ditunda sampai commit implisit; DDL di dalam
+  transaksi implisit multi-pernyataan atau setelah pernyataan lain sebelum
+  `Sync` ditolak `IC3012` (`0A000`) agar tidak ada perubahan skema parsial.
+  DDL di dalam transaksi eksplisit tetap ditolak `0A000` sampai tahap 5.
+- `Terminate`, EOF, pembatalan context `Serve`, dan shutdown server
+  memanggil `RollbackActive` untuk melepas write set, kunci, dan snapshot
+  transaksi aktif.
+
+Bukti: `internal/sql/transaction_test.go` dan
+`internal/wire/pg/transaction_test.go` menguji parser, status `I`/`T`/`E`,
+peringatan `25001`/`25P01` lewat `NoticeResponse`, isolasi `READ COMMITTED`
+vs `REPEATABLE READ`, kunci lintas transaksi, `SET` rollback, DDL
+implisit/eksplisit, COPY dalam transaksi, transaksi implisit Simple/Extended
+atomik, portal/prepared statement, serta rollback saat `Terminate`/EOF; seed
+sintaks transaksi ditambahkan ke `FuzzParse`. Tidak ada perubahan
+WAL/SSTable/manifest.
+
+Konsekuensi: perilaku Simple Query multi-pernyataan berubah menjadi atomik
+sesuai PostgreSQL, dan `ReadyForQuery` tidak lagi selalu `I`. Savepoint SQL
+(tahap 4), DDL transaksional (tahap 5), `SERIALIZABLE` (tahap 6), serta
+pengawas batas umur/ukuran transaksi SQL belum tersedia. Lihat
+[TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md),
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md), dan
+[TESTING_QUALITY.md](TESTING_QUALITY.md).
