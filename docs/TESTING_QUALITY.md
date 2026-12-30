@@ -91,6 +91,39 @@ codec pesan (`EncodeCopyData`/`EncodeCopyDone`/`EncodeCopyFail`,
 `DecodeCopy*`, chunking `writeCopyData`), serta perluasan `FuzzQueryDecoder`
 untuk payload CopyData/CopyFail/CopyDone.
 
+## Kunci, penjaga, dan commit SQL
+
+Tahap 2 RFC 0005 diuji di `internal/sql/stage2_test.go`:
+
+- `TestWriteLocks_*` memakai pembungkus `KVStore` yang memblokir scan sampai
+  snapshot terbuka untuk menyisipkan commit lain sebelum kunci baris diambil.
+  `READ COMMITTED` harus mengulang dengan snapshot baru lalu sukses,
+  `REPEATABLE READ` gagal `IC2001` tanpa membocorkan kunci. Deadlock
+  `LockManager` menjadi `IC2002`, dan DDL menunggu kunci tabel shared,
+  kunci tabel FK, serta kunci katalog exclusive.
+- `TestStage2_*` menjalankan penulis konkuren untuk indeks unik, update vs
+  insert, induk FK vs insert anak, dan banyak insert anak shared ke induk yang
+  sama; tepat satu pihak yang menang pada kasus konflik dan semua insert anak
+  sukses.
+- `TestRowIDAllocator_*` memeriksa blok durabel 256 ID, celah setelah restart,
+  konkurensi ID unik, serta error tabel nol/korup/habis/gagal tulis/context.
+- `TestSelectLock_tableSharedMenghalangiExclusive` memeriksa kunci tabel shared
+  dari `SELECT ... FOR UPDATE` terhadap kunci exclusive.
+- `TestStage2_diferensialHistoryDenganTxnManager` menghasilkan jadwal acak
+  ber-seed untuk `internal/txn` di atas `mvcc.Store` dan jalur commit SQL di
+  atas `KVStore`, memeriksa keduanya dengan `txn.CheckHistory`, lalu
+  membandingkan history-nya.
+
+`specs/TxnCommit.tla` (konfigurasi `specs/TxnCommit.cfg`) dimodelkan untuk
+`LockManager` → `commitMu` → pencatatan tabel commit terbaru; TLC memeriksa
+invarian atomisitas write set, batas `seq`, penolakan konflik tanpa tulisan,
+pencatatan sebelum ack, no-write-conflict, tidak ada ack setelah append ambigu,
+dan pelepasan `commitMu` saat gagal. Jalankan dengan `tla2tools.jar`:
+
+```sh
+java -cp tla2tools.jar tlc2.TLC -config specs/TxnCommit.cfg specs/TxnCommit.tla
+```
+
 ## Gerbang CI (wajib lulus)
 
 1. `go vet`, `staticcheck`, `golangci-lint`

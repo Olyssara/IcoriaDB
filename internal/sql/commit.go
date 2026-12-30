@@ -29,6 +29,10 @@ type SeqApplier interface {
 type committer struct {
 	mu     sync.Mutex
 	recent map[string]uint64
+	// exclusiveRecent mencatat commit terakhir yang eksklusif (tulis/penjaga
+	// exclusive) per kunci. Kunci penjaga shared dicatat di recent tetapi
+	// tidak di sini, sehingga dua pemegang shared tidak saling konflik.
+	exclusiveRecent map[string]uint64
 	// floor: riwayat commit sampai nomor ini sudah dibuang karena penuh, jadi
 	// penulis dengan snapshot lebih tua tidak bisa divalidasi.
 	floor     uint64
@@ -38,9 +42,10 @@ type committer struct {
 
 func newCommitter() *committer {
 	return &committer{
-		recent:    make(map[string]uint64),
-		active:    make(map[uint64]int),
-		maxRecent: maxRecentCommits,
+		recent:          make(map[string]uint64),
+		exclusiveRecent: make(map[string]uint64),
+		active:          make(map[uint64]int),
+		maxRecent:       maxRecentCommits,
 	}
 }
 
@@ -67,12 +72,13 @@ func (c *committer) end(readSeq uint64) {
 		return
 	}
 	delete(c.active, readSeq)
-	if len(c.recent) == 0 {
+	if len(c.recent) == 0 && len(c.exclusiveRecent) == 0 {
 		return
 	}
 	if len(c.active) == 0 {
 		// Map baru, bukan clear: clear mempertahankan memori bucket.
 		c.recent = make(map[string]uint64)
+		c.exclusiveRecent = make(map[string]uint64)
 		return
 	}
 	oldest := readSeq
@@ -90,12 +96,42 @@ func (c *committer) end(readSeq uint64) {
 			delete(c.recent, k)
 		}
 	}
+	for k, seq := range c.exclusiveRecent {
+		if seq <= oldest {
+			delete(c.exclusiveRecent, k)
+		}
+	}
+}
+
+// latest mengembalikan seq commit terakhir untuk kunci (0 bila tidak ada).
+func (c *committer) latest(key string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recent[key]
+}
+
+// latestExclusive mengembalikan seq commit eksklusif terakhir untuk kunci.
+// Pemegang penjaga shared hanya perlu memeriksa ini agar commit shared lain
+// tidak dianggap konflik.
+func (c *committer) latestExclusive(key string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exclusiveRecent[key]
 }
 
 // commit memvalidasi lalu menulis write set penulis yang membaca pada
 // readSeq. Kunci yang di-commit penulis lain setelah readSeq menghasilkan
 // konflik IC2001 tanpa menulis apa pun.
 func (c *committer) commit(ctx context.Context, store Store, readSeq uint64, puts []KeyValue, deletes [][]byte) error {
+	return c.commitWithLocks(ctx, store, readSeq, puts, deletes, nil, nil)
+}
+
+// commitWithLocks seperti commit, sekaligus mencatat kunci baris/penjaga
+// yang diperoleh pemilik (recordKeys) dan memvalidasi ulang kunci exclusive
+// (conflictKeys) sebagai lapisan pengaman kedua. Kunci shared penjaga tetap
+// dicatat agar penghapusan induk dapat mendeteksinya, tetapi tidak saling
+// konflik saat divalidasi.
+func (c *committer) commitWithLocks(ctx context.Context, store Store, readSeq uint64, puts []KeyValue, deletes [][]byte, recordKeys, conflictKeys []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if readSeq < c.floor {
@@ -105,12 +141,15 @@ func (c *committer) commit(ctx context.Context, store Store, readSeq uint64, put
 	eachKey(puts, deletes, func(key []byte) {
 		conflict = conflict || c.recent[string(key)] > readSeq
 	})
+	for _, k := range conflictKeys {
+		conflict = conflict || c.recent[k] > readSeq
+	}
 	if conflict {
 		return errs.New("IC2001", "konflik dengan commit lain; ulangi transaksi", nil)
 	}
 	// Penulis yang sedang commit ikut terdaftar di active; tulisannya sendiri
 	// hanya perlu dicatat bila ada penulis lain.
-	return c.applyLocked(ctx, store, puts, deletes, 1)
+	return c.applyLockedKeys(ctx, store, puts, deletes, recordKeys, conflictKeys, 1)
 }
 
 // applyBlind menulis tanpa validasi, tetapi tetap mencatat commit agar
@@ -118,12 +157,16 @@ func (c *committer) commit(ctx context.Context, store Store, readSeq uint64, put
 func (c *committer) applyBlind(ctx context.Context, store Store, puts []KeyValue, deletes [][]byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.applyLocked(ctx, store, puts, deletes, 0)
+	return c.applyLockedKeys(ctx, store, puts, deletes, nil, nil, 0)
 }
 
 // applyLocked menulis batch dan mencatat kuncinya bila jumlah penulis aktif
 // melebihi own. Harus memegang mu.
 func (c *committer) applyLocked(ctx context.Context, store Store, puts []KeyValue, deletes [][]byte, own int) error {
+	return c.applyLockedKeys(ctx, store, puts, deletes, nil, nil, own)
+}
+
+func (c *committer) applyLockedKeys(ctx context.Context, store Store, puts []KeyValue, deletes [][]byte, extraKeys, exclusiveKeys []string, own int) error {
 	sa, ok := store.(SeqApplier)
 	if !ok {
 		return store.Apply(ctx, puts, deletes)
@@ -139,12 +182,23 @@ func (c *committer) applyLocked(ctx context.Context, store Store, puts []KeyValu
 	if writers <= own {
 		return err
 	}
-	if len(c.recent)+len(puts)+len(deletes) > c.maxRecent {
+	if len(c.recent)+len(puts)+len(deletes)+len(extraKeys) > c.maxRecent {
 		c.recent = make(map[string]uint64)
+		c.exclusiveRecent = make(map[string]uint64)
 		c.floor = seq
 		return err
 	}
-	eachKey(puts, deletes, func(key []byte) { c.recent[string(key)] = seq })
+	eachKey(puts, deletes, func(key []byte) {
+		k := string(key)
+		c.recent[k] = seq
+		c.exclusiveRecent[k] = seq
+	})
+	for _, k := range extraKeys {
+		c.recent[k] = seq
+	}
+	for _, k := range exclusiveKeys {
+		c.exclusiveRecent[k] = seq
+	}
 	return err
 }
 

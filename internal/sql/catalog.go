@@ -6,8 +6,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
 )
 
 // Store adalah penyimpanan key-value minimal yang dibutuhkan katalog.
@@ -201,31 +203,24 @@ func copyTypeName(t TypeName) TypeName {
 
 // Catalog katalog skema berversi. Aman dipanggil lintas goroutine.
 type Catalog struct {
-	// writeSem menyerialkan seluruh penulis SQL (DML, DDL, COPY FROM) antar
-	// Session yang berbagi katalog ini. Setiap penulis membaca state tabel,
-	// memvalidasi constraint, lalu menulis; tanpa serialisasi, penulis lain
-	// dapat menyela dan menyebabkan lost update atau pelanggaran constraint.
-	// Berupa kanal agar tunggu bisa dibatalkan context. Urutan kunci:
-	// writeSem, commits.mu, lalu mu; tidak reentrant.
-	writeSem chan struct{}
+	// locks mengelola kunci tabel, baris, penjaga unik, dan katalog SQL.
+	// Urutan kunci: LockManager, commits.mu, lalu mu; LockManager tidak
+	// pernah ditunggu sambil memegang commits.mu atau mu.
+	locks    *txn.LockManager
 	commits  *committer
+	rowIDs   *rowIDAllocator
+	ownerSeq *atomic.Uint64
 	mu       sync.Mutex
 	store    Store
 	state    catalogState
 }
 
-// lockWrites mengambil hak tulis eksklusif dan mengembalikan fungsi pelepas.
-func (c *Catalog) lockWrites(ctx context.Context) (func(), error) {
-	// Diperiksa lebih dulu karena select memilih acak bila keduanya siap.
-	if err := ctx.Err(); err != nil {
-		return nil, err
+// newLockOwner memberi pemilik kunci unik untuk satu pernyataan atau DDL.
+func (c *Catalog) newLockOwner() uint64 {
+	if c.ownerSeq == nil {
+		return 1
 	}
-	select {
-	case c.writeSem <- struct{}{}:
-		return func() { <-c.writeSem }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return c.ownerSeq.Add(1)
 }
 
 // OpenCatalog memuat katalog dari store (kosong bila belum pernah ditulis).
@@ -233,7 +228,14 @@ func OpenCatalog(store Store) (*Catalog, error) {
 	if store == nil {
 		return nil, errs.New("IC2004", "Store katalog nil", nil)
 	}
-	c := &Catalog{writeSem: make(chan struct{}, 1), commits: newCommitter(), store: store, state: newCatalogState()}
+	c := &Catalog{
+		locks:    txn.NewLockManager(),
+		commits:  newCommitter(),
+		rowIDs:   newRowIDAllocator(store),
+		ownerSeq: &atomic.Uint64{},
+		store:    store,
+		state:    newCatalogState(),
+	}
 	raw, found, err := store.Get(CatalogKey())
 	if err != nil {
 		return nil, NormalizeError(fmt.Errorf("sql: baca katalog: %w", err))
@@ -261,7 +263,14 @@ func (c *Catalog) openView(store Store) (*Catalog, *TxnStore, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &Catalog{store: tx, state: c.state}, tx, nil
+	return &Catalog{
+		store:    tx,
+		state:    c.state,
+		locks:    c.locks,
+		commits:  c.commits,
+		rowIDs:   c.rowIDs,
+		ownerSeq: c.ownerSeq,
+	}, tx, nil
 }
 
 // Version nomor versi katalog; naik satu setiap transaksi DDL yang
@@ -316,18 +325,22 @@ func (c *Catalog) TableByID(id uint64) (Table, bool) {
 // ada perubahan sama sekali (state di memori maupun store).
 func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uint64, err error) {
 	defer func() { err = NormalizeError(err) }()
-	unlock, err := c.lockWrites(ctx)
-	if err != nil {
+	if len(stmts) == 0 {
+		return c.Version(), nil
+	}
+	if err := ctx.Err(); err != nil {
 		return c.Version(), err
 	}
-	defer unlock()
+	owner := c.newLockOwner()
+	if err := c.lockDDL(ctx, owner, stmts); err != nil {
+		c.locks.Release(owner)
+		return c.Version(), err
+	}
+	defer c.locks.Release(owner)
 	c.commits.mu.Lock()
 	defer c.commits.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(stmts) == 0 {
-		return c.state.version, nil
-	}
 	next := c.state.clone()
 	changed := false
 	for _, stmt := range stmts {

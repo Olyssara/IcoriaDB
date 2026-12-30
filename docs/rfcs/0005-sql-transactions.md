@@ -1,10 +1,10 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Diterima; tahap 0 dan 1 selesai, tahap 2 dan seterusnya belum diimplementasikan
+- **Status:** Diterima; tahap 0, 1, dan 2 selesai, tahap 3 dan seterusnya belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
-- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047)
+- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2)
 
 ## 1. Ringkasan
 
@@ -146,6 +146,15 @@ Alokator rowid dipindah dari `Session` ke tingkat database dan memesan ID per bl
 `LockManager` → `commitMu` → mutex katalog → engine. Tidak ada tunggu kunci baris sambil memegang `commitMu`. Semaphore ADR-0047 dihapus pada akhir tahap 2.
 
 `commitMu` dipegang selama `fsync`. Ini tidak memperburuk keadaan sekarang karena engine sudah menahan mutex-nya selama `fsync`, tetapi group commit antar transaksi belum tercapai. Pemisahan append dan `fsync` menjadi pekerjaan lanjutan setelah ada benchmark.
+
+### 4.13 Implementasi tahap 2
+
+- `Catalog` memegang `LockManager`, `committer`, dan satu `rowIDAllocator` tingkat database. Kunci tabel (`0x03 't'`), baris (`0x03 'r'`), penjaga unik/FK (`0x03 'g'`), dan katalog (`0x03 'c'`) memakai ruang kunci in-memory bersama.
+- `INSERT`/`UPDATE`/`DELETE`/`COPY FROM` mengambil kunci tabel shared (termasuk tabel induk dan anak foreign key) sebelum snapshot. `INSERT`/`UPDATE` mengambil penjaga PK/UNIQUE/indeks unik exclusive dan penjaga FK induk shared sebelum membaca baris; `UPDATE`/`DELETE` mengambil kunci baris exclusive. DDL mengambil kunci katalog exclusive lalu kunci tabel exclusive terurut.
+- Bila kunci yang didapat bertabrakan dengan commit setelah snapshot, `READ COMMITTED` mengulang pernyataan dengan snapshot baru sambil memegang kunci (maksimal 1024 kali), sedangkan `REPEATABLE READ` gagal `IC2001`. Tabel commit terbaru mencatat kunci shared dan exclusive; validasi penjaga shared hanya membandingkan commit exclusive agar insert anak bersamaan ke induk yang sama tidak saling konflik.
+- `rowIDAllocator` memesan blok 256 ID durabel di luar transaksi; rollback atau restart meninggalkan celah, tetapi ID tidak dipakai ulang.
+- Semaphore ADR-0047 dihapus. `specs/TxnCommit.tla` memeriksa validasi, append, pencatatan, ack, dan append ambigu; uji diferensial menjalankan jadwal acak yang sama pada `internal/txn`/`mvcc.Store` dan jalur commit SQL di atas `KVStore`, lalu memeriksa `CheckHistory`.
+- Kunci tabel `SELECT ... FOR UPDATE/SHARE` diambil lewat `LockManager` transaksi pada `Session`; penyatuan penuh dengan `Catalog.locks` dan DML lintas transaksi eksplisit menyusul pada tahap 3. Format on-disk tidak berubah.
 
 ## 5. Alternatif
 

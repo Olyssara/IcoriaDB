@@ -428,6 +428,9 @@ func (s *Session) execSelect(ctx context.Context, stmt *SelectStmt, params []Val
 	if err := s.validateSelectLock(stmt); err != nil {
 		return nil, err
 	}
+	if err := s.lockSelectTable(ctx, stmt); err != nil {
+		return nil, err
+	}
 	src, err := s.buildFrom(ctx, stmt.From, stmt.Where, params)
 	if err != nil {
 		return nil, err

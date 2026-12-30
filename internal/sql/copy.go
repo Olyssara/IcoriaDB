@@ -254,7 +254,7 @@ func (s *Session) copyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (in
 	if len(data) > MaxCopyDataSize {
 		return 0, errs.New("IC6002", "data COPY melebihi batas 64 MiB", nil)
 	}
-	return writeStatement(ctx, s, func(run *Session) (int64, error) {
+	return writeStatementTargets(ctx, s, []QualifiedName{stmt.Table}, func(run *Session) (int64, error) {
 		return run.copyRows(ctx, stmt, opts, data)
 	})
 }

@@ -5,6 +5,18 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+### Added
+
+- Kunci baris, penjaga unik/FK, dan kunci tabel SQL (RFC 0005 tahap 2, ADR-0051): `Catalog` kini berbagi `txn.LockManager`, `committer`, dan `rowIDAllocator`; DML/`COPY FROM` mengambil kunci tabel shared (termasuk tabel FK) sebelum snapshot, penjaga PK/`UNIQUE`/indeks unik exclusive serta penjaga tuple induk FK shared sebelum membaca baris, dan kunci baris exclusive untuk `UPDATE`/`DELETE`; DDL mengambil kunci katalog exclusive lalu kunci tabel exclusive terurut; bentrok dengan commit setelah snapshot membuat `READ COMMITTED` mengulang pernyataan (maksimal 1024 kali) dan `REPEATABLE READ` gagal `IC2001`, deadlock `IC2002`; `rowIDAllocator` memesan blok 256 rowid durabel di luar transaksi sehingga celah boleh tetapi ID tidak dipakai ulang; `SELECT ... FOR UPDATE/SHARE` mengambil kunci tabel shared lewat `LockManager` transaksi `Session`; `specs/TxnCommit.tla`/`.cfg` memodelkan validasi, append atomik, pencatatan tabel commit terbaru, ack, dan append ambigu; `internal/sql/stage2_test.go` menguji retry/`IC2001`/deadlock, kunci tabel/katalog DDL, penjaga unik termasuk indeks unik, penjaga FK shared/exclusive, alokator rowid, kunci SELECT, serta diferensial history `CheckHistory` terhadap `internal/txn`/`mvcc.Store`.
+
+### Changed
+
+- Penulisan SQL konkuren kini diserialkan per tabel, per baris, dan per tuple constraint alih-alih satu semaphore per `Catalog`, sehingga penulis pada baris berbeda dapat berjalan bersamaan (ADR-0051 menggantikan ADR-0047). Format on-disk tidak berubah.
+
+### Fixed
+
+- Penulisan SQL konkuren dari beberapa sesi tidak lagi kehilangan update atau menerima primary key ganda, duplikat `UNIQUE`/indeks unik, atau pelanggaran foreign key tanpa error.
+
 ## [0.2.0] - 2026-12-29
 
 Rilis pre-alpha: server PostgreSQL awal dengan subset SQL, serta perbaikan bug flush yang memengaruhi 0.1.0. Pengguna 0.1.0 disarankan upgrade; baca **Format** dan **Migration** lebih dulu karena upgrade ini satu arah.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
 )
 
 // runConcurrentSessions menjalankan fn serentak, masing-masing pada Session
@@ -201,10 +202,11 @@ func TestConcurrency_tungguTulisDibatalkan_errorTanpaMutasi(t *testing.T) {
 	s, db := newDMLTestSession(t)
 	defer func() { _ = db.Close() }()
 	mustExecSQL(t, s, "INSERT INTO swap VALUES (1, 'lama', 1)")
-	unlock, err := s.Catalog().lockWrites(context.Background())
-	if err != nil {
+	owner := s.Catalog().newLockOwner()
+	if err := s.Catalog().locks.Acquire(context.Background(), owner, tableLockKey(QualifiedName{"swap"}), txn.LockExclusive, txn.WaitBlock); err != nil {
 		t.Fatal(err)
 	}
+	unlock := func() { s.Catalog().locks.Release(owner) }
 	copyStmts, err := Parse("COPY swap FROM STDIN", Postgres)
 	if err != nil {
 		t.Fatal(err)
