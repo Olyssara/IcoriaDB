@@ -35,6 +35,25 @@ func (s *Session) validateSelectLock(stmt *SelectStmt) error {
 	return nil
 }
 
+// lockSelectTable mengambil kunci tabel shared untuk SELECT FOR UPDATE/SHARE
+// agar DDL tidak mengubah tabel selama transaksi memegang kunci barisnya.
+// Kunci tabel memakai ruang kunci yang sama dengan kunci baris transaksi.
+func (s *Session) lockSelectTable(ctx context.Context, stmt *SelectStmt) error {
+	if stmt == nil || stmt.Lock == nil {
+		return nil
+	}
+	if s.tx == nil {
+		return errs.New("IC3012", "SELECT FOR UPDATE/SHARE memerlukan transaksi", nil)
+	}
+	if len(stmt.From) != 1 {
+		return errs.New("IC3012", "penguncian SELECT hanya didukung untuk satu tabel tanpa JOIN", nil)
+	}
+	if err := s.tx.Lock(ctx, tableLockKey(stmt.From[0].Base.Name), txn.LockShared, txn.WaitBlock); err != nil {
+		return mapSelectLockError(err)
+	}
+	return nil
+}
+
 // lockSelectRow mengunci satu baris hasil SELECT. locked=false berarti
 // baris dilewati oleh SKIP LOCKED tanpa error.
 func (s *Session) lockSelectRow(ctx context.Context, env *rowEnv, lock *LockClause) (bool, error) {

@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -231,22 +232,56 @@ func readSnapshot[T any](s *Session, fn func(run *Session) (T, error)) (T, error
 	return fn(run)
 }
 
-// writeStatement seperti readSnapshot, tetapi tulisan fn di-commit sebagai
-// satu batch bila fn berhasil. Hak tulis (ADR-0047) diambil sebelum snapshot
-// supaya penulis berikutnya selalu melihat commit penulis sebelumnya.
+// writeStatement menjalankan fn sebagai satu pernyataan tulis autocommit
+// tanpa target tabel eksplisit. Pemanggil DML/COPY sebaiknya memakai
+// writeStatementTargets agar kunci tabel shared diambil sebelum snapshot.
 func writeStatement[T any](ctx context.Context, s *Session, fn func(run *Session) (T, error)) (T, error) {
+	return writeStatementTargets(ctx, s, nil, fn)
+}
+
+// writeStatementTargets menjalankan fn sebagai satu pernyataan tulis
+// (RFC 0005 tahap 2). Kunci tabel shared diambil sebelum snapshot; kunci
+// baris/penjaga diambil selama fn berjalan dengan owner yang sama. Bila
+// kunci bertabrakan dengan commit setelah snapshot, READ COMMITTED
+// mengulang fn dengan snapshot baru sambil tetap memegang kunci, sedangkan
+// REPEATABLE READ gagal 40001.
+func writeStatementTargets[T any](ctx context.Context, s *Session, targets []QualifiedName, fn func(run *Session) (T, error)) (T, error) {
 	var zero T
-	unlock, err := s.catalog.lockWrites(ctx)
-	if err != nil {
-		return zero, err
+	if s == nil || s.catalog == nil || s.catalog.locks == nil {
+		return zero, errs.New("IC2004", "katalog Session belum siap untuk kunci tulis", nil)
 	}
-	defer unlock()
+	wl := newWriteLocks(s.catalog, s.catalog.newLockOwner())
+	if s.tx != nil {
+		wl.isolation = s.tx.IsolationLevel()
+	}
+	defer s.catalog.locks.Release(wl.owner)
+	for range maxStatementRetries {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		if err := s.lockStatementTables(ctx, targets, wl); err != nil {
+			return zero, err
+		}
+		res, err := writeStatementOnce(ctx, s, wl, fn)
+		if errors.Is(err, errRetryStatement) {
+			continue
+		}
+		if err != nil {
+			return zero, err
+		}
+		return res, nil
+	}
+	return zero, errs.New("IC2001", "konflik berulang saat menulis; ulangi transaksi", nil)
+}
+
+func writeStatementOnce[T any](ctx context.Context, s *Session, wl *writeLocks, fn func(run *Session) (T, error)) (T, error) {
+	var zero T
 	var (
 		cat *Catalog
 		tx  *TxnStore
 	)
 	commits := s.catalog.commits
-	err = commits.begin(func() (uint64, error) {
+	err := commits.begin(func() (uint64, error) {
 		var err error
 		if cat, tx, err = s.catalog.openView(s.store); err != nil {
 			return 0, err
@@ -262,6 +297,8 @@ func writeStatement[T any](ctx context.Context, s *Session, fn func(run *Session
 	if err != nil {
 		return zero, err
 	}
+	run.wlocks = wl
+	wl.readSeq = tx.readSeq()
 	res, err := fn(run)
 	if err != nil {
 		return zero, err
@@ -270,7 +307,7 @@ func writeStatement[T any](ctx context.Context, s *Session, fn func(run *Session
 	if len(puts) == 0 && len(deletes) == 0 {
 		return res, nil
 	}
-	if err := commits.commit(ctx, s.store, tx.readSeq(), puts, deletes); err != nil {
+	if err := commits.commitWithLocks(ctx, s.store, tx.readSeq(), puts, deletes, wl.recordKeys(), wl.conflictKeys()); err != nil {
 		return zero, err
 	}
 	return res, nil
@@ -289,6 +326,7 @@ func (s *Session) withStore(cat *Catalog, store Store) (*Session, error) {
 		mapper:       mapper,
 		rowIDs:       s.rowIDs,
 		tx:           s.tx,
+		wlocks:       s.wlocks,
 		systemTables: s.systemTables,
 		runtime:      s.runtime,
 	}, nil

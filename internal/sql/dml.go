@@ -732,6 +732,18 @@ func (s *Session) execInsert(ctx context.Context, stmt *InsertStmt, params []Val
 // state final tabel dan menyiapkan batch mutasi baris+indeks. Batch baru
 // diterapkan pemanggil agar dapat membangun hasil RETURNING terlebih dahulu.
 func (d *dmlExec) prepareInsertRows(ctx context.Context, table Table, newRows []tableRow) ([]tableRow, *mutationBatch, error) {
+	if len(newRows) > 0 {
+		reqs := make(map[string]lockRequest)
+		if err := addRowUniqueGuards(reqs, table, newRows); err != nil {
+			return nil, nil, err
+		}
+		if err := d.session.addRowForeignKeyGuards(reqs, table, newRows); err != nil {
+			return nil, nil, err
+		}
+		if err := d.session.acquireLockRequests(ctx, reqs); err != nil {
+			return nil, nil, err
+		}
+	}
 	existing, err := d.loadRows(table)
 	if err != nil {
 		return nil, nil, err
@@ -857,6 +869,34 @@ func (s *Session) execUpdate(ctx context.Context, stmt *UpdateStmt, params []Val
 	if len(changes) == 0 {
 		return res, nil
 	}
+	oldRows := make([]tableRow, 0, len(changes))
+	newRows := make([]tableRow, 0, len(changes))
+	for _, ch := range changes {
+		oldRows = append(oldRows, ch.old)
+		newRows = append(newRows, finalRows[ch.idx])
+	}
+	reqs := make(map[string]lockRequest)
+	if err := addRowExclusiveLocks(reqs, table, oldRows); err != nil {
+		return nil, err
+	}
+	if err := addRowExclusiveLocks(reqs, table, newRows); err != nil {
+		return nil, err
+	}
+	if err := addRowUniqueGuards(reqs, table, oldRows); err != nil {
+		return nil, err
+	}
+	if err := addRowUniqueGuards(reqs, table, newRows); err != nil {
+		return nil, err
+	}
+	if err := s.addRowForeignKeyGuards(reqs, table, oldRows); err != nil {
+		return nil, err
+	}
+	if err := s.addRowForeignKeyGuards(reqs, table, newRows); err != nil {
+		return nil, err
+	}
+	if err := s.acquireLockRequests(ctx, reqs); err != nil {
+		return nil, err
+	}
 	if err := d.validateTableRows(table, finalRows); err != nil {
 		return nil, err
 	}
@@ -925,6 +965,16 @@ func (s *Session) execDelete(ctx context.Context, stmt *DeleteStmt, params []Val
 	}
 	if len(deleted) == 0 {
 		return res, nil
+	}
+	reqs := make(map[string]lockRequest)
+	if err := addRowExclusiveLocks(reqs, table, deleted); err != nil {
+		return nil, err
+	}
+	if err := addRowUniqueGuards(reqs, table, deleted); err != nil {
+		return nil, err
+	}
+	if err := s.acquireLockRequests(ctx, reqs); err != nil {
+		return nil, err
 	}
 	if err := d.validateReferencingForeignKeys(table, finalRows); err != nil {
 		return nil, err

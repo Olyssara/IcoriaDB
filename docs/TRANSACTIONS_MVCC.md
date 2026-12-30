@@ -361,19 +361,44 @@ terbaru. Kunci yang di-commit penulis lain setelah snapshot ditolak `IC2001`
 dan dibatasi 100.000 kunci. Bila penuh, riwayatnya dibuang dan penulis dengan
 snapshot lebih tua ditolak `IC2001`. Lihat [ADR-0050](DECISIONS.md).
 
-### Serialisasi penulis SQL (sementara)
+### Kunci tulis, penjaga, dan kunci tabel SQL
 
-Sampai transaksi terhubung ke engine, `INSERT`/`UPDATE`/`DELETE`, DDL, dan
-`COPY FROM` dari seluruh `Session` yang berbagi satu `Catalog` dijalankan satu
-per satu lewat `Catalog.writeSem`. Kunci dipegang sejak pembacaan skema sampai
-batch diterapkan, sehingga tidak ada lost update atau pelanggaran
-PK/UNIQUE/FK akibat penulis yang saling menyela. Tunggu kunci mengikuti
-context (`IC3013`/`IC3014`). Data `COPY FROM` sudah diterima penuh sebelum
-kunci diambil, jadi klien lambat tidak menahan penulis lain.
+Tahap 2 RFC 0005 menghapus semaphore `Catalog.writeSem` (ADR-0047) dan
+menggantinya dengan kunci di `txn.LockManager`. `Catalog` memegang satu
+`LockManager`, `committer`, dan `rowIDAllocator` yang dipakai bersama seluruh
+`Session`. Ruang kunci SQL memakai prefix `0x03`: tabel (`'t'`), baris
+(`'r'`), penjaga unik/FK (`'g'`), dan katalog (`'c'`). Urutan kunci:
+`LockManager` → `commitMu` → mutex katalog → engine.
 
-`SELECT` tidak mengambil kunci ini. Jaminan hanya berlaku per pernyataan dan
-hanya untuk satu `Catalog` per store; pemanggil langsung `KVMap` atau
-`Store.Apply` tidak terlindungi. Lihat [ADR-0047](DECISIONS.md).
+- DML dan `COPY FROM` mengambil kunci tabel shared untuk target beserta tabel
+  induk/anak foreign key sebelum snapshot. DDL mengambil kunci katalog
+  exclusive lalu kunci tabel exclusive terurut, termasuk tabel yang dirujuk
+  atau merujuk FK.
+- `INSERT`/`COPY` mengambil penjaga exclusive untuk PK, `UNIQUE`, dan indeks
+  unik serta penjaga shared tuple induk FK sebelum membaca baris. `UPDATE`
+  mengambil kunci baris exclusive dan penjaga unik/FK untuk nilai lama dan
+  baru; `DELETE` mengambil kunci baris dan penjaga unik exclusive sebelum
+  memeriksa tabel anak. Penjaga berupa kunci kanonik `(tabel, kolom terurut,
+  tuple)` di memori dan dilewati untuk tuple ber-`NULL`.
+- Bila kunci yang didapat bertabrakan dengan commit lain setelah snapshot,
+  `READ COMMITTED` mengulang pernyataan dengan snapshot baru sambil
+  memegang kunci (maksimal 1024 percobaan), sedangkan `REPEATABLE READ`
+  gagal `IC2001`; deadlock `LockManager` menjadi `IC2002`. Penjaga shared
+  dicatat di tabel commit terbaru agar delete induk melihat insert anak,
+  tetapi pencocokan oleh pemegang shared hanya membandingkan commit
+  exclusive sehingga banyak insert anak ke induk yang sama tidak saling
+  konflik.
+- `rowIDAllocator` (`internal/sql/rowid.go`) memesan blok 256 rowid durabel
+  di luar transaksi lewat `RowIDKey`; rollback atau restart meninggalkan
+  celah, tetapi ID tidak dipakai ulang.
+- `SELECT ... FOR UPDATE/SHARE` mengambil kunci tabel shared lewat
+  `LockManager` transaksi pada `Session`. Penyatuan ruang kunci ini dengan
+  `Catalog.locks` serta DML lintas transaksi eksplisit menunggu tahap 3.
+
+Kunci hanya berlaku untuk satu `Catalog` per store; pemanggil langsung
+`KVMap` atau `Store.Apply` tidak terlindungi. DDL masih dijalankan di luar
+transaksi eksplisit. Lihat [ADR-0051](DECISIONS.md) dan
+[RFC 0005](rfcs/0005-sql-transactions.md).
 
 ### Batasan saat ini
 
@@ -385,7 +410,9 @@ snapshot sudah tersedia, sedangkan record SSI masih disimpan di memori proses
 dan belum dipersistenkan. Batas umur/ukuran transaksi saat ini in-memory dan
 diperiksa secara lazy tanpa pengawas latar belakang atau deadline SQL. `SELECT
 FOR UPDATE` belum mendukung JOIN, subquery, `OF tabel`, atau multi-tabel, dan
-lock manager belum dipersistenkan. Lihat [ADR-0033](DECISIONS.md),
+lock manager belum dipersistenkan. Transaksi SQL eksplisit
+(`BEGIN`/`COMMIT`/`ROLLBACK`) dan DDL di dalam transaksi belum tersedia
+(tahap 3 dan 5 RFC 0005). Lihat [ADR-0033](DECISIONS.md),
 [ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md),
 [ADR-0037](DECISIONS.md), [ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
 [ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md), dan

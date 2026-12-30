@@ -39,7 +39,8 @@ type Session struct {
 	catalog      *Catalog
 	store        Store
 	mapper       *KVMap
-	rowIDs       *KVMap // alokator rowid; selalu menulis langsung, di luar pernyataan
+	rowIDs       *rowIDAllocator // alokator rowid tingkat database
+	wlocks       *writeLocks     // kunci pernyataan tulis aktif (Session sementara)
 	tx           *txn.Txn
 	prepared     preparedState
 	systemTables map[string]virtualTable
@@ -215,7 +216,7 @@ func newSession(catalog *Catalog, store Store, tx *txn.Txn) (*Session, error) {
 		catalog: catalog,
 		store:   store,
 		mapper:  mapper,
-		rowIDs:  mapper,
+		rowIDs:  catalog.rowIDs,
 		tx:      tx,
 		prepared: preparedState{
 			items: make(map[string]*PreparedStatement),
@@ -319,21 +320,21 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan INSERT nil", nil)
 		}
-		return writeStatement(ctx, s, func(run *Session) (*Result, error) {
+		return writeStatementTargets(ctx, s, []QualifiedName{st.Table}, func(run *Session) (*Result, error) {
 			return run.execInsert(ctx, st, params)
 		})
 	case *UpdateStmt:
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan UPDATE nil", nil)
 		}
-		return writeStatement(ctx, s, func(run *Session) (*Result, error) {
+		return writeStatementTargets(ctx, s, []QualifiedName{st.Table}, func(run *Session) (*Result, error) {
 			return run.execUpdate(ctx, st, params)
 		})
 	case *DeleteStmt:
 		if st == nil {
 			return nil, errs.New("IC3001", "pernyataan DELETE nil", nil)
 		}
-		return writeStatement(ctx, s, func(run *Session) (*Result, error) {
+		return writeStatementTargets(ctx, s, []QualifiedName{st.Table}, func(run *Session) (*Result, error) {
 			return run.execDelete(ctx, st, params)
 		})
 	case *CreateTableStmt, *DropTableStmt, *CreateIndexStmt, *DropIndexStmt:

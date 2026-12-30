@@ -375,6 +375,8 @@ Konsekuensi: throughput tulis SQL setara satu penulis; `SELECT` tidak antre.
 Keputusan ini tidak mengubah format on-disk dan digantikan saat transaksi SQL
 terhubung ke engine. Lihat [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md).
 
+Digantikan oleh [ADR-0051](#adr-0051-kunci-baris-penjaga-dan-kunci-tabel-sql).
+
 ## ADR-0048: Urutan kunci internal SST menurut user key (format v3)
 
 **Diterima.** SST membandingkan kunci internal `user_key‖ts_inv‖kind` sebagai
@@ -442,3 +444,55 @@ sekaligus mengubah jalur commit. Validasi per kunci saja tidak melindungi
 Konsekuensi: snapshot ditahan selama pernyataan berjalan. Alokasi rowid tetap
 ditulis langsung di luar pernyataan. `Store` tanpa `ViewOpener` dibaca tanpa
 isolasi snapshot; hanya double uji yang demikian. Format on-disk tidak berubah.
+
+## ADR-0051: Kunci baris, penjaga, dan kunci tabel SQL
+
+**Diterima.** Tahap 2 dari [RFC 0005](rfcs/0005-sql-transactions.md),
+menggantikan semaphore ADR-0047. Semua penulis SQL tetap berbagi satu
+`Catalog`, tetapi serialisasi kini per tabel, per baris, dan per tuple
+constraint sehingga penulis pada baris berbeda dapat berjalan bersamaan.
+
+`Catalog` memegang `txn.LockManager` in-memory beserta `committer` dan
+`rowIDAllocator` tingkat database. Ruang kunci SQL memakai prefix `0x03`:
+kunci tabel (`'t'`), baris (`'r'`), penjaga unik/FK (`'g'`), dan katalog
+(`'c'`). Urutan kunci global: `LockManager` → `commitMu` → mutex katalog →
+engine; kunci tidak pernah ditunggu sambil memegang `commitMu` atau mutex
+katalog.
+
+- DML dan `COPY FROM` mengambil kunci tabel shared untuk target beserta
+  tabel induk/anak foreign key sebelum snapshot. DDL mengambil kunci katalog
+  exclusive lalu kunci tabel exclusive terurut untuk seluruh tabel yang
+  disentuh dan dirujuk FK.
+- `INSERT`/`COPY` mengambil penjaga PK, `UNIQUE`, dan indeks unik exclusive
+  serta penjaga tuple induk FK shared sebelum membaca baris. `UPDATE`
+  mengambil kunci baris exclusive dan penjaga unik/FK untuk nilai lama dan
+  baru. `DELETE` mengambil kunci baris dan penjaga unik exclusive sebelum
+  memeriksa tabel anak. Tuple dengan `NULL` tidak memerlukan penjaga.
+- Setelah kunci didapat, penulis memeriksa commit terbaru pada kunci itu
+  setelah snapshot-nya. `READ COMMITTED` mengulang pernyataan dengan snapshot
+  baru sambil memegang kunci (dibatasi 1024 percobaan); `REPEATABLE READ`
+  gagal `IC2001`; deadlock `LockManager` menjadi `IC2002`. Tabel commit
+  terbaru mencatat penjaga shared agar delete induk mendeteksi insert anak,
+  tetapi validasi penjaga shared hanya membandingkan commit exclusive sehingga
+  insert anak bersamaan ke induk yang sama tidak saling konflik.
+- `rowIDAllocator` memesan ID per blok 256 secara durabel di luar transaksi
+  lewat `RowIDKey`; rollback atau restart meninggalkan celah, tetapi ID tidak
+  pernah dipakai ulang dan fsync per baris hilang.
+- `SELECT ... FOR UPDATE/SHARE` mengambil kunci tabel shared lewat
+  `LockManager` transaksi pada `Session`; penyatuan penuh dengan
+  `Catalog.locks` dan DML transaksi eksplisit menunggu tahap 3.
+
+Bukti: `specs/TxnCommit.tla` diperiksa dengan TLC untuk urutan validasi,
+append, pencatatan, ack, dan append ambigu (tanpa pelanggaran invarian);
+uji konkurensi deterministik dan acak untuk retry `READ COMMITTED`, `IC2001`
+`REPEATABLE READ`, deadlock `IC2002`, kunci tabel/katalog DDL, penjaga unik
+termasuk indeks unik, penjaga FK shared/exclusive, serta alokator rowid;
+dan uji diferensial yang menjalankan jadwal acak ber-seed yang sama pada
+`internal/txn`/`mvcc.Store` dan jalur commit SQL di atas `KVStore` lalu
+memeriksa `CheckHistory` serta membandingkan history keduanya.
+
+Konsekuensi: semaphore ADR-0047 dihapus; kunci dan tabel commit terbaru
+hanya ada di memori, dan setelah restart tidak ada transaksi aktif yang
+bertahan sehingga map kosong tetap benar. Format on-disk tidak berubah.
+`SELECT` biasa tetap tanpa kunci. Lihat [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md)
+dan [TESTING_QUALITY.md](TESTING_QUALITY.md).
