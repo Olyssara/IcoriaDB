@@ -234,6 +234,9 @@ func (s *Session) describeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
 // ada baris yang ditulis.
 func (s *Session) CopyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (int64, error) {
 	n, err := s.copyFrom(ctx, stmt, data)
+	if err != nil {
+		s.MarkTransactionFailed()
+	}
 	return n, NormalizeError(err)
 }
 
@@ -254,7 +257,7 @@ func (s *Session) copyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (in
 	if len(data) > MaxCopyDataSize {
 		return 0, errs.New("IC6002", "data COPY melebihi batas 64 MiB", nil)
 	}
-	return writeStatementTargets(ctx, s, []QualifiedName{stmt.Table}, func(run *Session) (int64, error) {
+	return withWriteTargets(ctx, s, []QualifiedName{stmt.Table}, func(run *Session) (int64, error) {
 		return run.copyRows(ctx, stmt, opts, data)
 	})
 }
@@ -335,6 +338,9 @@ func (s *Session) copyRows(ctx context.Context, stmt *CopyStmt, opts CopyOptions
 // metadata kolom beserta barisnya untuk diserialisasi lapisan protokol.
 func (s *Session) CopyTo(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, error) {
 	res, err := s.copyTo(ctx, stmt)
+	if err != nil {
+		s.MarkTransactionFailed()
+	}
 	return res, NormalizeError(err)
 }
 
@@ -351,7 +357,7 @@ func (s *Session) copyTo(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, e
 	if stmt.Direction != CopyOut {
 		return nil, errs.New("IC3012", "COPY TO memerlukan arah TO STDOUT", nil)
 	}
-	return readSnapshot(s, func(run *Session) (*CopyOutResult, error) {
+	return withReadStatement(ctx, s, func(run *Session) (*CopyOutResult, error) {
 		return run.copyRowsOut(ctx, stmt)
 	})
 }

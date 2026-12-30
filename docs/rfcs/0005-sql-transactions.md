@@ -1,10 +1,10 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Diterima; tahap 0, 1, dan 2 selesai, tahap 3 dan seterusnya belum diimplementasikan
+- **Status:** Diterima; tahap 0, 1, 2, dan 3 selesai, tahap 4 dan seterusnya belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
-- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2)
+- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3)
 
 ## 1. Ringkasan
 
@@ -122,7 +122,7 @@ Seluruh penulis data SQL harus melewati jalur ini, termasuk DDL, `COPY FROM`, da
 
 Transaksi menyimpan salinan katalog immutable yang diambil bersama snapshot-nya, sehingga skema dan data berasal dari titik yang sama. Kunci tabel mencegah DDL mengubah tabel yang sedang ditulis.
 
-Sampai tahap 5, DDL di dalam transaksi eksplisit ditolak `0A000`. Pada tahap 5, DDL menulis katalog dan entri indeks ke write set yang sama dengan DML, sehingga bisa di-rollback. DDL dari dua transaksi saling konflik pada kunci katalog.
+Sampai tahap 5, DDL di dalam transaksi eksplisit ditolak `0A000`. Pada tahap 3, DDL implisit satu pernyataan (Simple Query tunggal atau Extended Query sampai Sync) dijalankan saat commit implisit; DDL di dalam transaksi implisit multi-pernyataan atau yang diikuti pernyataan lain sebelum Sync ditolak `0A000`, sehingga rangkaian tersebut tetap atomik. Pada tahap 5, DDL menulis katalog dan entri indeks ke write set yang sama dengan DML, sehingga bisa di-rollback. DDL dari dua transaksi saling konflik pada kunci katalog.
 
 ### 4.9 Rowid
 
@@ -154,7 +154,16 @@ Alokator rowid dipindah dari `Session` ke tingkat database dan memesan ID per bl
 - Bila kunci yang didapat bertabrakan dengan commit setelah snapshot, `READ COMMITTED` mengulang pernyataan dengan snapshot baru sambil memegang kunci (maksimal 1024 kali), sedangkan `REPEATABLE READ` gagal `IC2001`. Tabel commit terbaru mencatat kunci shared dan exclusive; validasi penjaga shared hanya membandingkan commit exclusive agar insert anak bersamaan ke induk yang sama tidak saling konflik.
 - `rowIDAllocator` memesan blok 256 ID durabel di luar transaksi; rollback atau restart meninggalkan celah, tetapi ID tidak dipakai ulang.
 - Semaphore ADR-0047 dihapus. `specs/TxnCommit.tla` memeriksa validasi, append, pencatatan, ack, dan append ambigu; uji diferensial menjalankan jadwal acak yang sama pada `internal/txn`/`mvcc.Store` dan jalur commit SQL di atas `KVStore`, lalu memeriksa `CheckHistory`.
-- Kunci tabel `SELECT ... FOR UPDATE/SHARE` diambil lewat `LockManager` transaksi pada `Session`; penyatuan penuh dengan `Catalog.locks` dan DML lintas transaksi eksplisit menyusul pada tahap 3. Format on-disk tidak berubah.
+- Kunci tabel `SELECT ... FOR UPDATE/SHARE` diambil lewat `LockManager` transaksi pada `Session`; penyatuan penuh dengan `Catalog.locks` dan DML lintas transaksi eksplisit diselesaikan pada tahap 3. Format on-disk tidak berubah.
+
+### 4.14 Implementasi tahap 3
+
+- `Session` menyimpan state transaksi `sessionTxn`: status `I`/`T`/`E`, level isolasi, mode read-only, penanda implisit, pemilik kunci, write set `TxnStore`, salinan pengaturan sesi, serta kunci tulis `writeLocks`. Commit memakai `Catalog.commits` dan `commitMu` yang sama dengan tahap 2; rollback melepas write set, kunci, dan snapshot tanpa menulis apa pun.
+- `READ COMMITTED` membuka snapshot baru per pernyataan sambil mempertahankan write set dan kunci; `REPEATABLE READ` menahan snapshot pertama sampai transaksi selesai. `READ UNCOMMITTED` dipetakan ke `READ COMMITTED`, sedangkan `SERIALIZABLE` ditolak `0A000` sampai tahap 6. DML, `COPY FROM`, dan `SELECT ... FOR UPDATE/SHARE` di dalam transaksi memakai `Catalog.locks` dan tetap mengikuti retry/deadlock tahap 2.
+- Status `E` hanya menerima `ROLLBACK`, `ROLLBACK TO`, dan `COMMIT`; `COMMIT` pada status `E` melakukan rollback dengan tag `ROLLBACK`, pernyataan lain ditolak `25P02`. `BEGIN` di dalam transaksi menghasilkan peringatan `25001` lewat `NoticeResponse`; `COMMIT`/`ROLLBACK` di luar transaksi menghasilkan peringatan `25P01`. Keduanya tidak mengubah status transaksi.
+- Simple Query multi-pernyataan dan rangkaian Extended Query sampai `Sync` menjadi satu transaksi implisit. Error di dalamnya me-rollback seluruh pernyataan dalam rangkaian dan mengembalikan `ReadyForQuery` `I`; transaksi eksplisit yang gagal tetap memegang status `E`. `Sync` meng-commit transaksi implisit dan menutup portal; prepared statement tetap ada. `SET` di dalam transaksi dipulihkan oleh rollback dan wire mengirim ulang `ParameterStatus` yang berubah.
+- DDL implisit satu pernyataan ditunda sampai commit implisit; DDL di dalam transaksi implisit multi-pernyataan atau setelah pernyataan lain sebelum `Sync` ditolak `0A000` agar tidak ada perubahan parsial. DDL di dalam transaksi eksplisit tetap ditolak `0A000` sampai tahap 5. `SET TRANSACTION` hanya dapat mengubah mode sebelum pernyataan pertama (`25001`/`IC2010` setelahnya), dan `SHOW transaction_isolation` melaporkan mode aktif.
+- Putus koneksi, `Terminate`, EOF, pembatalan context, dan shutdown server me-rollback transaksi aktif lewat `RollbackActive`. Rincian pengujian ada di [TESTING_QUALITY.md](../TESTING_QUALITY.md) dan keputusan di [DECISIONS.md](../DECISIONS.md) ADR-0052.
 
 ## 5. Alternatif
 

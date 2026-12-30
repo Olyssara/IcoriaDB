@@ -166,7 +166,22 @@ func (p *parser) parseStatement() Statement {
 	case "SHOW":
 		return p.parseConfig(true)
 	case "SET":
+		if p.nextIsWord("TRANSACTION") {
+			return p.parseSetTransaction()
+		}
 		return p.parseConfig(false)
+	case "BEGIN":
+		return p.parseBegin()
+	case "START":
+		return p.parseStartTransaction()
+	case "COMMIT", "END":
+		return p.parseCommit()
+	case "ROLLBACK", "ABORT":
+		return p.parseRollback()
+	case "SAVEPOINT":
+		return p.parseSavepoint()
+	case "RELEASE":
+		return p.parseRelease()
 	case "INSERT":
 		return p.parseInsert()
 	case "UPDATE":
@@ -189,6 +204,151 @@ func (p *parser) parseStatement() Statement {
 		p.fail("pernyataan %s belum didukung", p.cur().Lit)
 		return nil
 	}
+}
+
+func (p *parser) nextIsWord(word string) bool {
+	tok := p.peek(1)
+	return (tok.Type == TokenKeyword || tok.Type == TokenIdent) && strings.EqualFold(tok.Lit, word)
+}
+
+// parseTransactionModes membaca daftar mode transaksi dipisah koma sampai
+// token berikutnya bukan mode transaksi lagi.
+func (p *parser) parseTransactionModes() TransactionMode {
+	var mode TransactionMode
+	needMode := false
+	for {
+		matched := false
+		switch {
+		case p.matchWord("ISOLATION"):
+			if !p.expectWord("LEVEL") {
+				return mode
+			}
+			switch {
+			case p.matchWord("READ"):
+				switch {
+				case p.matchWord("COMMITTED"):
+					mode.Isolation = IsolationReadCommitted
+				case p.matchWord("UNCOMMITTED"):
+					mode.Isolation = IsolationReadCommitted
+				default:
+					p.fail("diharapkan COMMITTED atau UNCOMMITTED setelah READ")
+					return mode
+				}
+			case p.matchWord("REPEATABLE"):
+				if !p.expectWord("READ") {
+					return mode
+				}
+				mode.Isolation = IsolationRepeatableRead
+			case p.matchWord("SERIALIZABLE"):
+				mode.Isolation = IsolationSerializable
+			default:
+				p.fail("level isolasi tidak dikenal: %s", describeToken(p.cur()))
+				return mode
+			}
+			mode.IsolationSet = true
+			matched = true
+		case p.matchWord("READ"):
+			switch {
+			case p.matchWord("ONLY"):
+				mode.ReadOnly = true
+				mode.ReadOnlySet = true
+			case p.matchWord("WRITE"):
+				mode.ReadOnly = false
+				mode.ReadOnlySet = true
+			default:
+				p.fail("diharapkan ONLY atau WRITE setelah READ")
+				return mode
+			}
+			matched = true
+		}
+		if !matched {
+			if needMode {
+				p.fail("diharapkan mode transaksi setelah koma, dapat %s", describeToken(p.cur()))
+			}
+			return mode
+		}
+		needMode = p.matchPunct(",")
+	}
+}
+
+func (p *parser) parseBegin() Statement {
+	p.expectKeyword("BEGIN")
+	if p.matchWord("WORK") || p.matchWord("TRANSACTION") {
+	}
+	mode := p.parseTransactionModes()
+	if p.err != nil {
+		return nil
+	}
+	return &BeginStmt{Mode: mode}
+}
+
+func (p *parser) parseStartTransaction() Statement {
+	p.expectKeyword("START")
+	if !p.expectWord("TRANSACTION") {
+		return nil
+	}
+	mode := p.parseTransactionModes()
+	if p.err != nil {
+		return nil
+	}
+	return &BeginStmt{Mode: mode, Start: true}
+}
+
+func (p *parser) parseCommit() Statement {
+	p.advance()
+	if p.matchWord("WORK") || p.matchWord("TRANSACTION") {
+	}
+	return &CommitStmt{}
+}
+
+func (p *parser) parseRollback() Statement {
+	p.advance()
+	if p.matchWord("WORK") || p.matchWord("TRANSACTION") {
+	}
+	if p.matchWord("TO") {
+		p.matchWord("SAVEPOINT")
+		name, ok := p.expectIdent()
+		if !ok {
+			return nil
+		}
+		return &RollbackToStmt{Name: name}
+	}
+	return &RollbackStmt{}
+}
+
+func (p *parser) parseSetTransaction() Statement {
+	p.expectKeyword("SET")
+	if !p.expectWord("TRANSACTION") {
+		return nil
+	}
+	mode := p.parseTransactionModes()
+	if p.err != nil {
+		return nil
+	}
+	if !mode.IsolationSet && !mode.ReadOnlySet {
+		p.fail("SET TRANSACTION memerlukan mode isolasi atau READ ONLY/WRITE")
+		return nil
+	}
+	return &SetTransactionStmt{Mode: mode}
+}
+
+func (p *parser) parseSavepoint() Statement {
+	p.expectKeyword("SAVEPOINT")
+	name, ok := p.expectIdent()
+	if !ok {
+		return nil
+	}
+	return &SavepointStmt{Name: name}
+}
+
+func (p *parser) parseRelease() Statement {
+	p.expectKeyword("RELEASE")
+	p.matchWord("SAVEPOINT")
+	name, ok := p.expectIdent()
+	if !ok {
+		return nil
+	}
+	return &ReleaseStmt{Name: name}
 }
 
 func (p *parser) parseConfig(show bool) Statement {

@@ -113,9 +113,11 @@ tetap dilewati planner agar error/semantik aslinya ditangani evaluator
 - Sintaks MySQL `PREPARE ... FROM '...'` dan `EXECUTE ... USING @var` belum
   didukung; gunakan bentuk `PREPARE ... AS ...` dan `EXECUTE ... (...)`.
 - Hanya `SELECT`/`INSERT`/`UPDATE`/`DELETE` yang dapat dipersiapkan lewat
-  `Session.Prepare`; DDL dan pernyataan transaksi belum (di wire protocol DDL
-  memakai fallback eksekusi langsung).
+  `Session.Prepare`; DDL dan pernyataan transaksi memakai fallback eksekusi
+  langsung di wire protocol. Penyatuan kunci `SELECT FOR UPDATE/SHARE` dan DML
+  lintas transaksi eksplisit tersedia pada tahap 3 RFC 0005.
 - Belum ada cache rencana atau parameter bernama; metadata tipe yang tidak
   dapat ditentukan statis dilaporkan sebagai `TEXT` di wire protocol.
-- Pernyataan transaksi SQL (`BEGIN`/`COMMIT`/`ROLLBACK`) belum didukung
-  sehingga portal tidak terikat transaksi SQL.
+- Portal ditutup saat transaksi SQL selesai (termasuk `Sync` transaksi
+  implisit), sedangkan prepared statement tetap dipertahankan. Savepoint SQL
+  dan DDL transaksional belum didukung sampai tahap 4–5 RFC 0005.

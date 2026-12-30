@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/Olyssara/IcoriaDB/internal/env"
@@ -46,6 +47,7 @@ type queryHandler struct {
 	statements    map[string]*pgStatement
 	portals       map[string]*pgPortal
 	extendedError bool
+	reported      map[string]string
 }
 
 // Serve menjalankan sesi query pada koneksi yang sudah lulus handshake:
@@ -61,6 +63,7 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 	if session == nil {
 		return errs.New("IC2004", "Session SQL nil", nil)
 	}
+	defer session.RollbackActive()
 	database, ok := c.Param("database")
 	if !ok || database == "" {
 		database = c.User()
@@ -98,6 +101,14 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 		w:          bufio.NewWriterSize(c.conn, 64*1024),
 		statements: make(map[string]*pgStatement),
 		portals:    make(map[string]*pgPortal),
+		reported: map[string]string{
+			"application_name":            "",
+			"client_encoding":             "UTF8",
+			"DateStyle":                   "ISO, MDY",
+			"IntervalStyle":               "postgres",
+			"standard_conforming_strings": "on",
+			"TimeZone":                    "UTC",
+		},
 	}
 	return h.serve(ctx)
 }
@@ -168,6 +179,18 @@ func (h *queryHandler) serve(ctx context.Context) error {
 			}
 		case MsgSync:
 			h.extendedError = false
+			if h.session.ImplicitTransaction() {
+				commitErr := h.session.FinishImplicit(ctx, true)
+				h.closePortals()
+				if commitErr != nil {
+					if werr := h.writeQueryError(normalizeQueryError(commitErr)); werr != nil {
+						return werr
+					}
+				}
+				if err := h.writeReportedDiff(); err != nil {
+					return err
+				}
+			}
 			if err := h.writeReady(); err != nil {
 				return err
 			}
@@ -203,6 +226,7 @@ func (h *queryHandler) writeStartup() error {
 		if err := wrapWriteErr(WriteParameterStatus(h.w, p[0], p[1])); err != nil {
 			return err
 		}
+		h.reported[p[0]] = p[1]
 	}
 	r, err := env.NewCryptoRand()
 	if err != nil {
@@ -222,7 +246,43 @@ func (h *queryHandler) writeStartup() error {
 }
 
 func (h *queryHandler) writeReady() error {
-	return wrapWriteErr(WriteReadyForQuery(h.w, 'I'))
+	return wrapWriteErr(WriteReadyForQuery(h.w, h.session.TransactionStatus()))
+}
+
+// closePortals menutup seluruh portal saat transaksi selesai. Prepared
+// statement tetap dipertahankan.
+func (h *queryHandler) closePortals() {
+	h.portals = make(map[string]*pgPortal)
+}
+
+func (h *queryHandler) writeNotices(notices []sql.Notice) error {
+	for _, notice := range notices {
+		if err := wrapWriteErr(writeNoticeResponse(h.w, notice)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeReportedDiff mengirim ParameterStatus untuk parameter yang nilainya
+// berubah karena rollback transaksi (mis. SET di dalam transaksi dibatalkan).
+func (h *queryHandler) writeReportedDiff() error {
+	names := make([]string, 0, len(h.reported))
+	for name := range h.reported {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		value, known := h.session.SessionSetting(name)
+		if !known || value == h.reported[name] {
+			continue
+		}
+		if err := wrapWriteErr(WriteParameterStatus(h.w, name, value)); err != nil {
+			return err
+		}
+		h.reported[name] = value
+	}
+	return nil
 }
 
 func (h *queryHandler) flush() error {
@@ -243,6 +303,7 @@ func (h *queryHandler) writeQueryError(err error) error {
 }
 
 func (h *queryHandler) failExtended(err error) error {
+	h.session.MarkTransactionFailed()
 	if werr := h.writeQueryError(normalizeQueryError(err)); werr != nil {
 		return werr
 	}
@@ -255,6 +316,14 @@ func (h *queryHandler) failExtended(err error) error {
 }
 
 func (h *queryHandler) finishSimpleError(err error) error {
+	h.session.MarkTransactionFailed()
+	if h.session.ImplicitTransaction() {
+		h.session.AbortImplicit()
+		h.closePortals()
+	}
+	if werr := h.writeReportedDiff(); werr != nil {
+		return werr
+	}
 	if werr := h.writeQueryError(normalizeQueryError(err)); werr != nil {
 		return werr
 	}
@@ -378,7 +447,12 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		}
 		return h.flush()
 	}
-	for _, stmt := range stmts {
+	if len(stmts) > 1 && !h.session.InTransaction() {
+		if err := h.session.BeginImplicitMulti(ctx); err != nil {
+			return h.finishSimpleError(err)
+		}
+	}
+	for i, stmt := range stmts {
 		if copyStmt, ok := stmt.(*sql.CopyStmt); ok {
 			stop, err := h.handleCopySimple(ctx, copyStmt)
 			if err != nil {
@@ -389,6 +463,7 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 			}
 			continue
 		}
+		prevInTxn := h.session.InTransaction()
 		var previous string
 		if cfg, ok := stmt.(*sql.ConfigStmt); ok {
 			previous, _ = h.session.SessionSetting(cfg.Name)
@@ -397,13 +472,41 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		if err != nil {
 			return h.finishSimpleError(err)
 		}
+		if prevInTxn && !h.session.InTransaction() {
+			h.closePortals()
+			if err := h.writeReportedDiff(); err != nil {
+				return err
+			}
+		}
+		if !h.session.InTransaction() && i < len(stmts)-1 {
+			if err := h.session.BeginImplicit(ctx); err != nil {
+				return h.finishSimpleError(err)
+			}
+		}
+		if res != nil {
+			if err := h.writeNotices(res.Notices); err != nil {
+				return h.finishSimpleError(err)
+			}
+		}
 		if err := h.writeSimpleResult(stmt, res); err != nil {
 			return h.finishSimpleError(err)
 		}
 		if value, changed := h.settingChanged(stmt, previous); changed {
-			if werr := wrapWriteErr(WriteParameterStatus(h.w, stmt.(*sql.ConfigStmt).Name, value)); werr != nil {
+			name := stmt.(*sql.ConfigStmt).Name
+			if werr := wrapWriteErr(WriteParameterStatus(h.w, name, value)); werr != nil {
 				return werr
 			}
+			h.reported[name] = value
+		}
+	}
+	if h.session.ImplicitTransaction() {
+		commitErr := h.session.FinishImplicit(ctx, true)
+		h.closePortals()
+		if commitErr != nil {
+			return h.finishSimpleError(commitErr)
+		}
+		if err := h.writeReportedDiff(); err != nil {
+			return err
 		}
 	}
 	if werr := h.writeReady(); werr != nil {
@@ -869,6 +972,17 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		portal.complete = true
 		return wrapWriteErr(writeEmptyQueryResponse(h.w))
 	}
+	if h.session.TransactionStatus() == 'E' {
+		if !isTransactionExitStatement(stmt.ast) {
+			return h.failExtended(errs.New("IC2011", "transaksi dibatalkan; lakukan ROLLBACK", nil))
+		}
+		// COMMIT/ROLLBACK pada status E harus dieksekusi ulang walaupun portal
+		// sebelumnya sudah selesai, agar transaksi benar-benar diakhiri.
+		portal.complete = false
+		portal.executed = false
+		portal.result = nil
+		portal.sentRows = 0
+	}
 	var previousSetting string
 	if cfg, ok := stmt.ast.(*sql.ConfigStmt); ok {
 		previousSetting, _ = h.session.SessionSetting(cfg.Name)
@@ -877,6 +991,12 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		return wrapWriteErr(writeCommandComplete(h.w, portal.tag))
 	}
 	if !portal.executed {
+		if !h.session.InTransaction() {
+			if err := h.session.BeginImplicit(ctx); err != nil {
+				return h.failExtended(err)
+			}
+		}
+		prevInTxn := h.session.InTransaction()
 		res, err := h.executeStatement(ctx, stmt, portal.params)
 		if err != nil {
 			return h.failExtended(err)
@@ -886,6 +1006,15 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		}
 		portal.result = res
 		portal.executed = true
+		if prevInTxn && !h.session.InTransaction() {
+			h.closePortals()
+			if err := h.writeReportedDiff(); err != nil {
+				return err
+			}
+		}
+		if err := h.writeNotices(res.Notices); err != nil {
+			return err
+		}
 	}
 	res := portal.result
 	if cfg, ok := stmt.ast.(*sql.ConfigStmt); ok && cfg.Show && len(res.Rows) == 1 && len(res.Columns) == 1 && portal.sentRows == 0 {
@@ -929,9 +1058,11 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 	portal.complete = true
 	portal.tag = commandTag(stmt.ast, res)
 	if value, changed := h.settingChanged(stmt.ast, previousSetting); changed {
-		if err := wrapWriteErr(WriteParameterStatus(h.w, stmt.ast.(*sql.ConfigStmt).Name, value)); err != nil {
+		name := stmt.ast.(*sql.ConfigStmt).Name
+		if err := wrapWriteErr(WriteParameterStatus(h.w, name, value)); err != nil {
 			return err
 		}
+		h.reported[name] = value
 	}
 	return wrapWriteErr(writeCommandComplete(h.w, portal.tag))
 }
@@ -954,6 +1085,14 @@ func encodeDataRow(row []sql.Value, cols []sql.ResultColumn, formats []int16) ([
 		fields[i] = DataRowField{Data: data}
 	}
 	return fields, nil
+}
+
+func isTransactionExitStatement(stmt sql.Statement) bool {
+	switch stmt.(type) {
+	case *sql.CommitStmt, *sql.RollbackStmt, *sql.RollbackToStmt:
+		return true
+	}
+	return false
 }
 
 func (h *queryHandler) executeStatement(ctx context.Context, stmt *pgStatement, params []sql.Value) (*sql.Result, error) {

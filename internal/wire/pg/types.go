@@ -560,6 +560,9 @@ func commandTag(stmt sql.Statement, res *sql.Result) string {
 	if res == nil {
 		res = &sql.Result{}
 	}
+	if res.CommandTag != "" {
+		return res.CommandTag
+	}
 	switch s := stmt.(type) {
 	case *sql.SelectStmt:
 		return fmt.Sprintf("SELECT %d", len(res.Rows))
@@ -590,6 +593,17 @@ func commandTag(stmt sql.Statement, res *sql.Result) string {
 		return "EXECUTE"
 	case *sql.DeallocateStmt:
 		return "DEALLOCATE"
+	case *sql.BeginStmt:
+		if s.Start {
+			return "START TRANSACTION"
+		}
+		return "BEGIN"
+	case *sql.CommitStmt:
+		return "COMMIT"
+	case *sql.RollbackStmt:
+		return "ROLLBACK"
+	case *sql.SetTransactionStmt:
+		return "SET"
 	default:
 		return "OK"
 	}

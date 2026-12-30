@@ -698,6 +698,15 @@ func checkParserOptionalExpr(e Expr, nama string) error {
 	return nil
 }
 
+func checkParserTransactionMode(mode TransactionMode) error {
+	switch mode.Isolation {
+	case IsolationDefault, IsolationReadCommitted, IsolationRepeatableRead, IsolationSerializable:
+	default:
+		return fmt.Errorf("level isolasi transaksi tidak dikenal: %d", mode.Isolation)
+	}
+	return nil
+}
+
 func checkParserStatement(stmt Statement) error {
 	if stmt == nil {
 		return fmt.Errorf("pernyataan nil")
@@ -983,6 +992,30 @@ func checkParserStatement(stmt Statement) error {
 	case *ConfigStmt:
 		if s.Name == "" || (!s.Show && !s.ValueSet && s.Value == "" && !s.Default) {
 			return fmt.Errorf("SHOW/SET konfigurasi tidak lengkap")
+		}
+	case *BeginStmt:
+		if err := checkParserTransactionMode(s.Mode); err != nil {
+			return err
+		}
+	case *CommitStmt, *RollbackStmt:
+	case *SetTransactionStmt:
+		if err := checkParserTransactionMode(s.Mode); err != nil {
+			return err
+		}
+		if !s.Mode.IsolationSet && !s.Mode.ReadOnlySet {
+			return fmt.Errorf("SET TRANSACTION tanpa mode")
+		}
+	case *SavepointStmt:
+		if s.Name == "" {
+			return fmt.Errorf("SAVEPOINT tanpa nama")
+		}
+	case *RollbackToStmt:
+		if s.Name == "" {
+			return fmt.Errorf("ROLLBACK TO tanpa nama")
+		}
+	case *ReleaseStmt:
+		if s.Name == "" {
+			return fmt.Errorf("RELEASE tanpa nama")
 		}
 	default:
 		return fmt.Errorf("jenis pernyataan tidak dikenal: %T", stmt)
@@ -1334,6 +1367,16 @@ func FuzzParse(f *testing.F) {
 		{"SET DateStyle TO ISO, MDY", 0},
 		{"COPY t FROM STDIN WITH (FORMAT xyz, HEADER false, DELIMITER ';')", 1},
 		{"COPY t TO STDOUT WITH (ENCODING 'UTF8')", 0},
+		{"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY", 0},
+		{"START TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE", 1},
+		{"BEGIN ISOLATION LEVEL READ UNCOMMITTED", 0},
+		{"COMMIT WORK; END; ROLLBACK; ABORT", 0},
+		{"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", 0},
+		{"SHOW transaction_isolation", 0},
+		{"SAVEPOINT s1; ROLLBACK TO SAVEPOINT s1; RELEASE SAVEPOINT s1", 0},
+		{"BEGIN ISOLATION LEVEL SERIALIZABLE", 1},
+		{"SET TRANSACTION", 0},
+		{"ROLLBACK TO", 1},
 		{";; SELECT 1;;", 0},
 	}
 	for _, s := range seeds {

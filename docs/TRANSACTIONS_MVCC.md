@@ -392,13 +392,51 @@ menggantinya dengan kunci di `txn.LockManager`. `Catalog` memegang satu
   di luar transaksi lewat `RowIDKey`; rollback atau restart meninggalkan
   celah, tetapi ID tidak dipakai ulang.
 - `SELECT ... FOR UPDATE/SHARE` mengambil kunci tabel shared lewat
-  `LockManager` transaksi pada `Session`. Penyatuan ruang kunci ini dengan
-  `Catalog.locks` serta DML lintas transaksi eksplisit menunggu tahap 3.
+  `LockManager` transaksi pada `Session`. Tahap 3 menyatukan ruang kunci ini
+  dengan `Catalog.locks` dan DML lintas transaksi eksplisit (ADR-0052).
 
 Kunci hanya berlaku untuk satu `Catalog` per store; pemanggil langsung
 `KVMap` atau `Store.Apply` tidak terlindungi. DDL masih dijalankan di luar
 transaksi eksplisit. Lihat [ADR-0051](DECISIONS.md) dan
 [RFC 0005](rfcs/0005-sql-transactions.md).
+
+### Transaksi SQL eksplisit dan implisit (tahap 3)
+
+`Session` kini memiliki transaksi SQL sendiri (`sessionTxn`) di atas
+`Catalog.locks`, `committer`, dan `TxnStore` yang sama dengan pernyataan
+autocommit. `BEGIN`/`START TRANSACTION`, `COMMIT`/`END`, dan
+`ROLLBACK`/`ABORT` mengubah status `I`/`T`/`E`; `SET TRANSACTION` mengatur
+mode sebelum pernyataan pertama dan `SHOW transaction_isolation` melaporkan
+mode aktif.
+
+- `READ COMMITTED` mengambil snapshot baru per pernyataan sambil mempertahankan
+  write set dan kunci; `REPEATABLE READ` menahan satu snapshot sampai transaksi
+  selesai. `READ UNCOMMITTED` dipetakan ke `READ COMMITTED`, sedangkan
+  `SERIALIZABLE` ditolak `IC3012` (`0A000`) sampai tahap 6. `READ ONLY`
+  menolak DML dan `COPY FROM` dengan `IC2006` serta menandai status `E`.
+- DML, `COPY FROM`, dan `SELECT ... FOR UPDATE/SHARE` dalam transaksi memakai
+  `writeLocks` milik transaksi dan memegang kunci sampai commit/rollback.
+  Kunci baris, penjaga unik/FK, dan kunci tabel tetap memakai
+  `Catalog.locks`; transaksi yang gagal dibersihkan sehingga kunci dan
+  snapshot tidak bocor.
+- Status `E` hanya menerima `ROLLBACK`, `ROLLBACK TO`, dan `COMMIT`;
+  `COMMIT` pada status `E` melakukan rollback dengan tag `ROLLBACK`, perintah
+  lain ditolak `IC2011` (`25P02`). `BEGIN` di dalam transaksi memberi
+  peringatan `25001`; `COMMIT`/`ROLLBACK` di luar transaksi memberi peringatan
+  `25P01` lewat `NoticeResponse` tanpa mengubah status.
+- Simple Query multi-pernyataan dan rangkaian Extended Query sampai `Sync`
+  menjadi satu transaksi implisit. Error di dalamnya me-rollback seluruh
+  pernyataan dan mengembalikan status `I`; transaksi eksplisit yang gagal tetap
+  `E`. `Sync` meng-commit transaksi implisit, menutup portal, sedangkan
+  prepared statement tetap ada. `SET` di dalam transaksi dipulihkan oleh
+  rollback dan lapisan wire mengirim ulang `ParameterStatus` yang berubah.
+- DDL implisit satu pernyataan ditunda sampai commit implisit, sehingga DDL
+  yang diikuti pernyataan lain sebelum `Sync` atau berada dalam Simple Query
+  multi-pernyataan ditolak `IC3012` (`0A000`) tanpa meninggalkan perubahan
+  skema. DDL di dalam transaksi eksplisit tetap ditolak `0A000` sampai tahap 5.
+- `Terminate`, EOF, pembatalan context, dan shutdown server memanggil
+  `RollbackActive` untuk membuang write set, kunci, dan snapshot transaksi
+  aktif. Lihat [ADR-0052](DECISIONS.md).
 
 ### Batasan saat ini
 
@@ -410,10 +448,14 @@ snapshot sudah tersedia, sedangkan record SSI masih disimpan di memori proses
 dan belum dipersistenkan. Batas umur/ukuran transaksi saat ini in-memory dan
 diperiksa secara lazy tanpa pengawas latar belakang atau deadline SQL. `SELECT
 FOR UPDATE` belum mendukung JOIN, subquery, `OF tabel`, atau multi-tabel, dan
-lock manager belum dipersistenkan. Transaksi SQL eksplisit
-(`BEGIN`/`COMMIT`/`ROLLBACK`) dan DDL di dalam transaksi belum tersedia
-(tahap 3 dan 5 RFC 0005). Lihat [ADR-0033](DECISIONS.md),
+lock manager belum dipersistenkan. Transaksi SQL eksplisit dan implisit
+(`BEGIN`/`COMMIT`/`ROLLBACK`, status `ReadyForQuery` dinamis) sudah tersedia
+pada tahap 3; savepoint SQL dan DDL di dalam transaksi belum tersedia (tahap
+4–5 RFC 0005), `SERIALIZABLE` ditolak `0A000` sampai tahap 6, dan batas
+umur/ukuran transaksi `internal/txn` belum terpasang ke transaksi SQL.
+Lihat [ADR-0033](DECISIONS.md),
 [ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md),
 [ADR-0037](DECISIONS.md), [ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
-[ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md), dan
-[ADR-0042](DECISIONS.md).
+[ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md),
+[ADR-0042](DECISIONS.md), [ADR-0050](DECISIONS.md),
+[ADR-0051](DECISIONS.md), dan [ADR-0052](DECISIONS.md).

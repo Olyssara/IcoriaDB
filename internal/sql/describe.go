@@ -67,7 +67,9 @@ func describeStatement(s *Session, stmt Statement, paramTypes []ColumnType) ([]R
 			return nil, nil
 		}
 		name := st.Name
-		if key, _, ok := s.sessionSettingCaseFold(name); ok {
+		if strings.EqualFold(name, "transaction_isolation") {
+			name = "transaction_isolation"
+		} else if key, _, ok := s.sessionSettingCaseFold(name); ok {
 			name = key
 		}
 		return []ResultColumn{{Name: name, Type: ColumnType{Kind: DataText}}}, nil
