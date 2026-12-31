@@ -273,8 +273,7 @@ func (p *parser) parseTransactionModes() TransactionMode {
 
 func (p *parser) parseBegin() Statement {
 	p.expectKeyword("BEGIN")
-	if p.matchWord("WORK") || p.matchWord("TRANSACTION") {
-	}
+	_ = p.matchWord("WORK") || p.matchWord("TRANSACTION")
 	mode := p.parseTransactionModes()
 	if p.err != nil {
 		return nil
@@ -296,15 +295,13 @@ func (p *parser) parseStartTransaction() Statement {
 
 func (p *parser) parseCommit() Statement {
 	p.advance()
-	if p.matchWord("WORK") || p.matchWord("TRANSACTION") {
-	}
+	_ = p.matchWord("WORK") || p.matchWord("TRANSACTION")
 	return &CommitStmt{}
 }
 
 func (p *parser) parseRollback() Statement {
 	p.advance()
-	if p.matchWord("WORK") || p.matchWord("TRANSACTION") {
-	}
+	_ = p.matchWord("WORK") || p.matchWord("TRANSACTION")
 	if p.matchWord("TO") {
 		p.matchWord("SAVEPOINT")
 		name, ok := p.expectIdent()
