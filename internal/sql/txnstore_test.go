@@ -145,3 +145,34 @@ func TestTxnStore_storeTanpaScan_ditolak(t *testing.T) {
 		t.Fatal("range scan dilaporkan didukung")
 	}
 }
+
+func BenchmarkTxnStoreApply(b *testing.B) {
+	ctx := context.Background()
+	const batchKeys = 100
+	puts := make([]KeyValue, batchKeys)
+	for i := range batchKeys {
+		puts[i] = KeyValue{
+			Key:   []byte(fmt.Sprintf("kunci-%03d", i)),
+			Value: []byte("nilai-yang-cukup-panjang-untuk-akuntansi-byte"),
+		}
+	}
+	for _, limited := range []bool{false, true} {
+		name := "tanpaBatas"
+		if limited {
+			name = "denganBatas"
+		}
+		b.Run(name, func(b *testing.B) {
+			tx := &TxnStore{}
+			if limited {
+				tx.setLimits(1_000_000, 1<<30)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if err := tx.Apply(ctx, puts, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

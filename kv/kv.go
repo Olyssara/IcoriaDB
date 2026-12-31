@@ -154,6 +154,15 @@ type DB struct {
 	blockCache    int64
 }
 
+// MaxBatchBytes mengembalikan kapasitas maksimum satu batch commit dalam
+// byte saat flush latar aktif; 0 berarti tanpa batas engine.
+func (db *DB) MaxBatchBytes() int64 {
+	if db == nil || db.e == nil {
+		return 0
+	}
+	return db.e.MaxBatchBytes()
+}
+
 // MemoryProfile mengembalikan profil auto memori S/M/L, atau "" bila
 // AutoMemoryProfile tidak dipakai.
 func (db *DB) MemoryProfile() string { return db.memoryProfile }

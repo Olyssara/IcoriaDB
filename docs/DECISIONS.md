@@ -551,3 +551,84 @@ pengawas batas umur/ukuran transaksi SQL belum tersedia. Lihat
 [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md),
 [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md), dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0053: Savepoint SQL, batas transaksi, dan pengawas timeout tahap 4
+
+**Diterima.** Tahap 4 RFC 0005 menambahkan savepoint SQL, batas sumber daya
+transaksi SQL, dan pengawas timeout aktif tanpa mengubah format on-disk.
+
+Savepoint SQL diimplementasikan di `sessionTxn`, bukan dengan subtransaksi
+LockManager. Setiap `SAVEPOINT` menyalin write set `TxnStore`
+(`map[string]localWrite` dan total `writeBytes`), salinan
+`runtime.settings`, serta `writeLocks.recorded`. `ROLLBACK TO SAVEPOINT`
+memulihkan ketiganya, membuang savepoint setelah titik tujuan, mempertahankan
+savepoint tujuan, dan mengubah status transaksi `E` kembali ke `T`;
+`RELEASE SAVEPOINT` membuang savepoint tujuan beserta savepoint setelahnya.
+Nama ganda memakai pencarian LIFO. Kunci `LockManager` tidak dilepas saat
+rollback ke savepoint karena LockManager belum memiliki referensi/subtransaksi;
+kunci tetap dipegang owner transaksi sampai commit/rollback. Ini konservatif
+dan aman, tetapi dapat menahan konkurensi lebih lama dibanding PostgreSQL.
+Savepoint di luar transaksi memakai `IC2009` (`25P01`); `SAVEPOINT`/`RELEASE`
+pada status `E` memakai `IC2011` (`25P02`); nama savepoint yang tidak ada
+memakai kode baru `IC2012` dengan SQLSTATE PostgreSQL `3B001`. Sentinel
+`txn.ErrSavepointNotFound` pada lapisan `internal/txn` tetap dipetakan ke
+`IC3002` untuk kompatibilitas ADR-0046; hanya perintah SQL savepoint yang
+memakai `IC2012`.
+
+Batas write set memakai `txn.TransactionLimits{MaxWrites, MaxBytes}`.
+`TxnStore.Apply` menghitung jumlah kunci unik dan estimasi byte
+`len(key)+len(value)+40`, lalu memeriksa batas sebelum mutasi sehingga
+pelanggaran tidak meninggalkan write set setengah terisi. Batas byte efektif
+adalah minimum konfigurasi `txn-max-bytes` dan kapasitas batch engine
+`MaxFlushBytes` yang diekspos melalui antarmuka opsional
+`BatchCapProvider`; dengan demikian transaksi gagal pada pernyataan, bukan
+saat commit atau saat engine menolak batch. Default SQL yang dipilih adalah
+`MaxAge=1h`, `IdleTimeout=5m`, `MaxWrites=100000`, dan `MaxBytes=64MiB`.
+Default idle 5 menit adalah penyimpangan disengaja dari PostgreSQL (yang
+menonaktifkannya) sesuai keputusan maintainer pada RFC 0005; operator dapat
+menonaktifkannya dengan `--idle-in-transaction-timeout=0`. CLI `start`
+menyediakan `--max-txn-age`, `--idle-in-transaction-timeout`,
+`--txn-max-writes`, dan `--txn-max-bytes`; nilai nol menonaktifkan batas
+terkait dan nilai negatif ditolak `IC2004`.
+
+Pemeriksaan lazy tetap ada di awal dan akhir pernyataan SQL/COPY. Pengawas
+aktif di `internal/wire/pg` memakai `env.Go`, context cancel, dan
+`sync.WaitGroup`; intervalnya seperempat batas terpendek dan dibatasi
+10 ms–1 dtk. Pengawas hanya memanggil `Session.ExpireTransactionIfTimedOut`,
+yang mengambil `Session.mu`, memeriksa `startedAt`/`lastActivity`,
+me-rollback transaksi, melepas snapshot/kunci, dan menyimpan fatal error.
+Error fatal dikirim sebagai `FATAL` pada pesan klien berikutnya; pengawas
+tidak menulis socket secara langsung agar tidak bersaing dengan loop protokol.
+`Session.mu` melindungi seluruh state transaksi dari pengawas. Penanda
+`wireActive` mencegah pengawas membatalkan transaksi saat handler sedang
+memproses pesan atau menulis respons; `lastActivity` diperbarui setelah
+pernyataan dan saat penanda pesan selesai sehingga waktu eksekusi/respons
+tidak dihitung sebagai idle. Pemeriksaan ulang `max_txn_age` setelah
+pernyataan memastikan transaksi yang melewati umur selama eksekusi ditolak
+sebelum hasil sukses dikirim.
+
+Alternatif yang ditolak: (1) hanya pemeriksaan lazy tanpa pengawas, karena
+klien diam tetap menahan kunci/snapshot; (2) pengawas menulis `FATAL` dan
+menutup socket sendiri, karena balapan dengan `bufio.Writer` dan loop baca;
+(3) melepas kunci per savepoint, karena membutuhkan refcount/subtransaksi
+LockManager dan dapat melepas kunci yang masih diperlukan transaksi;
+(4) memakai `IC3002/42P01` untuk savepoint SQL yang tidak ada, karena kurang
+kompatibel dengan SQLSTATE `3B001` PostgreSQL. Tidak ada dependency baru,
+tidak ada perubahan format on-disk, dan tidak ada perubahan protokol di luar
+perintah/error/parameter yang sudah dirancang.
+
+Bukti: `internal/sql/stage4_test.go` mencakup savepoint dasar/bersarang/LIFO,
+status `E`→`T`, pemulihan SET/write set, `IC2012`, batas kunci/byte,
+kapasitas batch, idle/max-age dengan jam palsu, pelepasan kunci, dan
+konfigurasi negatif. `internal/wire/pg/transaction_test.go` mencakup alur
+savepoint Simple Query, `ParameterStatus` rollback, pengawas idle dengan
+`env.RealEnv` + jam virtual, `FATAL 25P03`, dan tidak ada goroutine bocor.
+Uji `-race` untuk paket SQL/wire/errs/CLI lulus; `BenchmarkTxnStoreApply`
+mencatat overhead akuntansi batas secara mikro. Parser savepoint dan seed
+`FuzzParse` sudah ada; tidak ada parser/decoder baru. Pekerjaan ini belum
+mencakup DDL transaksional, `SERIALIZABLE` SQL, atau integrasi
+`internal/txn`/`mvcc.Store` ke penyimpanan on-disk. Lihat
+[TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md),
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md),
+[TESTING_QUALITY.md](TESTING_QUALITY.md), dan
+[RFC 0005](rfcs/0005-sql-transactions.md).

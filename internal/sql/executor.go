@@ -5,6 +5,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/txn"
@@ -50,6 +51,7 @@ type Notice struct {
 // Session lintas query. Executor saat ini memuat baris hasil scan ke
 // memori (prototipe Fase 3).
 type Session struct {
+	mu           sync.Mutex // melindungi state transaksi terhadap pengawas timeout
 	catalog      *Catalog
 	store        Store
 	mapper       *KVMap
@@ -57,6 +59,11 @@ type Session struct {
 	wlocks       *writeLocks     // kunci pernyataan tulis aktif (Session sementara)
 	tx           *txn.Txn
 	txn          *sessionTxn // transaksi SQL eksplisit/implisit
+	txnConfig    SessionTxnConfig
+	fatalErr     error
+	batchCap     int64 // kapasitas batch engine; 0 berarti tidak dibatasi engine
+	stmtDepth    int
+	wireActive   bool // handler sedang memproses/menulis satu pesan klien
 	prepared     preparedState
 	systemTables map[string]virtualTable
 	runtime      sessionRuntime
@@ -87,6 +94,12 @@ func (s *Session) SessionSetting(name string) (string, bool) {
 	if s == nil {
 		return "", false
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionSettingLocked(name)
+}
+
+func (s *Session) sessionSettingLocked(name string) (string, bool) {
 	if strings.EqualFold(name, "transaction_isolation") {
 		return s.transactionIsolationName(), true
 	}
@@ -233,16 +246,21 @@ func newSession(catalog *Catalog, store Store, tx *txn.Txn) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Session{
-		catalog: catalog,
-		store:   store,
-		mapper:  mapper,
-		rowIDs:  catalog.rowIDs,
-		tx:      tx,
+	s := &Session{
+		catalog:   catalog,
+		store:     store,
+		mapper:    mapper,
+		rowIDs:    catalog.rowIDs,
+		tx:        tx,
+		txnConfig: DefaultSessionTxnConfig(),
 		prepared: preparedState{
 			items: make(map[string]*PreparedStatement),
 		},
-	}, nil
+	}
+	if provider, ok := store.(BatchCapProvider); ok {
+		s.batchCap = provider.MaxBatchBytes()
+	}
+	return s, nil
 }
 
 // Catalog mengembalikan katalog sesi.
@@ -271,7 +289,10 @@ func (s *Session) Transaction() *txn.Txn {
 // SetRuntimeInfo menetapkan identitas koneksi untuk fungsi informasi sesi SQL.
 func (s *Session) SetRuntimeInfo(user, database, version string) {
 	if s != nil {
-		s.runtime = sessionRuntime{user: user, database: database, version: version}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		settings := s.runtime.settings
+		s.runtime = sessionRuntime{user: user, database: database, version: version, settings: settings}
 	}
 }
 
@@ -280,6 +301,8 @@ func (s *Session) SetRuntimeSetting(name, value string) {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.runtime.settings == nil {
 		s.runtime.settings = make(map[string]string)
 	}
@@ -292,6 +315,10 @@ func (s *Session) evalContext(params []Value) *evalCtx {
 
 // ExecuteSQL mem-parse src lalu mengeksekusi satu pernyataan SQL.
 func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (*Result, error) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	stmts, err := Parse(src, dialect)
 	if err != nil {
 		return nil, NormalizeErrorWithSource(err, src)
@@ -303,6 +330,9 @@ func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (
 		return nil, errs.New("IC3012", "ExecuteSQL hanya menerima satu pernyataan", nil)
 	}
 	res, err := s.executeStmt(ctx, stmts[0], nil, dialect)
+	if err == nil {
+		err = s.checkSessionTxnTimeouts(s.txnNow())
+	}
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -313,7 +343,14 @@ func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (
 // INSERT/UPDATE/DELETE, DDL CREATE/DROP, serta PREPARE/EXECUTE/DEALLOCATE.
 // Untuk pernyataan berparameter gunakan Session.Prepare atau EXECUTE SQL.
 func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	res, err := s.executeStmt(ctx, stmt, nil, Postgres)
+	if err == nil {
+		err = s.checkSessionTxnTimeouts(s.txnNow())
+	}
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -327,6 +364,19 @@ func (s *Session) executeStmt(ctx context.Context, stmt Statement, params []Valu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := s.checkSessionTxnTimeouts(s.txnNow()); err != nil {
+		return nil, err
+	}
+	s.stmtDepth++
+	defer func() {
+		s.stmtDepth--
+		if s.stmtDepth == 0 && s.txn != nil {
+			// Pernyataan aktif tidak dihitung sebagai waktu idle. Tanpa
+			// sentuhan ini, pernyataan panjang dapat langsung kedaluwarsa
+			// oleh pengawas begitu lock Session dilepas.
+			s.txn.lastActivity = s.txnNow()
+		}
+	}()
 	if res, handled, err := s.handleTransactionControl(ctx, stmt); handled {
 		if err != nil && s.txn != nil && s.txn.status == txnStatusActive {
 			s.txn.status = txnStatusFailed
@@ -400,6 +450,8 @@ func (s *Session) SetSystemCatalog(name string, table Table) {
 	if s == nil || s.catalog == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var valid map[string]DataType
 	switch name {
 	case "pg_catalog.pg_tables":

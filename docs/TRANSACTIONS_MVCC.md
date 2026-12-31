@@ -228,6 +228,28 @@ read set dan validasi graf ketergantungan serialisasi saat commit
   setelah savepoint maupun rollback berulang tidak saling memengaruhi. Lihat
   [ADR-0039](DECISIONS.md).
 
+### Savepoint SQL
+
+RFC 0005 tahap 4 mengekspos kemampuan ini lewat pernyataan standar
+`SAVEPOINT <nama>`, `ROLLBACK TO SAVEPOINT <nama>`, dan
+`RELEASE SAVEPOINT <nama>` pada `Session` SQL:
+
+- `sessionTxn.savepoints` menyimpan nama, salinan write set
+  (`map[string]localWrite` dan `writeBytes`), salinan pengaturan sesi, dan
+  salinan `writeLocks.recorded`.
+- Nama ganda memakai semantik LIFO: `ROLLBACK TO`/`RELEASE` merujuk savepoint
+  bernama terbaru. `ROLLBACK TO` memulihkan state ke titik tersebut, membuang
+  savepoint setelahnya, mempertahankan savepoint tujuan, dan mengubah status
+  transaksi `E` kembali ke `T`. `RELEASE` membuang savepoint tujuan dan
+  seluruh savepoint setelahnya tanpa membatalkan tulisan.
+- Kunci `LockManager` yang sudah diperoleh tidak dilepas oleh rollback ke
+  savepoint; kunci tersebut tetap dipegang pemilik transaksi sampai `COMMIT`,
+  `ROLLBACK`, atau timeout.
+- Savepoint di luar transaksi menghasilkan `IC2009` (`25P01`). `SAVEPOINT`
+  dan `RELEASE` pada transaksi berstatus `E` menghasilkan `IC2011`
+  (`25P02`), sedangkan `ROLLBACK TO` tetap diizinkan sebagai jalur pemulihan.
+  Nama yang tidak ditemukan menghasilkan `IC2012` (`3B001`).
+
 ## Batas umur dan ukuran transaksi
 
 `internal/txn/limits.go` menambahkan batas konservatif agar transaksi yang
@@ -266,6 +288,34 @@ dan memori tanpa batas (ADR-0042):
   menunggu atau operasi/commit berikutnya dipanggil. Pemetaan error SQL:
   transaksi kedaluwarsa pada `SELECT ... FOR UPDATE/SHARE` menghasilkan
   `IC2008` (transaksi tidak aktif).
+
+### Batas transaksi SQL dan pengawas idle
+
+RFC 0005 tahap 4 memasang batas tersebut ke transaksi SQL:
+
+- `SessionTxnConfig{Limits, IdleTimeout, Clock}` menyimpan konfigurasi per
+  sesi. Default SQL adalah `MaxAge=1h`, `IdleTimeout=5m`,
+  `MaxWrites=100000`, dan `MaxBytes=64MiB`. CLI `start` menimpanya lewat
+  `--max-txn-age`, `--idle-in-transaction-timeout`, `--txn-max-writes`, dan
+  `--txn-max-bytes`; nilai nol menonaktifkan batas yang sesuai.
+- `TxnStore.Apply` memeriksa jumlah kunci dan estimasi byte
+  `len(key)+len(value)+40` sebelum mengubah write set. Estimasi ini
+  menyamakan overhead batch engine. Batas byte efektif juga memakai
+  `BatchCapProvider.MaxBatchBytes()` (kapasitas `MaxFlushBytes` worker
+  engine) sehingga transaksi tidak menumpuk batch yang pasti ditolak engine.
+  Pelanggaran menghasilkan `txn.ErrTxnTooLarge` → `IC2004` (`54000`) pada
+  pernyataan yang melewati batas; write set tidak bermutasi.
+- `max_txn_age` diperiksa lazy di awal dan akhir pernyataan SQL/COPY.
+  `idle_in_transaction_timeout` hanya mengukur waktu tanpa aktivitas
+  pernyataan; eksekusi pernyataan panjang dan penulisan respons protokol
+  tidak dihitung sebagai idle.
+- Pengawas aktif pada `internal/wire/pg` berjalan dengan `env.Go`, context
+  cancel, dan `WaitGroup`. Pengawas memanggil
+  `Session.ExpireTransactionIfTimedOut`; saat kedaluwarsa, transaksi
+  di-rollback, snapshot/kunci dilepas, dan error fatal
+  (`IC4003`/`25P03` untuk idle atau `IC2005`/`25006` untuk umur) disimpan
+  sampai pesan klien berikutnya. `Session.mu` dan penanda `wireActive`
+  menyelaraskan pengawas dengan eksekusi pernyataan.
 
 ## Lock manager dan penguncian baris SELECT
 
@@ -443,19 +493,22 @@ mode aktif.
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
 lintas restart; `Store` MVCC dan transaksi saat ini in-memory, belum terhubung
 ke engine LSM/SQL, dan GC versi berjalan di memori sebagai compaction filter
-`Store` (belum memakai `GC_WATERMARK` manifest). Savepoint dan pin/watermark
-snapshot sudah tersedia, sedangkan record SSI masih disimpan di memori proses
-dan belum dipersistenkan. Batas umur/ukuran transaksi saat ini in-memory dan
-diperiksa secara lazy tanpa pengawas latar belakang atau deadline SQL. `SELECT
-FOR UPDATE` belum mendukung JOIN, subquery, `OF tabel`, atau multi-tabel, dan
-lock manager belum dipersistenkan. Transaksi SQL eksplisit dan implisit
-(`BEGIN`/`COMMIT`/`ROLLBACK`, status `ReadyForQuery` dinamis) sudah tersedia
-pada tahap 3; savepoint SQL dan DDL di dalam transaksi belum tersedia (tahap
-4–5 RFC 0005), `SERIALIZABLE` ditolak `0A000` sampai tahap 6, dan batas
-umur/ukuran transaksi `internal/txn` belum terpasang ke transaksi SQL.
+`Store` (belum memakai `GC_WATERMARK` manifest). Savepoint internal dan
+savepoint SQL sudah tersedia, sedangkan record SSI masih disimpan di memori
+proses dan belum dipersistenkan. Batas umur/ukuran transaksi SQL sudah
+diterapkan pada write set `TxnStore` dengan pemeriksaan lazy dan pengawas
+idle/umur aktif di lapisan wire; batas total write set lintas koneksi dan
+spill ke disk belum tersedia. `SELECT FOR UPDATE` belum mendukung JOIN,
+subquery, `OF tabel`, atau multi-tabel, dan lock manager belum
+dipersistenkan. Transaksi SQL eksplisit dan implisit
+(`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint, status `ReadyForQuery` dinamis)
+sudah tersedia pada tahap 3–4; DDL di dalam transaksi belum tersedia (tahap
+5 RFC 0005), `SERIALIZABLE` SQL ditolak `0A000` sampai tahap 6, dan
+`internal/txn`/`mvcc.Store` belum menjadi penyimpanan transaksi SQL on-disk.
 Lihat [ADR-0033](DECISIONS.md),
 [ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md),
 [ADR-0037](DECISIONS.md), [ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
 [ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md),
 [ADR-0042](DECISIONS.md), [ADR-0050](DECISIONS.md),
-[ADR-0051](DECISIONS.md), dan [ADR-0052](DECISIONS.md).
+[ADR-0051](DECISIONS.md), [ADR-0052](DECISIONS.md), dan
+[ADR-0053](DECISIONS.md).

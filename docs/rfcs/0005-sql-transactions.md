@@ -1,10 +1,10 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Diterima; tahap 0, 1, 2, dan 3 selesai, tahap 4 dan seterusnya belum diimplementasikan
+- **Status:** Diterima; tahap 0, 1, 2, 3, dan 4 selesai, tahap 5 dan 6 serta integrasi on-disk lanjutan belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
-- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3)
+- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3); ADR-0053 (tahap 4)
 
 ## 1. Ringkasan
 
@@ -132,7 +132,7 @@ Alokator rowid dipindah dari `Session` ke tingkat database dan memesan ID per bl
 
 - Batas write set efektif adalah nilai terkecil antara `txn_max_size` dan kapasitas batch engine, dihitung dengan overhead per operasi. Pelanggaran dilaporkan pada pernyataan yang melewatinya, bukan saat `COMMIT`.
 - Total write set semua transaksi memiliki anggaran bersama, agar banyak koneksi tidak menghabiskan RAM.
-- Umur transaksi saat ini hanya diperiksa saat ada operasi. Klien yang diam tetap memegang kunci dan snapshot, jadi dibutuhkan pengawas aktif untuk `max_txn_age` dan `idle_in_transaction_timeout` (`25P03`).
+- Umur transaksi pada tahap 1–3 hanya diperiksa saat ada operasi. Klien yang diam tetap memegang kunci dan snapshot, jadi tahap 4 menambahkan pengawas aktif untuk `max_txn_age` dan `idle_in_transaction_timeout` (`25P03`).
 - Spill ke disk dan commit multi-batch berada di luar cakupan RFC ini.
 
 ### 4.11 Perubahan engine
@@ -164,6 +164,54 @@ Alokator rowid dipindah dari `Session` ke tingkat database dan memesan ID per bl
 - Simple Query multi-pernyataan dan rangkaian Extended Query sampai `Sync` menjadi satu transaksi implisit. Error di dalamnya me-rollback seluruh pernyataan dalam rangkaian dan mengembalikan `ReadyForQuery` `I`; transaksi eksplisit yang gagal tetap memegang status `E`. `Sync` meng-commit transaksi implisit dan menutup portal; prepared statement tetap ada. `SET` di dalam transaksi dipulihkan oleh rollback dan wire mengirim ulang `ParameterStatus` yang berubah.
 - DDL implisit satu pernyataan ditunda sampai commit implisit; DDL di dalam transaksi implisit multi-pernyataan atau setelah pernyataan lain sebelum `Sync` ditolak `0A000` agar tidak ada perubahan parsial. DDL di dalam transaksi eksplisit tetap ditolak `0A000` sampai tahap 5. `SET TRANSACTION` hanya dapat mengubah mode sebelum pernyataan pertama (`25001`/`IC2010` setelahnya), dan `SHOW transaction_isolation` melaporkan mode aktif.
 - Putus koneksi, `Terminate`, EOF, pembatalan context, dan shutdown server me-rollback transaksi aktif lewat `RollbackActive`. Rincian pengujian ada di [TESTING_QUALITY.md](../TESTING_QUALITY.md) dan keputusan di [DECISIONS.md](../DECISIONS.md) ADR-0052.
+
+### 4.15 Implementasi tahap 4
+
+Tahap 4 diimplementasikan sebagai berikut:
+
+- `SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, dan `RELEASE SAVEPOINT` aktif pada
+  transaksi SQL eksplisit. Setiap savepoint menyalin write set
+  (`map[string]localWrite` beserta total byte), salinan `runtime.settings`,
+  dan peta `writeLocks.recorded`. `ROLLBACK TO` memulihkan ketiganya, membuang
+  savepoint setelah titik tujuan, mempertahankan savepoint tujuan, dan
+  mengubah status `E` kembali ke `T`; `RELEASE` membuang savepoint tujuan
+  beserta seluruh savepoint setelahnya. Nama ganda memakai pencarian LIFO.
+  Kunci `LockManager` tidak dilepas oleh rollback ke savepoint dan baru
+  dilepas saat commit/rollback transaksi.
+- Savepoint di luar transaksi ditolak `IC2009` (`25P01`). `SAVEPOINT` dan
+  `RELEASE` pada status `E` ditolak `IC2011` (`25P02`); `ROLLBACK TO` tetap
+  diizinkan untuk memulihkan transaksi. Nama savepoint yang tidak ada
+  dipetakan ke kode baru `IC2012` (`3B001`) agar sesuai SQLSTATE PostgreSQL.
+- Batas write set SQL memakai `txn.TransactionLimits{MaxWrites, MaxBytes}`.
+  `TxnStore.Apply` menghitung kunci unik dan estimasi byte
+  `len(key)+len(value)+40` (menyamai overhead batch engine), memeriksa
+  sebelum mutasi, dan mengembalikan `txn.ErrTxnTooLarge` → `IC2004`
+  (`54000`). Batas byte efektif adalah nilai minimum `txn-max-bytes` dan
+  kapasitas `MaxFlushBytes` worker engine yang diekspos lewat
+  `BatchCapProvider`; pelanggaran dilaporkan pada pernyataan, bukan saat
+  `COMMIT`.
+- Default SQL adalah `MaxAge=1h`, `IdleTimeout=5m`, `MaxWrites=100000`, dan
+  `MaxBytes=64MiB`. CLI `start` mengekspos `--max-txn-age`,
+  `--idle-in-transaction-timeout`, `--txn-max-writes`, dan
+  `--txn-max-bytes`; nilai nol menonaktifkan batas terkait. Nilai negatif
+  ditolak `IC2004`.
+- Pemeriksaan lazy tetap dilakukan di awal pernyataan SQL dan operasi COPY.
+  Pengawas aktif di `internal/wire/pg` berjalan lewat `env.Go` dengan
+  `context.CancelFunc` dan `WaitGroup`; interval adaptif seperempat batas
+  terpendek (10 ms–1 dtk). Saat kedaluwarsa, `Session.ExpireTransactionIfTimedOut`
+  me-rollback transaksi, melepas kunci/snapshot, dan menyimpan fatal error
+  untuk dikirim sebagai `FATAL` pada pesan klien berikutnya.
+- `Session.mu` melindungi state transaksi dari pengawas. Penanda
+  `wireActive` mencegah pengawas membatalkan transaksi saat handler sedang
+  memproses/menulis pesan; aktivitas diperbarui setelah pernyataan dan setelah
+  pesan selesai agar waktu eksekusi tidak dihitung sebagai idle. Pemeriksaan
+  ulang umur setelah pernyataan memastikan transaksi yang melampaui
+  `max_txn_age` selama pernyataan berjalan ditolak sebelum hasil sukses
+  dikirim.
+
+Cakupan tahap ini belum termasuk DDL transaksional (tahap 5), `SERIALIZABLE`
+SQL/SSI (tahap 6), maupun pemindahan `internal/txn`/`mvcc.Store` ke
+penyimpanan on-disk SQL.
 
 ## 5. Alternatif
 

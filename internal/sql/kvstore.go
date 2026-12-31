@@ -14,6 +14,14 @@ type KVStore struct {
 	DB *kv.DB
 }
 
+// MaxBatchBytes meneruskan kapasitas batch engine ke batas transaksi SQL.
+func (s *KVStore) MaxBatchBytes() int64 {
+	if s == nil || s.DB == nil {
+		return 0
+	}
+	return s.DB.MaxBatchBytes()
+}
+
 // Get membaca kunci dari kv.DB.
 func (s *KVStore) Get(key []byte) ([]byte, bool, error) {
 	v, err := s.DB.Get(key)

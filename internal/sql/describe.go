@@ -32,6 +32,8 @@ func (p *PreparedStatement) DescribeWithParameterTypes(paramTypes []ColumnType) 
 	if p == nil || p.session == nil || p.stmt == nil {
 		return nil, errs.New("IC2004", "prepared statement belum diinisialisasi", nil)
 	}
+	p.session.mu.Lock()
+	defer p.session.mu.Unlock()
 	types := p.paramTypes
 	if paramTypes != nil {
 		if len(paramTypes) != p.paramCount {
@@ -46,6 +48,10 @@ func (p *PreparedStatement) DescribeWithParameterTypes(paramTypes []ColumnType) 
 // mengeksekusinya. Dipakai Simple Query untuk mengisi RowDescription secara
 // statis meskipun hasil tidak memiliki baris.
 func (s *Session) Describe(stmt Statement) ([]ResultColumn, error) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	cols, err := s.describe(stmt)
 	return cols, NormalizeError(err)
 }

@@ -79,6 +79,7 @@ var catalog = map[string]Def{
 	"IC2009": {"IC2009", "25P01", 1105, No, "tidak ada transaksi aktif"},
 	"IC2010": {"IC2010", "25001", 1105, No, "transaksi sudah aktif"},
 	"IC2011": {"IC2011", "25P02", 1105, No, "transaksi sedang dibatalkan"},
+	"IC2012": {"IC2012", "3B001", 1105, No, "savepoint tidak ditemukan"},
 	"IC2005": {"IC2005", "25006", 1105, No, "transaksi melebihi max_txn_age"},
 	"IC2006": {"IC2006", "25006", 1792, No, "tulis pada transaksi atau replika read-only"},
 	"IC3001": {"IC3001", "42601", 1064, No, "kesalahan sintaks"},

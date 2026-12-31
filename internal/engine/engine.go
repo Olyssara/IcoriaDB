@@ -979,3 +979,17 @@ func (e *Engine) Close() error {
 	}
 	return err
 }
+
+// MaxBatchBytes mengembalikan batas ukuran satu batch commit dalam byte
+// ketika worker flush latar aktif; 0 berarti tidak dibatasi.
+func (e *Engine) MaxBatchBytes() int64 {
+	if e == nil {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.worker == nil {
+		return 0
+	}
+	return e.opts.MaxFlushBytes
+}
