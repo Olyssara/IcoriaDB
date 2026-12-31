@@ -27,10 +27,11 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 | sqlx / tokio-postgres (Rust) | L2 | ⏳ | |
 | pg (Ruby), PDO_pgsql (PHP) | L2 | ⏳ | |
 
-Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, status
-`ReadyForQuery` `I`/`T`/`E`, `SET TRANSACTION`, `SHOW transaction_isolation`)
-tersedia di wire protocol PostgreSQL; matriks di atas belum diperbarui dengan
-uji transaksi klien nyata pada tahap 3 RFC 0005.
+Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint
+`SAVEPOINT`/`ROLLBACK TO`/`RELEASE`, status `ReadyForQuery` `I`/`T`/`E`,
+`SET TRANSACTION`, `SHOW transaction_isolation`, serta timeout idle/umur
+transaksi) tersedia di wire protocol PostgreSQL; matriks di atas belum
+diperbarui dengan uji transaksi/savepoint klien nyata pada tahap 3–4 RFC 0005.
 
 ## Driver MySQL
 | Klien | Target | Status | Catatan |

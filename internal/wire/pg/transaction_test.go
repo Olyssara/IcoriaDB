@@ -3,9 +3,13 @@ package pg
 import (
 	"bytes"
 	"context"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/sql"
+	"github.com/Olyssara/IcoriaDB/internal/vfs"
 )
 
 func decodeNoticeFields(t *testing.T, payload []byte) map[byte]string {
@@ -682,4 +686,209 @@ func TestQuery_transaksiDdlExtendedPipelineAtomik(t *testing.T) {
 	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"0"})
 	expectCommand(t, h, "SELECT 1")
 	assertReady(t, h.readMsg(), 'I')
+}
+
+func expectParameterStatus(t *testing.T, h *queryHarness, wantName, wantValue string) {
+	t.Helper()
+	msg := h.expect(MsgParameterStatus)
+	p := msg.Payload
+	i := bytes.IndexByte(p, 0)
+	if i <= 0 || p[len(p)-1] != 0 || string(p[:i]) != wantName || string(p[i+1:len(p)-1]) != wantValue {
+		t.Fatalf("ParameterStatus = %q, mau %s=%s", p, wantName, wantValue)
+	}
+}
+
+func TestQuery_transaksiSavepointWire(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	// SET di luar transaksi.
+	h.send(qSimple(t, "SET application_name TO 'awal'"))
+	expectCommand(t, h, "SET")
+	expectParameterStatus(t, h, "application_name", "awal")
+	assertReady(t, h.readMsg(), 'I')
+
+	simpleExecute(t, h, "BEGIN", "BEGIN", 'T')
+	simpleExecute(t, h, "INSERT INTO items (id, nama, aktif) VALUES (10, 'sepuluh', true)", "INSERT 0 1", 'T')
+	simpleExecute(t, h, "SAVEPOINT s", "SAVEPOINT", 'T')
+
+	h.send(qSimple(t, "SET application_name TO 'dalam'"))
+	expectCommand(t, h, "SET")
+	expectParameterStatus(t, h, "application_name", "dalam")
+	assertReady(t, h.readMsg(), 'T')
+
+	// Error membuat status E; ROLLBACK TO memulihkan status T sekaligus SET.
+	h.send(qSimple(t, "INSERT INTO items (id, nama, aktif) VALUES (10, 'duplikat', false)"))
+	fields := h.readError()
+	if fields['S'] != "ERROR" || fields['C'] != "23505" {
+		t.Fatalf("error duplikat = %+v", fields)
+	}
+	assertReady(t, h.readMsg(), 'E')
+
+	h.send(qSimple(t, "ROLLBACK TO SAVEPOINT s"))
+	expectCommand(t, h, "ROLLBACK")
+	expectParameterStatus(t, h, "application_name", "awal")
+	assertReady(t, h.readMsg(), 'T')
+
+	h.send(qSimple(t, "SELECT count(*) FROM items WHERE id = 10"))
+	h.expect(MsgRowDescription)
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"1"})
+	expectCommand(t, h, "SELECT 1")
+	assertReady(t, h.readMsg(), 'T')
+
+	simpleExecute(t, h, "RELEASE SAVEPOINT s", "RELEASE", 'T')
+	simpleExecute(t, h, "COMMIT", "COMMIT", 'I')
+
+	h.send(qSimple(t, "ROLLBACK TO SAVEPOINT s"))
+	fields = h.readError()
+	if fields['S'] != "ERROR" || fields['C'] != "25P01" {
+		t.Fatalf("ROLLBACK TO di luar transaksi = %+v", fields)
+	}
+	assertReady(t, h.readMsg(), 'I')
+}
+
+type pgTestClock struct {
+	mu      sync.Mutex
+	t       time.Time
+	waiters []pgClockWaiter
+}
+
+type pgClockWaiter struct {
+	target time.Time
+	ch     chan time.Time
+}
+
+func newPGTestClock() *pgTestClock {
+	return &pgTestClock{t: time.Unix(1_700_000_000, 0).UTC()}
+}
+
+func (c *pgTestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *pgTestClock) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
+
+func (c *pgTestClock) Sleep(d time.Duration) { c.Advance(d) }
+
+func (c *pgTestClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	target := c.t.Add(d)
+	ch := make(chan time.Time, 1)
+	if !c.t.Before(target) {
+		ch <- c.t
+		return ch
+	}
+	c.waiters = append(c.waiters, pgClockWaiter{target: target, ch: ch})
+	return ch
+}
+
+func (c *pgTestClock) waiterCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waiters)
+}
+
+func (c *pgTestClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if !c.t.Before(w.target) {
+			select {
+			case w.ch <- c.t:
+			default:
+			}
+			continue
+		}
+		kept = append(kept, w)
+	}
+	c.waiters = kept
+}
+
+type pgTestEnv struct {
+	*env.RealEnv
+	clock env.Clock
+}
+
+func (e *pgTestEnv) Clock() env.Clock { return e.clock }
+
+func TestQuery_transaksiPengawasIdleFatal(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	realEnv, err := env.NewRealWithFS(vfs.NewMem())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := newPGTestClock()
+	testEnv := &pgTestEnv{RealEnv: realEnv, clock: clk}
+	cfg := sql.DefaultSessionTxnConfig()
+	cfg.Clock = clk
+	cfg.IdleTimeout = 100 * time.Millisecond
+	cfg.Limits.MaxAge = 10 * time.Second
+	if err := session.SetTransactionConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	client, server := pipePair()
+	conn := &Conn{
+		conn: server,
+		startup: &StartupMessage{Params: map[string]string{
+			"application_name": "uji",
+			"user":             "alice",
+			"database":         "appdb",
+		}},
+		env: testEnv,
+	}
+	session.SetRuntimeInfo("alice", "appdb", "PostgreSQL "+ServerVersion)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- conn.Serve(ctx, session) }()
+	h := &queryHarness{t: t, client: client, server: server, cancel: cancel, done: done}
+	h.readStartup()
+
+	simpleExecute(t, h, "BEGIN", "BEGIN", 'T')
+	simpleExecute(t, h, "INSERT INTO items (id, nama, aktif) VALUES (20, 'dua puluh', true)", "INSERT 0 1", 'T')
+
+	// ReadyForQuery sudah terbaca, tetapi defer penanda pesan selesai dapat
+	// belum berjalan. Tunggu handler benar-benar idle sebelum memajukan jam.
+	deadline := time.Now().Add(2 * time.Second)
+	for session.WireActive() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if session.WireActive() {
+		t.Fatal("handler masih menandai pesan aktif")
+	}
+	// Tunggu pengawas mendaftarkan timer pertamanya agar Advance tidak
+	// mendahului goroutine pengawas.
+	for clk.waiterCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if clk.waiterCount() == 0 {
+		t.Fatal("pengawas tidak pernah mendaftarkan timer")
+	}
+	clk.Advance(100 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
+	for session.TransactionStatus() != 'I' && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if session.TransactionStatus() != 'I' {
+		t.Fatal("pengawas tidak me-rollback transaksi idle")
+	}
+
+	h.send(qSimple(t, "SELECT 1"))
+	fields := h.readError()
+	if fields['S'] != "FATAL" || fields['C'] != "25P03" {
+		t.Fatalf("error pengawas = %+v", fields)
+	}
+	_ = h.waitDone()
+	h.stop()
+	if err := realEnv.WaitTimeout(3 * time.Second); err != nil {
+		t.Fatalf("goroutine pengawas bocor: %v", err)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	"github.com/Olyssara/IcoriaDB/internal/txn"
@@ -33,12 +34,23 @@ type sessionTxn struct {
 	protectDDL bool
 	ddlApplied bool
 	ddlStmt    Statement
+
+	limits       txn.TransactionLimits
+	idleTimeout  time.Duration
+	startedAt    time.Time
+	lastActivity time.Time
+	savepoints   []sqlSavepoint
 }
 
 // TransactionStatus mengembalikan status transaksi SQL protokol: 'I' idle,
 // 'T' dalam transaksi, atau 'E' transaksi gagal menunggu ROLLBACK.
 func (s *Session) TransactionStatus() byte {
-	if s == nil || s.txn == nil {
+	if s == nil {
+		return txnStatusIdle
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.txn == nil {
 		return txnStatusIdle
 	}
 	if s.txn.status == txnStatusFailed {
@@ -49,20 +61,39 @@ func (s *Session) TransactionStatus() byte {
 
 // InTransaction melaporkan apakah Session sedang berada dalam transaksi SQL.
 func (s *Session) InTransaction() bool {
-	return s != nil && s.txn != nil
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txn != nil
 }
 
 // ImplicitTransaction melaporkan apakah transaksi aktif adalah transaksi
 // implisit protokol (Simple Query multi-pernyataan atau Extended sampai Sync).
 func (s *Session) ImplicitTransaction() bool {
-	return s != nil && s.txn != nil && s.txn.implicit
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txn != nil && s.txn.implicit
 }
 
 // MarkTransactionFailed menandai transaksi aktif menjadi status gagal (E)
 // setelah error di dalam transaksi. Transaksi implisit tetap ditandai sampai
 // protokol melakukan rollback pada Sync.
 func (s *Session) MarkTransactionFailed() {
-	if s != nil && s.txn != nil && s.txn.status == txnStatusActive {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markTransactionFailedLocked()
+}
+
+func (s *Session) markTransactionFailedLocked() {
+	if s.txn != nil && s.txn.status == txnStatusActive {
 		s.txn.status = txnStatusFailed
 	}
 }
@@ -130,14 +161,19 @@ func (s *Session) beginSessionTxn(isolation txn.IsolationLevel, readOnly, implic
 	owner := s.catalog.newLockOwner()
 	wl := newWriteLocks(s.catalog, owner)
 	wl.isolation = isolation
+	now := s.txnNow()
 	tx := &sessionTxn{
-		status:    txnStatusActive,
-		isolation: isolation,
-		readOnly:  readOnly,
-		implicit:  implicit,
-		owner:     owner,
-		wlocks:    wl,
-		settings:  cloneSettings(s.runtime.settings),
+		status:       txnStatusActive,
+		isolation:    isolation,
+		readOnly:     readOnly,
+		implicit:     implicit,
+		owner:        owner,
+		wlocks:       wl,
+		settings:     cloneSettings(s.runtime.settings),
+		limits:       s.txnConfig.Limits,
+		idleTimeout:  s.txnConfig.IdleTimeout,
+		startedAt:    now,
+		lastActivity: now,
 	}
 	s.txn = tx
 	return tx, nil
@@ -196,6 +232,11 @@ func (s *Session) commitSessionTxn(ctx context.Context) error {
 // BeginImplicit memulai transaksi implisit protokol bila belum ada transaksi.
 // Transaksi eksplisit yang sedang aktif tidak diubah.
 func (s *Session) BeginImplicit(ctx context.Context) error {
+	if s == nil {
+		return errs.New("IC2004", "Session belum diinisialisasi", nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.beginImplicit(ctx, false)
 }
 
@@ -203,6 +244,11 @@ func (s *Session) BeginImplicit(ctx context.Context) error {
 // multi-pernyataan. DDL ditolak di dalamnya agar seluruh rangkaian tetap
 // atomik sampai DDL transaksional tersedia pada tahap 5.
 func (s *Session) BeginImplicitMulti(ctx context.Context) error {
+	if s == nil {
+		return errs.New("IC2004", "Session belum diinisialisasi", nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.beginImplicit(ctx, true)
 }
 
@@ -230,7 +276,12 @@ func (s *Session) beginImplicit(ctx context.Context, protectDDL bool) error {
 // status T, rollback bila status E atau commit=false. Transaksi eksplisit
 // dibiarkan aktif.
 func (s *Session) FinishImplicit(ctx context.Context, commit bool) error {
-	if s == nil || s.txn == nil || !s.txn.implicit {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.txn == nil || !s.txn.implicit {
 		return nil
 	}
 	if !commit || s.txn.status == txnStatusFailed {
@@ -252,7 +303,12 @@ func (s *Session) FinishImplicit(ctx context.Context, commit bool) error {
 // AbortImplicit me-rollback transaksi implisit aktif, mis. setelah error
 // pernyataan pada Simple Query multi-pernyataan.
 func (s *Session) AbortImplicit() {
-	if s != nil && s.txn != nil && s.txn.implicit {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.txn != nil && s.txn.implicit {
 		s.finishSessionTxn(true)
 	}
 }
@@ -260,7 +316,12 @@ func (s *Session) AbortImplicit() {
 // RollbackActive me-rollback transaksi SQL aktif apa pun. Dipakai saat
 // koneksi putus, Terminate, atau shutdown server.
 func (s *Session) RollbackActive() {
-	if s != nil && s.txn != nil {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.txn != nil {
 		s.finishSessionTxn(true)
 	}
 }
@@ -279,6 +340,7 @@ func (s *Session) openTxnStatementView(tx *sessionTxn) (cat *Catalog, st *TxnSto
 			return oerr
 		}
 		cat, st = c, t
+		s.configureTxnStore(st)
 		seq = t.readSeq()
 		return nil
 	}
@@ -312,7 +374,9 @@ func (s *Session) openTxnStatementView(tx *sessionTxn) (cat *Catalog, st *TxnSto
 		return nil, nil, 0, false, err
 	}
 	st.writes = tx.store.writes
+	st.writeBytes = tx.store.writeBytes
 	tx.store.writes = nil
+	tx.store.writeBytes = 0
 	tx.store.release()
 	tx.cat = cat
 	tx.store = st
@@ -351,6 +415,7 @@ func runTxnStatement[T any](ctx context.Context, s *Session, targets []Qualified
 		tx.wlocks.isolation = tx.isolation
 		tx.wlocks.readSeq = seq
 		saved := cloneLocalWrites(tx.store.writes)
+		savedBytes := tx.store.writeBytes
 		run, err := s.withStore(cat, store)
 		if err != nil {
 			release()
@@ -362,11 +427,13 @@ func runTxnStatement[T any](ctx context.Context, s *Session, targets []Qualified
 		if errors.Is(err, errRetryStatement) {
 			release()
 			tx.store.writes = saved
+			tx.store.writeBytes = savedBytes
 			continue
 		}
 		release()
 		if err != nil {
 			tx.store.writes = saved
+			tx.store.writeBytes = savedBytes
 			return zero, err
 		}
 		return res, nil
@@ -600,13 +667,15 @@ func (s *Session) handleTransactionControl(ctx context.Context, stmt Statement) 
 	case *SetTransactionStmt:
 		res, err := s.execSetTransaction(st)
 		return res, true, err
-	case *SavepointStmt, *ReleaseStmt:
-		if s.txn != nil && s.txn.status == txnStatusFailed {
-			return nil, true, errs.New("IC2011", "transaksi dibatalkan; lakukan ROLLBACK", nil)
-		}
-		return nil, true, errs.New("IC3012", "savepoint belum didukung sampai tahap 4", nil)
+	case *SavepointStmt:
+		res, err := s.execSavepoint(st)
+		return res, true, err
+	case *ReleaseStmt:
+		res, err := s.execRelease(st)
+		return res, true, err
 	case *RollbackToStmt:
-		return nil, true, errs.New("IC3012", "savepoint belum didukung sampai tahap 4", nil)
+		res, err := s.execRollbackTo(st)
+		return res, true, err
 	default:
 		return nil, false, nil
 	}

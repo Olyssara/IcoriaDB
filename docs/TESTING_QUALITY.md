@@ -75,6 +75,34 @@ dan commit (termasuk transaksi `Serializable`) yang meng-abort transaksi dan
 melepas kunci, pin GC, serta registry SSI. `internal/sql/lock_test.go` menguji
 pemetaan transaksi kedaluwarsa pada `SELECT ... FOR UPDATE` ke `IC2008`.
 
+## Savepoint dan batas transaksi SQL
+
+RFC 0005 tahap 4 diuji di `internal/sql/stage4_test.go` dan
+`internal/wire/pg/transaction_test.go`:
+
+- Savepoint dasar, bersarang, nama ganda LIFO, `RELEASE` membuang savepoint
+  setelahnya, `ROLLBACK TO` memulihkan write set dan pengaturan sesi, status
+  `E`→`T`, penolakan DDL implisit setelah savepoint, serta penolakan di luar
+  transaksi (`IC2009`/`25P01`) dan pada status `E` (`IC2011`/`25P02`).
+- Savepoint tidak dikenal mengembalikan `IC2012`/`3B001`; rollback savepoint
+  mengembalikan kuota `MaxWrites`/`MaxBytes` sehingga tulisan setelah rollback
+  dapat kembali masuk dalam batas.
+- `TxnStore.Apply` menolak `MaxWrites`/`MaxBytes` sebelum mutasi, kapasitas
+  batch engine (`BatchCapProvider`) menjadi batas byte efektif, dan konfigurasi
+  negatif ditolak `IC2004`.
+- Jam palsu menguji idle timeout (`IC4003`/`25P03`) dan `max_txn_age`
+  (`IC2005`/`25006`), termasuk pelepasan kunci untuk sesi kedua, fatal error
+  yang dikonsumsi sekali, dan aktivitas pernyataan yang tidak dihitung sebagai
+  idle.
+- Uji wire menjalankan savepoint lewat Simple Query dan memverifikasi
+  `CommandComplete`, `ReadyForQuery`, `ParameterStatus` hasil rollback SET,
+  serta `FATAL 25P03` dari pengawas aktif. Pengawas memakai `env.Go` dan
+  `WaitGroup`; `RealEnv.WaitTimeout` memastikan tidak ada goroutine bocor.
+
+Parser savepoint tidak menambah bentuk sintaks baru pada tahap ini karena
+AST/parser dan seed `FuzzParse` sudah ada sejak tahap parser; perubahan
+eksekusi tidak memerlukan fuzz decoder baru.
+
 ## COPY SQL dan protokol PostgreSQL
 
 `internal/sql/parser_test.go` mencakup parsing `COPY` modern/legacy, arah

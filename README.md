@@ -9,7 +9,7 @@
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha — rilis 0.2 (engine KV embedded + server PostgreSQL awal).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik, pgx TLS hybrid wajib, dan `pgbench` smoke, termasuk fungsi sesi serta `SHOW`/`SET` terbatas. Tersedia `pg_catalog.pg_tables` dan subset baca-saja `information_schema.schemata/tables/columns`; `psql` `\dt` dan `\d <tabel>` didukung terbatas, sedangkan `\d+` dan `\l` belum. Transaksi SQL eksplisit dan implisit (`BEGIN`/`START TRANSACTION`/`COMMIT`/`ROLLBACK`, level `READ COMMITTED`/`REPEATABLE READ`, `READ ONLY`, `SET TRANSACTION`, `SHOW transaction_isolation`) tersedia; savepoint SQL, DDL transaksional, dan `SERIALIZABLE` belum. Protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
+**Status: pre-alpha — rilis 0.2 (engine KV embedded + server PostgreSQL awal).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik, pgx TLS hybrid wajib, dan `pgbench` smoke, termasuk fungsi sesi serta `SHOW`/`SET` terbatas. Tersedia `pg_catalog.pg_tables` dan subset baca-saja `information_schema.schemata/tables/columns`; `psql` `\dt` dan `\d <tabel>` didukung terbatas, sedangkan `\d+` dan `\l` belum. Transaksi SQL eksplisit dan implisit (`BEGIN`/`START TRANSACTION`/`COMMIT`/`ROLLBACK`, savepoint SQL, level `READ COMMITTED`/`REPEATABLE READ`, `READ ONLY`, `SET TRANSACTION`, `SHOW transaction_isolation`, batas umur/ukuran transaksi, dan pengawas idle) tersedia; DDL transaksional dan `SERIALIZABLE` belum. Protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
 
 ## Mengapa IcoriaDB
 
@@ -33,7 +33,7 @@ psql "host=localhost port=5432 user=icoria dbname=postgres sslmode=require" # kl
 mysql -h 127.0.0.1 -P 3306 -u icoria -p main                              # belum tersedia
 ```
 
-Pada first run, `master.key` harus berupa 32 byte berizin `0400` di luar data dir; password file juga harus berizin `0400`. Setelah bootstrap verifier tersimpan, `--password-file` tidak diperlukan untuk restart. Default TLS self-signed; gunakan `psql` dengan `sslmode=require`. `--require-pq` mewajibkan TLS hybrid `X25519MLKEM768` dan klien SCRAM channel binding.
+Pada first run, `master.key` harus berupa 32 byte berizin `0400` di luar data dir; password file juga harus berizin `0400`. Setelah bootstrap verifier tersimpan, `--password-file` tidak diperlukan untuk restart. Default TLS self-signed; gunakan `psql` dengan `sslmode=require`. `--require-pq` mewajibkan TLS hybrid `X25519MLKEM768` dan klien SCRAM channel binding. Batas transaksi dapat disetel dengan `--max-txn-age`, `--idle-in-transaction-timeout`, `--txn-max-writes`, dan `--txn-max-bytes`; nilai `0` menonaktifkan batas waktu/ukuran yang bersangkutan.
 
 ```sql
 CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT UNIQUE NOT NULL, created_at TIMESTAMPTZ DEFAULT now());

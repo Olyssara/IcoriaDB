@@ -20,6 +20,7 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	sql "github.com/Olyssara/IcoriaDB/internal/sql"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
 	pg "github.com/Olyssara/IcoriaDB/internal/wire/pg"
 	"github.com/Olyssara/IcoriaDB/kv"
 )
@@ -34,6 +35,10 @@ type postgresServerOptions struct {
 	TLSCert              string
 	TLSKey               string
 	RequirePQ            bool
+	IdleTimeout          time.Duration
+	MaxTxnAge            time.Duration
+	TxnMaxWrites         int
+	TxnMaxBytes          int
 }
 
 var scramCRC = crc32.MakeTable(crc32.Castagnoli)
@@ -85,6 +90,10 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 		return errs.Wrap(err, "IC4002", "listen PostgreSQL")
 	}
 	defer func() { _ = listener.Close() }()
+	realEnv, err := env.NewReal(opts.DataDir)
+	if err != nil {
+		return errs.Wrap(err, "IC4002", "siapkan environment koneksi")
+	}
 	server, err := pg.NewServer(pg.ServerOptions{
 		TLS: upgrade,
 		Auth: pg.AuthOptions{
@@ -92,13 +101,10 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 			Rand:                  rnd,
 			RequireChannelBinding: opts.RequirePQ,
 		},
+		Env: realEnv,
 	})
 	if err != nil {
 		return err
-	}
-	realEnv, err := env.NewReal(opts.DataDir)
-	if err != nil {
-		return errs.Wrap(err, "IC4002", "siapkan environment koneksi")
 	}
 
 	var (
@@ -153,6 +159,18 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 			}
 			session, err := sql.NewSession(catalog, store)
 			if err != nil {
+				return
+			}
+			if err := session.SetTransactionConfig(sql.SessionTxnConfig{
+				Limits: txn.TransactionLimits{
+					MaxAge:    opts.MaxTxnAge,
+					MaxWrites: opts.TxnMaxWrites,
+					MaxBytes:  opts.TxnMaxBytes,
+				},
+				IdleTimeout: opts.IdleTimeout,
+				Clock:       realEnv.Clock(),
+			}); err != nil {
+				_, _ = fmt.Fprintf(stderr, "konfigurasi transaksi PostgreSQL: %v\n", err)
 				return
 			}
 			if err := pgConn.Serve(ctx, session); err != nil && ctx.Err() == nil {

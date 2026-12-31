@@ -37,6 +37,8 @@ type AuthOptions struct {
 type ServerOptions struct {
 	TLS  TLSUpgradeFunc // nil berarti SSLRequest dijawab 'N'
 	Auth AuthOptions
+	// Env dipakai pengawas timeout transaksi; nil menonaktifkan pengawas.
+	Env env.Env
 }
 
 // Server menjalankan handshake PostgreSQL v3 untuk koneksi masuk.
@@ -164,6 +166,7 @@ func (s *Server) Accept(conn env.Conn) (*Conn, error) {
 				startup:        startup,
 				tlsActive:      tlsActive,
 				channelBinding: channelBind,
+				env:            s.opts.Env,
 			}, nil
 
 		default:
@@ -304,6 +307,7 @@ type Conn struct {
 	startup        *StartupMessage
 	tlsActive      bool
 	channelBinding []byte
+	env            env.Env
 }
 
 // User mengembalikan nama pengguna dari StartupMessage.

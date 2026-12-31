@@ -252,21 +252,21 @@ type SetTransactionStmt struct {
 
 func (*SetTransactionStmt) stmtNode() {}
 
-// SavepointStmt pernyataan SAVEPOINT (ditunda ke tahap 4).
+// SavepointStmt pernyataan SAVEPOINT.
 type SavepointStmt struct {
 	Name string
 }
 
 func (*SavepointStmt) stmtNode() {}
 
-// RollbackToStmt pernyataan ROLLBACK TO SAVEPOINT (ditunda ke tahap 4).
+// RollbackToStmt pernyataan ROLLBACK TO SAVEPOINT.
 type RollbackToStmt struct {
 	Name string
 }
 
 func (*RollbackToStmt) stmtNode() {}
 
-// ReleaseStmt pernyataan RELEASE SAVEPOINT (ditunda ke tahap 4).
+// ReleaseStmt pernyataan RELEASE SAVEPOINT.
 type ReleaseStmt struct {
 	Name string
 }

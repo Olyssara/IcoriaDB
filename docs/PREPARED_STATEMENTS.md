@@ -120,4 +120,5 @@ tetap dilewati planner agar error/semantik aslinya ditangani evaluator
   dapat ditentukan statis dilaporkan sebagai `TEXT` di wire protocol.
 - Portal ditutup saat transaksi SQL selesai (termasuk `Sync` transaksi
   implisit), sedangkan prepared statement tetap dipertahankan. Savepoint SQL
-  dan DDL transaksional belum didukung sampai tahap 4–5 RFC 0005.
+  sudah didukung pada tahap 4 RFC 0005; DDL transaksional belum didukung
+  sampai tahap 5.

@@ -6,7 +6,7 @@ CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
 Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
 teks/biner), **pemetaan SQLSTATE**, serta listener TLS 1.3 hybrid opsional.
-Transaksi SQL eksplisit dan implisit tersedia (RFC 0005 tahap 3); CancelRequest nyata, portal cursor, dan savepoint SQL belum tersedia.
+Transaksi SQL eksplisit/implisit dan savepoint SQL tersedia (RFC 0005 tahap 3–4); CancelRequest nyata dan portal cursor belum tersedia.
 
 ## 1. Framing pesan
 
@@ -311,7 +311,11 @@ menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
 - Perintah yang dikenali: `BEGIN`/`START TRANSACTION` dengan `ISOLATION LEVEL`
   (`READ COMMITTED`, `READ UNCOMMITTED`, `REPEATABLE READ`; `SERIALIZABLE`
   ditolak `0A000`) serta `READ ONLY`/`READ WRITE`, `COMMIT`/`END`,
-  `ROLLBACK`/`ABORT`, `SET TRANSACTION`, dan `SHOW transaction_isolation`.
+  `ROLLBACK`/`ABORT`, `SAVEPOINT`, `ROLLBACK TO SAVEPOINT`,
+  `RELEASE SAVEPOINT`, `SET TRANSACTION`, dan `SHOW transaction_isolation`.
+  Savepoint mengirim `CommandComplete` dengan tag `SAVEPOINT`, `ROLLBACK`,
+  atau `RELEASE`; `ROLLBACK TO` juga mengirim `ParameterStatus` bila
+  pengaturan sesi dipulihkan.
 - `ReadyForQuery` mengirim `I` (tidak bertransaksi), `T` (transaksi aktif),
   atau `E` (transaksi gagal). Status `E` hanya menerima `ROLLBACK`,
   `ROLLBACK TO`, dan `COMMIT`; perintah lain dibalas `25P02`. `COMMIT` pada
@@ -325,6 +329,13 @@ menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
   transaksi, `Sync` transaksi implisit, `COMMIT`, atau `ROLLBACK`), sedangkan
   prepared statement tetap tersedia. `SET` di dalam transaksi dibatalkan oleh
   rollback dan server mengirim `ParameterStatus` untuk nilai yang kembali.
+- Pengawas timeout aktif me-rollback transaksi yang melewati
+  `idle_in_transaction_timeout` (`IC4003`/`25P03`) atau `max_txn_age`
+  (`IC2005`/`25006`). Koneksi tidak ditutup dari goroutine pengawas secara
+  langsung; error fatal tertunda dikirim sebagai `FATAL` sebelum pesan
+  berikutnya diproses, lalu `Serve` berakhir. Batas write set
+  (`txn_max_writes`, `txn_max_bytes`, dan kapasitas batch engine) menghasilkan
+  `IC2004`/`54000` pada pernyataan yang melampaui batas.
 - `Terminate`, EOF tanpa `Terminate`, pembatalan context `Serve`, dan shutdown
   server selalu me-rollback transaksi aktif serta melepas kunci dan snapshot.
 
@@ -398,7 +409,9 @@ pada batas API publik `Session` (`ExecuteSQL`, `Execute`, `Prepare`,
   `ErrTxnTooLarge` → `IC2004` (`54000`), `ErrTxnExpired` → `IC2005`
   (`25006`), `ErrTxnClosed` → `IC2008` (`25000`), `ErrInvalidIsolation` →
   `IC3010` (`22P02`), `ErrUnsupportedIsolation` → `IC3012` (`0A000`),
-  `ErrSavepointNotFound`/`mvcc.ErrNotFound` → `IC3002` (`42P01`),
+  `ErrSavepointNotFound`/`mvcc.ErrNotFound` → `IC3002` (`42P01`) untuk
+  penyimpanan internal/objek umum, sedangkan savepoint SQL yang tidak ada
+  menghasilkan `IC2012` (`3B001`);
   `ErrEmptySavepointName`/`ErrEmptyKey`/`ErrInvalidLockOwner`/
   `ErrInvalidLockMode`/`ErrInvalidLimits` → `IC3001` (`42601`). Jalur
   penguncian SQL tetap memetakan transaksi kedaluwarsa pada
@@ -429,8 +442,12 @@ Pemetaan lengkap kode katalog:
 | `IC2006` | `25006` | tulis pada transaksi/replika read-only |
 | `IC2007` | `54000` | batas debt flush terlampaui |
 | `IC2008` | `25000` | transaksi tidak aktif/tertutup |
+| `IC2009` | `25P01` | perintah transaksi/savepoint di luar transaksi |
+| `IC2010` | `25001` | transaksi sudah aktif / status transaksi tidak sesuai |
+| `IC2011` | `25P02` | transaksi berstatus gagal menunggu rollback |
+| `IC2012` | `3B001` | savepoint SQL tidak ditemukan |
 | `IC3001` | `42601` | parse SQL gagal, argumen/sintaks tidak valid |
-| `IC3002` | `42P01` | tabel/statement/portal/savepoint/kunci tidak ada |
+| `IC3002` | `42P01` | tabel/statement/portal/kunci/objek internal tidak ada |
 | `IC3003` | `42703` | kolom tidak ada |
 | `IC3004` | `42P07` | tabel/statement/portal sudah ada |
 | `IC3005` | `23505` | pelanggaran unique/primary key |
@@ -468,8 +485,10 @@ dipercaya. Pemanggil tetap bertanggung jawab menutup koneksi setelah
 
 ## 7. API ringkas
 
-- `pg.NewServer(ServerOptions{TLS, Auth})` memvalidasi konfigurasi
-  (`Lookup`, `Rand`, `DummyIterations` 0 = default, `RequireChannelBinding`).
+- `pg.NewServer(ServerOptions{TLS, Auth, Env})` memvalidasi konfigurasi
+  (`Lookup`, `Rand`, `DummyIterations` 0 = default, `RequireChannelBinding`,
+  dan `Env` untuk pengawas timeout transaksi). Bila `Env` nil, pengawas latar
+  nonaktif dan pemeriksaan timeout tetap berjalan lazy pada pernyataan SQL.
 - `(*pg.Server).Accept(env.Conn) (*pg.Conn, error)` menjalankan seluruh
   handshake. Semua I/O jaringan lewat `env.Conn` sehingga dapat diuji dengan
   koneksi in-memory.
@@ -511,8 +530,16 @@ fatal, multi-statement/pipelining, dan penolakan COPY Extended), serta
 `FuzzCopyData` (internal/sql) untuk parser data dan decoder nilai COPY
 text/CSV/binary.
 
+Pengujian tahap 4 mencakup savepoint Simple Query (pembuatan, rollback,
+release, nama ganda LIFO, status `E`→`T`, dan pemulihan `ParameterStatus`),
+error `3B001` untuk savepoint tidak dikenal, pengawas idle dengan jam virtual
+dan `env.RealEnv`, pengiriman `FATAL 25P03`, serta pelepasan kunci setelah
+timeout. Uji SQL mencakup batas `MaxWrites`/`MaxBytes`, kapasitas batch
+engine, `max_txn_age`, konfigurasi negatif, dan pemulihan kuota write set
+lewat savepoint.
+
 Belum termasuk: CancelRequest nyata, portal cursor dengan
-`DECLARE`/`FETCH`, savepoint SQL dan DDL transaksional (RFC 0005 tahap 4–5),
+`DECLARE`/`FETCH`, dan DDL transaksional (RFC 0005 tahap 5),
 katalog PostgreSQL luas (tersedia hanya `pg_catalog.pg_tables` dan
 `information_schema.schemata/tables/columns`; rewrite wire terbatas membuat
 `psql \\dt` dan `psql \\d <tabel>` bekerja untuk pola query yang diuji,

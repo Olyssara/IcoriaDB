@@ -281,6 +281,7 @@ func TestCLI_startPolicy(t *testing.T) {
 		{"required-tanpa-key", []string{"start", "--data", dataDir}, 1, "IC7002"},
 		{"required-dengan-key", []string{"start", "--data", dataDir, "--key-file", keyPath}, 1, "password-file"},
 		{"insecure-dengan-key", []string{"start", "--data", dataDir, "--key-file", keyPath, "--insecure-no-encryption"}, 1, "IC2004"},
+		{"batas-transaksi-negatif", []string{"start", "--data", dataDir, "--insecure-no-encryption", "--txn-max-writes=-1"}, 1, "IC2004"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

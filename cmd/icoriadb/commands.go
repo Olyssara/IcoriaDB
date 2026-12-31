@@ -16,6 +16,8 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/engine"
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	sql "github.com/Olyssara/IcoriaDB/internal/sql"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
 	"github.com/Olyssara/IcoriaDB/internal/vfs"
 	"github.com/Olyssara/IcoriaDB/kv"
 )
@@ -230,6 +232,10 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 	tlsKey := fs.String("tls-key", "", "private key TLS PEM; default self-signed di config dir")
 	requirePQ := fs.Bool("require-pq", false, "wajibkan TLS hybrid X25519MLKEM768")
 	insecure := fs.Bool("insecure-no-encryption", false, "mode plaintext eksplisit (hanya loopback, bukan profil high)")
+	idleTimeout := fs.Duration("idle-in-transaction-timeout", sql.DefaultIdleInTransactionTimeout, "batas diam transaksi (0 = nonaktif)")
+	maxTxnAge := fs.Duration("max-txn-age", sql.DefaultMaxTransactionAge, "umur maksimum transaksi SQL (0 = tanpa batas)")
+	txnMaxWrites := fs.Int("txn-max-writes", txn.DefaultMaxTransactionWrites, "jumlah kunci maksimum write set transaksi (0 = tanpa batas)")
+	txnMaxBytes := fs.Int("txn-max-bytes", txn.DefaultMaxTransactionBytes, "byte maksimum write set transaksi (0 = tanpa batas)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -264,6 +270,9 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(*user) == "" {
 		return reportErr(stderr, errs.New("IC2004", "nama pengguna kosong", nil))
 	}
+	if *idleTimeout < 0 || *maxTxnAge < 0 || *txnMaxWrites < 0 || *txnMaxBytes < 0 {
+		return reportErr(stderr, errs.New("IC2004", "batas transaksi tidak boleh negatif", nil))
+	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return reportErr(stderr, errs.New("IC2004", "--tls-cert dan --tls-key harus dipakai berpasangan", nil))
 	}
@@ -284,6 +293,8 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 		DataDir: *dataDir, Listen: policy.Listen, User: *user, PasswordFile: *passwordFile,
 		MasterKey: masterKey, InsecureNoEncryption: policy.InsecureWithoutEncryption(),
 		TLSCert: *tlsCert, TLSKey: *tlsKey, RequirePQ: *requirePQ,
+		IdleTimeout: *idleTimeout, MaxTxnAge: *maxTxnAge,
+		TxnMaxWrites: *txnMaxWrites, TxnMaxBytes: *txnMaxBytes,
 	}, stdout, stderr); err != nil {
 		return reportErr(stderr, err)
 	}

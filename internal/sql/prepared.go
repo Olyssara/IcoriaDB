@@ -37,6 +37,8 @@ func (s *Session) Prepare(src string, dialect Dialect) (*PreparedStatement, erro
 	if s == nil || s.catalog == nil || s.store == nil {
 		return nil, errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	stmts, err := Parse(src, dialect)
 	if err != nil {
 		return nil, NormalizeErrorWithSource(err, src)
@@ -133,6 +135,17 @@ func (p *PreparedStatement) Execute(ctx context.Context, params ...Value) (*Resu
 	if p == nil || p.session == nil || p.stmt == nil {
 		return nil, errs.New("IC2004", "prepared statement belum diinisialisasi", nil)
 	}
+	p.session.mu.Lock()
+	defer p.session.mu.Unlock()
+	return p.executeLocked(ctx, params...)
+}
+
+// executeLocked menjalankan prepared statement saat lock Session sudah
+// dipegang (API publik atau EXECUTE SQL di dalam executeStmt).
+func (p *PreparedStatement) executeLocked(ctx context.Context, params ...Value) (*Result, error) {
+	if p == nil || p.session == nil || p.stmt == nil {
+		return nil, errs.New("IC2004", "prepared statement belum diinisialisasi", nil)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -152,6 +165,9 @@ func (p *PreparedStatement) Execute(ctx context.Context, params ...Value) (*Resu
 		bound[i] = v.Clone()
 	}
 	res, err := p.session.executeStmt(ctx, p.stmt, bound, p.dialect)
+	if err == nil {
+		err = p.session.checkSessionTxnTimeouts(p.session.txnNow())
+	}
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -203,7 +219,7 @@ func (s *Session) execExecute(ctx context.Context, stmt *ExecuteStmt, params []V
 		}
 		args[i] = v
 	}
-	return prepared.Execute(ctx, args...)
+	return prepared.executeLocked(ctx, args...)
 }
 
 func (s *Session) execDeallocate(ctx context.Context, stmt *DeallocateStmt) (*Result, error) {

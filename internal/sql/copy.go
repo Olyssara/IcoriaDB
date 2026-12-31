@@ -203,6 +203,10 @@ func tableCopyColumns(table Table, idxs []int) ([]ResultColumn, error) {
 // DescribeCopy mengembalikan metadata kolom yang terlibat dalam COPY: kolom
 // target untuk COPY FROM atau kolom hasil untuk COPY TO.
 func (s *Session) DescribeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	cols, err := s.describeCopy(stmt)
 	return cols, NormalizeError(err)
 }
@@ -233,9 +237,20 @@ func (s *Session) describeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
 // DEFAULT; NULL eksplisit tetap NULL. Bila satu baris gagal divalidasi tidak
 // ada baris yang ditulis.
 func (s *Session) CopyFrom(ctx context.Context, stmt *CopyStmt, data []byte) (int64, error) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if err := s.checkSessionTxnTimeouts(s.txnNow()); err != nil {
+		return 0, NormalizeError(err)
+	}
+	defer s.touchTransactionActivityLocked()
 	n, err := s.copyFrom(ctx, stmt, data)
+	if err == nil {
+		err = s.checkSessionTxnTimeouts(s.txnNow())
+	}
 	if err != nil {
-		s.MarkTransactionFailed()
+		s.markTransactionFailedLocked()
 	}
 	return n, NormalizeError(err)
 }
@@ -337,9 +352,20 @@ func (s *Session) copyRows(ctx context.Context, stmt *CopyStmt, opts CopyOptions
 // CopyTo mengeksekusi sumber COPY TO (tabel atau SELECT) dan mengembalikan
 // metadata kolom beserta barisnya untuk diserialisasi lapisan protokol.
 func (s *Session) CopyTo(ctx context.Context, stmt *CopyStmt) (*CopyOutResult, error) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if err := s.checkSessionTxnTimeouts(s.txnNow()); err != nil {
+		return nil, NormalizeError(err)
+	}
+	defer s.touchTransactionActivityLocked()
 	res, err := s.copyTo(ctx, stmt)
+	if err == nil {
+		err = s.checkSessionTxnTimeouts(s.txnNow())
+	}
 	if err != nil {
-		s.MarkTransactionFailed()
+		s.markTransactionFailedLocked()
 	}
 	return res, NormalizeError(err)
 }

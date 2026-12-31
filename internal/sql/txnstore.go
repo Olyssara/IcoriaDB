@@ -3,10 +3,16 @@ package sql
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/Olyssara/IcoriaDB/internal/errs"
+	"github.com/Olyssara/IcoriaDB/internal/txn"
 )
+
+// writeSetEntryOverhead menyamakan akuntansi batas byte write set dengan
+// estimatedBatchBytes engine (8 byte seq + 32 byte overhead per operasi).
+const writeSetEntryOverhead = 40
 
 // ReadView tampilan baca konsisten pada satu titik commit.
 type ReadView interface {
@@ -32,9 +38,39 @@ type scanFunc = func(key, value []byte) (bool, error)
 //
 // Store tanpa ViewOpener dibaca langsung, jadi tanpa isolasi snapshot.
 type TxnStore struct {
-	base   Store
-	view   ReadView // nil bila base bukan ViewOpener
-	writes map[string]localWrite
+	base       Store
+	view       ReadView // nil bila base bukan ViewOpener
+	writes     map[string]localWrite
+	maxWrites  int
+	maxBytes   int64
+	writeBytes int64
+}
+
+// setLimits memasang batas write set transaksi. Nol berarti tanpa batas.
+func (t *TxnStore) setLimits(maxWrites int, maxBytes int64) {
+	if t == nil {
+		return
+	}
+	t.maxWrites = maxWrites
+	t.maxBytes = maxBytes
+	t.recount()
+}
+
+func writeSetEntrySize(key, value []byte, deleted bool) int64 {
+	n := int64(len(key)) + writeSetEntryOverhead
+	if !deleted {
+		n += int64(len(value))
+	}
+	return n
+}
+
+// recount menghitung ulang ukuran write set setelah transfer/rollback map.
+func (t *TxnStore) recount() {
+	var total int64
+	for _, w := range t.writes {
+		total += writeSetEntrySize(w.key, w.value, w.deleted)
+	}
+	t.writeBytes = total
 }
 
 type localWrite struct {
@@ -84,20 +120,73 @@ func (t *TxnStore) Get(key []byte) ([]byte, bool, error) {
 }
 
 // Apply menambahkan puts lalu deletes ke write set. Kunci dan nilai
-// tidak disalin, jadi pemanggil tidak boleh mengubahnya lagi.
+// tidak disalin, jadi pemanggil tidak boleh mengubahnya lagi. Batas jumlah
+// kunci dan byte diperiksa sebelum mutasi sehingga pelanggaran tidak
+// mengubah write set.
 func (t *TxnStore) Apply(ctx context.Context, puts []KeyValue, deletes [][]byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if t.writes == nil {
-		t.writes = make(map[string]localWrite, len(puts)+len(deletes))
+	if t.maxWrites == 0 && t.maxBytes == 0 {
+		if t.writes == nil {
+			t.writes = make(map[string]localWrite, len(puts)+len(deletes))
+		}
+		for _, p := range puts {
+			k := string(p.Key)
+			if old, exists := t.writes[k]; exists {
+				t.writeBytes -= writeSetEntrySize(old.key, old.value, old.deleted)
+			}
+			w := localWrite{key: p.Key, value: p.Value}
+			t.writeBytes += writeSetEntrySize(w.key, w.value, false)
+			t.writes[k] = w
+		}
+		for _, key := range deletes {
+			k := string(key)
+			if old, exists := t.writes[k]; exists {
+				t.writeBytes -= writeSetEntrySize(old.key, old.value, old.deleted)
+			}
+			w := localWrite{key: key, deleted: true}
+			t.writeBytes += writeSetEntrySize(w.key, nil, true)
+			t.writes[k] = w
+		}
+		return nil
 	}
+
+	type pendingWrite struct {
+		write localWrite
+	}
+	pending := make(map[string]pendingWrite, len(puts)+len(deletes))
 	for _, p := range puts {
-		t.writes[string(p.Key)] = localWrite{key: p.Key, value: p.Value}
+		pending[string(p.Key)] = pendingWrite{write: localWrite{key: p.Key, value: p.Value}}
 	}
-	for _, k := range deletes {
-		t.writes[string(k)] = localWrite{key: k, deleted: true}
+	for _, key := range deletes {
+		pending[string(key)] = pendingWrite{write: localWrite{key: key, deleted: true}}
 	}
+	total := t.writeBytes
+	count := len(t.writes)
+	for k, pw := range pending {
+		old, exists := t.writes[k]
+		if exists {
+			total -= writeSetEntrySize(old.key, old.value, old.deleted)
+		} else {
+			count++
+		}
+		w := pw.write
+		total += writeSetEntrySize(w.key, w.value, w.deleted)
+	}
+	if t.maxWrites > 0 && count > t.maxWrites {
+		return fmt.Errorf("%w: jumlah kunci=%d batas=%d", txn.ErrTxnTooLarge, count, t.maxWrites)
+	}
+	if t.maxBytes > 0 && total > t.maxBytes {
+		return fmt.Errorf("%w: ukuran=%d batas=%d", txn.ErrTxnTooLarge, total, t.maxBytes)
+	}
+	if t.writes == nil {
+		t.writes = make(map[string]localWrite, len(pending))
+	}
+	for k, pw := range pending {
+		t.writes[k] = pw.write
+	}
+	t.writeBytes = total
 	return nil
 }
 
@@ -224,6 +313,7 @@ func readSnapshot[T any](s *Session, fn func(run *Session) (T, error)) (T, error
 	if err != nil {
 		return zero, err
 	}
+	s.configureTxnStore(tx)
 	defer tx.release()
 	run, err := s.withStore(cat, tx)
 	if err != nil {
@@ -286,6 +376,7 @@ func writeStatementOnce[T any](ctx context.Context, s *Session, wl *writeLocks, 
 		if cat, tx, err = s.catalog.openView(s.store); err != nil {
 			return 0, err
 		}
+		s.configureTxnStore(tx)
 		return tx.readSeq(), nil
 	})
 	if err != nil {
@@ -329,5 +420,7 @@ func (s *Session) withStore(cat *Catalog, store Store) (*Session, error) {
 		wlocks:       s.wlocks,
 		systemTables: s.systemTables,
 		runtime:      s.runtime,
+		txnConfig:    s.txnConfig,
+		batchCap:     s.batchCap,
 	}, nil
 }

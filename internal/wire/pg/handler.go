@@ -9,6 +9,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Olyssara/IcoriaDB/internal/env"
 	"github.com/Olyssara/IcoriaDB/internal/errs"
@@ -95,6 +97,14 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("pg: serve dibatalkan: %w", err)
 	}
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	stopSupervisor := c.startTxnSupervisor(serveCtx, session)
+	defer func() {
+		cancelServe()
+		if stopSupervisor != nil {
+			stopSupervisor()
+		}
+	}()
 	h := &queryHandler{
 		conn:       c,
 		session:    session,
@@ -110,7 +120,48 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 			"TimeZone":                    "UTC",
 		},
 	}
-	return h.serve(ctx)
+	return h.serve(serveCtx)
+}
+
+// startTxnSupervisor menjalankan goroutine pengawas timeout transaksi milik
+// satu koneksi. Goroutine selalu selesai saat context dibatalkan dan
+// dikembalikan fungsi tunggu. Nilai nil berarti pengawas nonaktif.
+func (c *Conn) startTxnSupervisor(ctx context.Context, session *sql.Session) func() {
+	if c == nil || c.env == nil || session == nil {
+		return nil
+	}
+	idleTimeout, maxAge := session.TransactionTimeouts()
+	if idleTimeout <= 0 && maxAge <= 0 {
+		return nil
+	}
+	shortest := idleTimeout
+	if shortest <= 0 || (maxAge > 0 && maxAge < shortest) {
+		shortest = maxAge
+	}
+	interval := shortest / 4
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	if interval > time.Second {
+		interval = time.Second
+	}
+	clock := c.env.Clock()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	c.env.Go(func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-clock.After(interval):
+			}
+			if err := session.ExpireTransactionIfTimedOut(clock.Now()); err != nil {
+				return
+			}
+		}
+	})
+	return wg.Wait
 }
 
 func systemTable(name string, columns []string) sql.Table {
@@ -143,6 +194,9 @@ func (h *queryHandler) serve(ctx context.Context) error {
 				return h.fatal(ie)
 			}
 			return errs.Wrap(err, "IC4002", "baca pesan protokol gagal")
+		}
+		if err := h.consumeFatalError(); err != nil {
+			return err
 		}
 		if h.extendedError && msg.Type != MsgSync && msg.Type != MsgTerminate {
 			continue
@@ -298,6 +352,17 @@ func (h *queryHandler) fatal(err error) error {
 	return err
 }
 
+// consumeFatalError mengirim dan menghapus error fatal dari pengawas timeout.
+// Pemeriksaan di tengah Simple Query penting karena beberapa pernyataan
+// dijalankan dalam satu pesan dan pengawas dapat mengakhiri transaksi di
+// sela-sela pernyataan tersebut.
+func (h *queryHandler) consumeFatalError() error {
+	if fatalErr := h.session.ConsumeFatalError(); fatalErr != nil {
+		return h.fatal(normalizeQueryError(fatalErr))
+	}
+	return nil
+}
+
 func (h *queryHandler) writeQueryError(err error) error {
 	return wrapWriteErr(writeErrorResponse(h.w, err, "ERROR"))
 }
@@ -434,6 +499,8 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		return h.finishSimpleError(err)
 	}
 	query = rewritePSQLQuery(query)
+	h.session.SetWireActive(true)
+	defer h.session.SetWireActive(false)
 	stmts, err := sql.Parse(query, sql.Postgres)
 	if err != nil {
 		return h.finishSimpleError(sql.NormalizeErrorWithSource(err, query))
@@ -453,6 +520,9 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 		}
 	}
 	for i, stmt := range stmts {
+		if err := h.consumeFatalError(); err != nil {
+			return err
+		}
 		if copyStmt, ok := stmt.(*sql.CopyStmt); ok {
 			stop, err := h.handleCopySimple(ctx, copyStmt)
 			if err != nil {
@@ -460,6 +530,9 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 			}
 			if stop {
 				return nil
+			}
+			if err := h.consumeFatalError(); err != nil {
+				return err
 			}
 			continue
 		}
@@ -469,6 +542,9 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 			previous, _ = h.session.SessionSetting(cfg.Name)
 		}
 		res, err := h.session.Execute(ctx, stmt)
+		if fatalErr := h.session.ConsumeFatalError(); fatalErr != nil {
+			return h.fatal(normalizeQueryError(fatalErr))
+		}
 		if err != nil {
 			return h.finishSimpleError(err)
 		}
@@ -498,6 +574,14 @@ func (h *queryHandler) handleSimple(ctx context.Context, payload []byte) error {
 			}
 			h.reported[name] = value
 		}
+		if _, ok := stmt.(*sql.RollbackToStmt); ok {
+			if werr := h.writeReportedDiff(); werr != nil {
+				return werr
+			}
+		}
+	}
+	if err := h.consumeFatalError(); err != nil {
+		return err
 	}
 	if h.session.ImplicitTransaction() {
 		commitErr := h.session.FinishImplicit(ctx, true)
@@ -967,6 +1051,8 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 	if !ok {
 		return h.failExtended(errs.New("IC3002", "portal tidak ada", nil))
 	}
+	h.session.SetWireActive(true)
+	defer h.session.SetWireActive(false)
 	stmt := portal.stmt
 	if stmt.empty {
 		portal.complete = true
@@ -998,6 +1084,9 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 		}
 		prevInTxn := h.session.InTransaction()
 		res, err := h.executeStatement(ctx, stmt, portal.params)
+		if fatalErr := h.session.ConsumeFatalError(); fatalErr != nil {
+			return h.fatal(normalizeQueryError(fatalErr))
+		}
 		if err != nil {
 			return h.failExtended(err)
 		}
@@ -1057,6 +1146,11 @@ func (h *queryHandler) handleExecute(ctx context.Context, payload []byte) error 
 	}
 	portal.complete = true
 	portal.tag = commandTag(stmt.ast, res)
+	if _, ok := stmt.ast.(*sql.RollbackToStmt); ok {
+		if err := h.writeReportedDiff(); err != nil {
+			return err
+		}
+	}
 	if value, changed := h.settingChanged(stmt.ast, previousSetting); changed {
 		name := stmt.ast.(*sql.ConfigStmt).Name
 		if err := wrapWriteErr(WriteParameterStatus(h.w, name, value)); err != nil {
