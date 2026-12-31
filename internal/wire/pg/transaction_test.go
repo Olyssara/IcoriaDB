@@ -85,11 +85,12 @@ func TestQuery_transaksiSimpleLifecycleDanNotice(t *testing.T) {
 	for _, src := range []string{"COMMIT", "END", "ROLLBACK", "ABORT"} {
 		h.send(qSimple(t, src))
 		expectNotice(t, h, "WARNING", "25P01")
-		if src == "END" {
+		switch src {
+		case "END":
 			expectCommand(t, h, "COMMIT")
-		} else if src == "ABORT" {
+		case "ABORT":
 			expectCommand(t, h, "ROLLBACK")
-		} else {
+		default:
 			expectCommand(t, h, src)
 		}
 		assertReady(t, h.readMsg(), 'I')
