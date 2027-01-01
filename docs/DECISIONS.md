@@ -702,3 +702,36 @@ Keputusan cakupan: record write-only ditambahkan untuk seluruh transaksi SQL yan
 Error siklus membungkus `txn.ErrSerializationFailure` dan dipetakan ke `IC2001` (`40001`) yang sudah dipakai jalur konflik SQL. Tidak ada perubahan format on-disk, WAL, manifest, dependency, atau protokol wire; SQLSTATE sudah benar. Record SSI bersifat advisory di memori dan hilang saat restart, sama seperti tabel commit terbaru.
 
 Bukti: `internal/sql/stage6_ssi_test.go` mencakup write skew dua urutan commit, anomali read-only, read-only tanpa tulis, pemulihan read set savepoint, unit graf, dan konkurensi increment dengan `-race`; `internal/wire/pg/transaction_test.go` mencakup penerimaan `BEGIN ... SERIALIZABLE`. Uji `internal/txn` yang sudah ada tetap menjadi referensi algoritma. Lihat [RFC 0005](rfcs/0005-sql-transactions.md), [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md), [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md), dan [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0056: Katalog virtual dan rewrite meta-command `psql`
+
+**Diterima.** Kompatibilitas `psql` untuk `\d`/`\d+`, `\dt`, `\di`, `\l`,
+`\du`, `\dn`, `\db`, dan daftar objek lain dipertahankan sebagai rewrite
+query terukur di `internal/wire/pg`, bukan implementasi katalog PostgreSQL
+internal. Sumber data tetap katalog SQL nyata; `Session` mengekspos dua tabel
+virtual baca-saja tambahan, `pg_catalog.pg_indexes` (bentuk standar:
+`schemaname, tablename, indexname, tablespace, indexdef`) dan
+`pg_catalog.icoria_index_detail` (kolom metadata yang dibutuhkan query
+penjelasan `psql`: primary key, constraint `UNIQUE`, dan indeks sekunder).
+Baris primary key dan `UNIQUE` disintesiskan dari katalog tabel dengan nama
+default PostgreSQL (`<tabel>_pkey`, `<tabel>_<kolom>_key`) bila constraint
+tidak menyimpan nama; indeksdef memakai format
+`CREATE [UNIQUE] INDEX ... ON schema.tabel USING btree (...)`.
+
+Keputusan cakupan: objek yang belum didukung (sequence, view, fungsi, tipe,
+bahasa, operator) ditulis ulang menjadi hasil kosong berkolom sesuai harapan
+`psql` supaya meta-command tidak gagal, bukan dipalsukan seolah ada. Constraint
+FK/CHECK belum ditampilkan di ringkasan tabel. Kata kunci tabel virtual
+khusus memakai prefix `icoria_` sesuai aturan kompatibilitas. Tidak ada
+perubahan format on-disk, cara kerja transaksi, atau protokol wire.
+
+Alternatif yang ditolak: (1) menambahkan parser/subquery/fungsi katalog
+PostgreSQL lengkap ke SQL engine, karena pekerjaan jauh lebih besar dan
+tidak diperlukan untuk perintah meta yang ditargetkan; (2) mengembalikan
+baris palsu untuk objek yang tidak ada, karena menyesatkan pengguna;
+(3) membiarkan query asli gagal, karena membuat `psql` tidak dapat dipakai
+untuk inspeksi dasar. Uji: `TestRewritePSQLTableList_variasiRelkind`,
+`TestQuery_psqlMetaDescriptions`, `TestQuery_psqlMetaCatalogLuas`, dan
+verifikasi manual psql 15.20. Lihat [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md),
+[SYSTEM_CATALOG.md](SYSTEM_CATALOG.md), dan
+[CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md).

@@ -272,8 +272,12 @@ pipelining, `SHOW`/`SET` pada Simple dan Extended Query, transaksi SQL
 transaksi implisit atomik, rollback koneksi putus), Terminate, validasi argumen `Serve`, payload decoder rusak,
 serta COPY IN/OUT text/CSV/binary dan batas/error terkait. Metadata hasil
 (`Describe`, `DescribeWithParameterTypes`, `InferParameterTypes`,
-`Session.Describe`) diuji di `internal/sql/describe_test.go`. Rincian protokol
-ada di [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).
+`Session.Describe`) diuji di `internal/sql/describe_test.go`. Rewrite katalog
+`psql` diuji lewat `TestRewritePSQLTableList_variasiRelkind` (klasifikasi
+relkind) dan `TestQuery_psqlMetaCatalogLuas` (daftar relasi/indeks, detail
+primary key/UNIQUE/indeks sekunder, schema, role, tablespace, dan
+`pg_catalog.pg_indexes`), ditambah verifikasi manual psql 15.20. Rincian
+protokol ada di [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md).
 
 ## Pemetaan SQLSTATE
 

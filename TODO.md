@@ -122,7 +122,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] Uji klien pgx: pgx v5 dengan TLS `X25519MLKEM768` paksa dan `channel_binding=require` lulus koneksi, SCRAM-PLUS, query fungsi sesi, `SET application_name`, dan `SHOW application_name`; pgx dijalankan dari probe sementara di `/tmp`, bukan dependency proyek.
 - [x] Uji klien tersedia: `psql` TLS klasik, DDL/query, SELECT katalog, `\\dt`, `\\d <tabel>`, `\\d+ <tabel>`, dan `\\l` dasar; pgx v5.14.0 hybrid + SCRAM-PLUS dan introspeksi; `pgbench` 15.20 smoke 5/5 query. Rewrite `psql` hanya mencakup pola katalog terukur; katalog `\\d+`/`\\l` lanjutan, `\\du`/`\\dn`, dan driver lain belum lulus/diuji.
 - [x] **Rilis 0.2** (server PostgreSQL awal + perbaikan flush ADR-0048) — changelog `0.2.0`, status README, tag `v0.2.0` di `edf0684`, dan [release v0.2.0](https://github.com/Olyssara/IcoriaDB/releases/tag/v0.2.0) terbit dengan 5 binary target + `SHA384SUMS`
-- [ ] **Rilis 0.5** — blocker: cakupan katalog psql luas (`\\du`/`\\dn`/`\\db`, pola `\\d+` lanjutan) dan kompatibilitas driver lain belum diverifikasi; review/checklist [RELEASE_PROCESS](docs/RELEASE_PROCESS.md) dan keputusan maintainer juga diperlukan. `\\d+ <tabel>` dan `\\l` dasar sudah diverifikasi dengan psql 15.20.
+- [ ] **Rilis 0.5** — blocker: cakupan katalog psql lanjutan (constraint FK/CHECK dan objek lain di luar rewrite terbatas) serta kompatibilitas driver lain belum diverifikasi; review/checklist [RELEASE_PROCESS](docs/RELEASE_PROCESS.md) dan keputusan maintainer juga diperlukan. `\dt`, `\d`/`\d+ <tabel>` (termasuk daftar indeks), `\di`, `\l`, `\du`, `\dn`, `\db`, serta `\ds`/`\dv`/`\dm` kosong sudah diverifikasi dengan psql 15.20.
 
 ## Fase 6: Protokol MySQL
 

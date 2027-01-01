@@ -16,7 +16,7 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 ## Driver PostgreSQL
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
-| psql | L2 | ⚠️ sebagian | TLS klasik, DDL/query, katalog via SQL, fungsi sesi, `SHOW`/`SET`, `\dt`, `\d <tabel>` lulus lewat rewrite katalog sempit; `\d+`/`\l` belum didukung/diverifikasi; hybrid ditolak build klien lokal |
+| psql | L2 | ⚠️ sebagian | TLS klasik, DDL/query, katalog via SQL, fungsi sesi, `SHOW`/`SET`, `\dt`, `\d`/`\d+ <tabel>` (termasuk daftar indeks), `\di`, `\l`, `\du`, `\dn`, `\db`, serta `\ds`/`\dv`/`\dm` kosong lulus lewat rewrite katalog terbatas; constraint FK/CHECK dan objek lain belum ditampilkan, hybrid ditolak build klien lokal |
 | pgx (Go) | L2 | ✅ | pgx v5.14.0; TLS `X25519MLKEM768`, `channel_binding=require`, metadata katalog lulus; probe sementara |
 | lib/pq (Go) | L2 | ⏳ | |
 | psycopg 3 / psycopg2 (Python) | L3 | ⏳ | |

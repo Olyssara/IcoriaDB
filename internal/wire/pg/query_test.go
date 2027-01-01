@@ -630,8 +630,38 @@ ORDER BY 2, 3`
 		t.Fatalf("lookup \u005cd tidak ditulis ulang:\n%s", got)
 	}
 	indexLookup := `SELECT c2.relname, i.indisprimary, i.indisunique, i.indisclustered, i.indisvalid, pg_catalog.pg_get_indexdef(i.indexrelid, 0, true), pg_catalog.pg_get_constraintdef(con.oid, true), contype, condeferrable, condeferred, i.indisreplident, c2.reltablespace FROM pg_catalog.pg_class c, pg_catalog.pg_class c2, pg_catalog.pg_index i LEFT JOIN pg_catalog.pg_constraint con ON (conrelid = i.indrelid AND conindid = i.indexrelid AND contype IN ('p','u','x')) WHERE c.oid = 'items' AND c.oid = i.indrelid AND i.indexrelid = c2.oid ORDER BY i.indisprimary DESC, c2.relname`
-	if got := rewritePSQLQuery(indexLookup); !strings.Contains(got, "WHERE false") {
+	if got := rewritePSQLQuery(indexLookup); !strings.Contains(got, "FROM pg_catalog.icoria_index_detail WHERE tablename = 'items'") {
 		t.Fatalf("lookup indeks \\d tidak ditulis ulang:\n%s", got)
+	}
+}
+
+func TestRewritePSQLTableList_variasiRelkind(t *testing.T) {
+	base := `SELECT n.nspname as "Schema", c.relname as "Name",
+  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'i' THEN 'index' END as "Type",
+  pg_catalog.pg_get_userbyid(c.relowner) as "Owner"
+FROM pg_catalog.pg_class c
+     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN (%s)
+  AND pg_catalog.pg_table_is_visible(c.oid)
+ORDER BY 1,2;`
+
+	all := rewritePSQLTableList(strings.Replace(base, "%s", "'r','p','v','m','S','f',''", 1))
+	if !strings.Contains(all, "FROM information_schema.tables") {
+		t.Fatalf("daftar relasi umum tidak memakai tabel katalog: %s", all)
+	}
+	indexes := rewritePSQLTableList(strings.Replace(base, "%s", "'i','I',''", 1))
+	if !strings.Contains(indexes, "FROM pg_catalog.icoria_index_detail") || !strings.Contains(indexes, `AS "Table"`) {
+		t.Fatalf("daftar indeks tidak ditulis ulang: %s", indexes)
+	}
+	for _, kind := range []string{"'S',''", "'v',''", "'m',''", "'f',''"} {
+		got := rewritePSQLTableList(strings.Replace(base, "%s", kind, 1))
+		if !strings.Contains(got, "WHERE false") || strings.Contains(got, "information_schema.tables") {
+			t.Fatalf("relkind %s seharusnya kosong: %s", kind, got)
+		}
+	}
+	ordinary := strings.Replace(base, "pg_catalog.pg_table_is_visible(c.oid)", "c.relname = 'x'", 1)
+	if got := rewritePSQLTableList(ordinary); got != ordinary {
+		t.Fatalf("query tanpa pola psql diubah: %s", got)
 	}
 }
 

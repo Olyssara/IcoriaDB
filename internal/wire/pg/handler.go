@@ -91,6 +91,35 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 		"table_catalog", "table_schema", "table_name", "column_name", "ordinal_position", "column_default", "is_nullable", "data_type",
 		"character_maximum_length", "numeric_precision", "numeric_scale", "udt_catalog", "udt_schema", "udt_name", "is_identity", "is_generated",
 	}))
+	session.SetSystemCatalog("pg_catalog.pg_indexes", sql.Table{
+		Name: sql.QualifiedName{"pg_catalog", "pg_indexes"},
+		Columns: []sql.Column{
+			{Name: "schemaname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tablename", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "indexname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tablespace", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "indexdef", Type: sql.TypeName{Name: "TEXT"}},
+		},
+	})
+	session.SetSystemCatalog("pg_catalog.icoria_index_detail", sql.Table{
+		Name: sql.QualifiedName{"pg_catalog", "icoria_index_detail"},
+		Columns: []sql.Column{
+			{Name: "schemaname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tablename", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "relname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "indisprimary", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "indisunique", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "indisclustered", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "indisvalid", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "indexdef", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "constraintdef", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "contype", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "condeferrable", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "condeferred", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "indisreplident", Type: sql.TypeName{Name: "BOOLEAN"}},
+			{Name: "reltablespace", Type: sql.TypeName{Name: "BIGINT"}},
+		},
+	})
 	if ctx == nil {
 		return errs.New("IC2004", "context Serve nil", nil)
 	}
@@ -414,19 +443,6 @@ func normalizeQueryError(err error) error {
 }
 
 func rewritePSQLTableList(query string) string {
-	const current = `SELECT n.nspname as "Schema",
-  c.relname as "Name",
-  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'i' THEN 'index' WHEN 'S' THEN 'sequence' WHEN 't' THEN 'TOAST table' WHEN 'f' THEN 'foreign table' WHEN 'p' THEN 'partitioned table' WHEN 'I' THEN 'partitioned index' END as "Type",
-  pg_catalog.pg_get_userbyid(c.relowner) as "Owner"
-FROM pg_catalog.pg_class c
-     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
-WHERE c.relkind IN ('r','p','')
-      AND n.nspname <> 'pg_catalog'
-      AND n.nspname !~ '^pg_toast'
-      AND n.nspname <> 'information_schema'
-  AND pg_catalog.pg_table_is_visible(c.oid)
-ORDER BY 1,2`
 	const compatible = `SELECT table_schema AS "Schema", table_name AS "Name", 'table' AS "Type", current_user AS "Owner"
 FROM information_schema.tables
 WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema'
@@ -434,11 +450,17 @@ ORDER BY 1,2`
 	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 	normalized := strings.Join(strings.Fields(trimmed), " ")
 	lower := strings.ToLower(normalized)
-	if normalizePSQLQuery(trimmed) == normalizePSQLQuery(current) ||
-		strings.Contains(lower, "from pg_catalog.pg_class c") &&
-			strings.Contains(lower, "c.relkind in ('r','p','')") &&
-			strings.Contains(lower, "pg_catalog.pg_table_is_visible(c.oid)") {
-		return compatible
+	if strings.Contains(lower, "from pg_catalog.pg_class c") &&
+		strings.Contains(lower, "c.relkind in (") &&
+		strings.Contains(lower, "pg_catalog.pg_table_is_visible(c.oid)") {
+		kinds := psqlRelKinds(lower)
+		if strings.Contains(kinds, "'r'") || strings.Contains(kinds, "'p'") {
+			return compatible
+		}
+		if strings.Contains(kinds, "'i'") || strings.Contains(kinds, "'I'") {
+			return `SELECT schemaname AS "Schema", relname AS "Name", 'index' AS "Type", current_user AS "Owner", tablename AS "Table" FROM pg_catalog.icoria_index_detail ORDER BY 1,2`
+		}
+		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Type", NULL AS "Owner" WHERE false`
 	}
 	const relationPrefix = `SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname OPERATOR(pg_catalog.~) '`
 	const relationSuffix = `' COLLATE pg_catalog.default AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 2, 3`
@@ -466,8 +488,19 @@ func psqlRelationName(query string) (string, bool) {
 	return "", false
 }
 
-func normalizePSQLQuery(query string) string {
-	return strings.Join(strings.Fields(strings.ToLower(query)), " ")
+// psqlRelKinds mengambil daftar literal relkind dari klausa IN psql. Hasil
+// kosong berarti pola tidak dikenali dan query tidak ditulis ulang.
+func psqlRelKinds(lower string) string {
+	start := strings.Index(lower, "c.relkind in (")
+	if start < 0 {
+		return ""
+	}
+	start += len("c.relkind in (")
+	end := strings.IndexByte(lower[start:], ')')
+	if end <= 0 {
+		return ""
+	}
+	return lower[start : start+end]
 }
 
 func psqlExactName(pattern string) (string, bool) {
@@ -1214,6 +1247,27 @@ func rewritePSQLDescription(query string) (string, bool) {
 	if strings.Contains(lower, "from pg_catalog.pg_database d") {
 		return `SELECT 'postgres' AS "Name", 'icoria' AS "Owner", 'UTF8' AS "Encoding", 'C' AS "Collate", 'C' AS "Ctype", NULL AS "ICU Locale", 'libc' AS "Locale Provider", NULL AS "Access privileges"`, true
 	}
+	if strings.Contains(lower, "from pg_catalog.pg_roles r") {
+		return `SELECT current_user AS rolname, true AS rolsuper, true AS rolinherit, true AS rolcreaterole, true AS rolcreatedb, true AS rolcanlogin, -1 AS rolconnlimit, NULL AS rolvaliduntil, NULL AS memberof, false AS rolreplication, false AS rolbypassrls`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_namespace n") && strings.Contains(lower, "n.nspname") {
+		return `SELECT schema_name AS "Name", schema_owner AS "Owner" FROM information_schema.schemata ORDER BY 1`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_tablespace") {
+		return `SELECT 'pg_default' AS "Name", current_user AS "Owner", NULL AS "Location"`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_proc p") {
+		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Result data type", NULL AS "Argument data types", NULL AS "Type" WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_type t") {
+		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Description" WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_language l") {
+		return `SELECT NULL AS "Name", NULL AS "Owner", false AS "Trusted", NULL AS "Description" WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_operator o") {
+		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Left arg type", NULL AS "Right arg type", NULL AS "Result type", NULL AS "Description" WHERE false`, true
+	}
 	if strings.Contains(lower, "from pg_catalog.pg_policy pol") {
 		return `SELECT NULL AS polname, false AS polpermissive, NULL AS roles, NULL AS qual, NULL AS with_check, 'ALL' AS cmd WHERE false`, true
 	}
@@ -1224,7 +1278,10 @@ func rewritePSQLDescription(query string) (string, bool) {
 		return `SELECT NULL AS pubname, NULL AS publish_as, NULL AS columns WHERE false`, true
 	}
 	if strings.Contains(lower, "pg_catalog.pg_index i") && strings.Contains(lower, "i.indisprimary") {
-		return `SELECT NULL AS relname, false AS indisprimary, false AS indisunique, false AS indisclustered, false AS indisvalid, NULL AS indexdef, NULL AS constraintdef, 'p' AS contype, false AS condeferrable, false AS condeferred, false AS indisreplident, 0 AS reltablespace WHERE false`, true
+		if name, ok := psqlRelationName(lower); ok {
+			return `SELECT relname, indisprimary, indisunique, indisclustered, indisvalid, indexdef, constraintdef, contype, condeferrable, condeferred, indisreplident, reltablespace FROM pg_catalog.icoria_index_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY indisprimary DESC, relname`, true
+		}
+		return `SELECT NULL AS relname, false AS indisprimary, false AS indisunique, false AS indisclustered, false AS indisvalid, NULL AS indexdef, NULL AS constraintdef, NULL AS contype, false AS condeferrable, false AS condeferred, false AS indisreplident, 0 AS reltablespace WHERE false`, true
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_class c, pg_catalog.pg_inherits i") && strings.Contains(lower, "where c.oid = i.inhparent") {
 		return `SELECT '' AS relname WHERE false`, true

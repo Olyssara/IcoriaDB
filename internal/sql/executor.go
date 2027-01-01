@@ -462,6 +462,16 @@ func (s *Session) SetSystemCatalog(name string, table Table) {
 		valid = map[string]DataType{"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "table_type": DataText, "is_insertable_into": DataText, "is_typed": DataText}
 	case "information_schema.columns":
 		valid = map[string]DataType{"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "column_name": DataText, "ordinal_position": DataInt, "column_default": DataText, "is_nullable": DataText, "data_type": DataText, "character_maximum_length": DataInt, "numeric_precision": DataInt, "numeric_scale": DataInt, "udt_catalog": DataText, "udt_schema": DataText, "udt_name": DataText, "is_identity": DataText, "is_generated": DataText}
+	case "pg_catalog.pg_indexes":
+		valid = map[string]DataType{"schemaname": DataText, "tablename": DataText, "indexname": DataText, "tablespace": DataText, "indexdef": DataText}
+	case "pg_catalog.icoria_index_detail":
+		valid = map[string]DataType{
+			"schemaname": DataText, "tablename": DataText, "relname": DataText,
+			"indisprimary": DataBool, "indisunique": DataBool, "indisclustered": DataBool,
+			"indisvalid": DataBool, "indexdef": DataText, "constraintdef": DataText,
+			"contype": DataText, "condeferrable": DataBool, "condeferred": DataBool,
+			"indisreplident": DataBool, "reltablespace": DataInt,
+		}
 	default:
 		return
 	}
@@ -568,6 +578,16 @@ func (s *Session) systemTableRows(name QualifiedName) [][]Value {
 				})
 			}
 		}
+	case "pg_catalog.pg_indexes":
+		for _, record := range virtualIndexRecords(tables) {
+			values = append(values, map[string]Value{
+				"schemaname": record["schemaname"], "tablename": record["tablename"],
+				"indexname": record["relname"], "tablespace": NullValue(),
+				"indexdef": record["indexdef"],
+			})
+		}
+	case "pg_catalog.icoria_index_detail":
+		values = append(values, virtualIndexRecords(tables)...)
 	default:
 		return nil
 	}
@@ -606,6 +626,56 @@ func textOrNull(value string) Value {
 		return NullValue()
 	}
 	return NewTextValue(value)
+}
+
+// virtualIndexRecords membentuk baris katalog indeks dari definisi tabel:
+// primary key dan constraint UNIQUE disintesiskan seperti indeks PostgreSQL
+// agar psql dapat menampilkan bagian Indexes, sedangkan indeks sekunder
+// diekspos apa adanya.
+func virtualIndexRecords(tables []Table) []map[string]Value {
+	var records []map[string]Value
+	for _, table := range tables {
+		schema := table.Schema()
+		name := table.ObjectName()
+		add := func(indexName string, primary, unique bool, constraintDef, contype, indexDef string) {
+			records = append(records, map[string]Value{
+				"schemaname": NewTextValue(schema), "tablename": NewTextValue(name),
+				"relname": NewTextValue(indexName), "indisprimary": NewBoolValue(primary),
+				"indisunique": NewBoolValue(unique), "indisclustered": NewBoolValue(false),
+				"indisvalid": NewBoolValue(true), "indexdef": NewTextValue(indexDef),
+				"constraintdef": textOrNull(constraintDef), "contype": textOrNull(contype),
+				"condeferrable": NewBoolValue(false), "condeferred": NewBoolValue(false),
+				"indisreplident": NewBoolValue(false), "reltablespace": NullValue(),
+			})
+		}
+		indexDef := func(indexName string, unique bool, columns []string) string {
+			kind := "INDEX"
+			if unique {
+				kind = "UNIQUE INDEX"
+			}
+			return "CREATE " + kind + " " + indexName + " ON " + schema + "." + name + " USING btree (" + strings.Join(columns, ", ") + ")"
+		}
+		if table.PrimaryKey != nil {
+			indexName := table.PrimaryKey.Name
+			if indexName == "" {
+				indexName = name + "_pkey"
+			}
+			columns := strings.Join(table.PrimaryKey.Columns, ", ")
+			add(indexName, true, true, "PRIMARY KEY ("+columns+")", "p", indexDef(indexName, true, table.PrimaryKey.Columns))
+		}
+		for _, unique := range table.Uniques {
+			indexName := unique.Name
+			if indexName == "" {
+				indexName = name + "_" + strings.Join(unique.Columns, "_") + "_key"
+			}
+			columns := strings.Join(unique.Columns, ", ")
+			add(indexName, false, true, "UNIQUE ("+columns+")", "u", indexDef(indexName, true, unique.Columns))
+		}
+		for _, index := range table.Indexes {
+			add(index.Name, false, index.Unique, "", "", indexDef(index.Name, index.Unique, index.Columns))
+		}
+	}
+	return records
 }
 
 func informationSchemaType(original string, ct ColumnType) (dataType, udt string) {
