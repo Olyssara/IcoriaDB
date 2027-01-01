@@ -132,6 +132,14 @@ func (c *committer) commit(ctx context.Context, store Store, readSeq uint64, put
 // dicatat agar penghapusan induk dapat mendeteksinya, tetapi tidak saling
 // konflik saat divalidasi.
 func (c *committer) commitWithLocks(ctx context.Context, store Store, readSeq uint64, puts []KeyValue, deletes [][]byte, recordKeys, conflictKeys []string) error {
+	return c.commitWithLocksExempt(ctx, store, readSeq, puts, deletes, recordKeys, conflictKeys, nil)
+}
+
+// commitWithLocksExempt seperti commitWithLocks tetapi kunci pada exempt
+// tidak divalidasi terhadap readSeq. Exempt dipakai untuk kunci katalog dan
+// indeks hasil DDL transaksional yang sudah dilindungi kunci katalog/tabel
+// eksklusif serta dipindai dari state terbaru.
+func (c *committer) commitWithLocksExempt(ctx context.Context, store Store, readSeq uint64, puts []KeyValue, deletes [][]byte, recordKeys, conflictKeys []string, exempt map[string]struct{}) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if readSeq < c.floor {
@@ -139,9 +147,15 @@ func (c *committer) commitWithLocks(ctx context.Context, store Store, readSeq ui
 	}
 	conflict := false
 	eachKey(puts, deletes, func(key []byte) {
+		if _, ok := exempt[string(key)]; ok {
+			return
+		}
 		conflict = conflict || c.recent[string(key)] > readSeq
 	})
 	for _, k := range conflictKeys {
+		if _, ok := exempt[k]; ok {
+			continue
+		}
 		conflict = conflict || c.recent[k] > readSeq
 	}
 	if conflict {

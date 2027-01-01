@@ -31,9 +31,15 @@ type sessionTxn struct {
 	settings   map[string]string
 	commitSeq  uint64
 	commitHeld bool
-	protectDDL bool
-	ddlApplied bool
-	ddlStmt    Statement
+
+	// baseCatalog adalah salinan katalog saat transaksi dimulai. ddlState
+	// adalah katalog hasil DDL transaksional yang belum di-commit; ddlKeys
+	// berisi kunci katalog/indeks yang dikelola DDL dan dikecualikan dari
+	// validasi readSeq karena dilindungi kunci katalog/tabel eksklusif.
+	baseCatalog catalogState
+	ddlState    *catalogState
+	ddlBaseVer  uint64
+	ddlKeys     map[string]struct{}
 
 	limits       txn.TransactionLimits
 	idleTimeout  time.Duration
@@ -161,6 +167,9 @@ func (s *Session) beginSessionTxn(isolation txn.IsolationLevel, readOnly, implic
 	owner := s.catalog.newLockOwner()
 	wl := newWriteLocks(s.catalog, owner)
 	wl.isolation = isolation
+	s.catalog.mu.Lock()
+	baseCatalog := s.catalog.state.clone()
+	s.catalog.mu.Unlock()
 	now := s.txnNow()
 	tx := &sessionTxn{
 		status:       txnStatusActive,
@@ -170,6 +179,7 @@ func (s *Session) beginSessionTxn(isolation txn.IsolationLevel, readOnly, implic
 		owner:        owner,
 		wlocks:       wl,
 		settings:     cloneSettings(s.runtime.settings),
+		baseCatalog:  baseCatalog,
 		limits:       s.txnConfig.Limits,
 		idleTimeout:  s.txnConfig.IdleTimeout,
 		startedAt:    now,
@@ -219,11 +229,17 @@ func (s *Session) commitSessionTxn(ctx context.Context) error {
 		s.finishSessionTxn(true)
 		return err
 	}
-	err := commits.commitWithLocks(ctx, s.store, readSeq, puts, deletes, tx.wlocks.recordKeys(), tx.wlocks.conflictKeys())
+	err := commits.commitWithLocksExempt(ctx, s.store, readSeq, puts, deletes, tx.wlocks.recordKeys(), tx.wlocks.conflictKeys(), tx.ddlKeys)
 	commits.end(readSeq)
 	if err != nil {
 		s.finishSessionTxn(true)
 		return err
+	}
+	if tx.ddlState != nil {
+		if installErr := s.catalog.installTxnState(*tx.ddlState, tx.ddlBaseVer); installErr != nil {
+			s.finishSessionTxn(false)
+			return installErr
+		}
 	}
 	s.finishSessionTxn(false)
 	return nil
@@ -237,22 +253,21 @@ func (s *Session) BeginImplicit(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.beginImplicit(ctx, false)
+	return s.beginImplicit(ctx)
 }
 
 // BeginImplicitMulti memulai transaksi implisit untuk Simple Query
-// multi-pernyataan. DDL ditolak di dalamnya agar seluruh rangkaian tetap
-// atomik sampai DDL transaksional tersedia pada tahap 5.
+// multi-pernyataan. Seluruh rangkaian, termasuk DDL, kini atomik.
 func (s *Session) BeginImplicitMulti(ctx context.Context) error {
 	if s == nil {
 		return errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.beginImplicit(ctx, true)
+	return s.beginImplicit(ctx)
 }
 
-func (s *Session) beginImplicit(ctx context.Context, protectDDL bool) error {
+func (s *Session) beginImplicit(ctx context.Context) error {
 	if s == nil || s.catalog == nil || s.store == nil {
 		return errs.New("IC2004", "Session belum diinisialisasi", nil)
 	}
@@ -264,11 +279,9 @@ func (s *Session) beginImplicit(ctx context.Context, protectDDL bool) error {
 	if s.txn != nil {
 		return nil
 	}
-	tx, err := s.beginSessionTxn(txn.ReadCommitted, false, true)
-	if err != nil {
+	if _, err := s.beginSessionTxn(txn.ReadCommitted, false, true); err != nil {
 		return err
 	}
-	tx.protectDDL = protectDDL
 	return nil
 }
 
@@ -286,15 +299,6 @@ func (s *Session) FinishImplicit(ctx context.Context, commit bool) error {
 	}
 	if !commit || s.txn.status == txnStatusFailed {
 		s.finishSessionTxn(true)
-		return nil
-	}
-	if s.txn.ddlApplied && s.txn.ddlStmt != nil {
-		if _, err := s.catalog.ApplyDDL(ctx, s.txn.ddlStmt); err != nil {
-			s.finishSessionTxn(true)
-			return err
-		}
-		s.txn.ddlStmt = nil
-		s.finishSessionTxn(false)
 		return nil
 	}
 	return s.commitSessionTxn(ctx)
@@ -341,6 +345,7 @@ func (s *Session) openTxnStatementView(tx *sessionTxn) (cat *Catalog, st *TxnSto
 		}
 		cat, st = c, t
 		s.configureTxnStore(st)
+		applyTxnCatalogOverlay(tx, cat)
 		seq = t.readSeq()
 		return nil
 	}
@@ -363,6 +368,7 @@ func (s *Session) openTxnStatementView(tx *sessionTxn) (cat *Catalog, st *TxnSto
 		return cat, st, seq, true, nil
 	}
 	if tx.isolation == txn.RepeatableRead {
+		applyTxnCatalogOverlay(tx, tx.cat)
 		return tx.cat, tx.store, tx.store.readSeq(), false, nil
 	}
 	if err := commits.begin(func() (uint64, error) {
@@ -556,33 +562,10 @@ func (s *Session) execSetTransaction(st *SetTransactionStmt) (*Result, error) {
 	return &Result{CommandTag: "SET"}, nil
 }
 
-func (s *Session) execImplicitDDL(ctx context.Context, stmt Statement) (*Result, error) {
-	tx := s.txn
-	if tx == nil || !tx.implicit || tx.protectDDL || tx.started || tx.ddlApplied {
-		return nil, errs.New("IC3012", "DDL di dalam transaksi dengan pernyataan lain belum didukung", nil)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// DDL ditunda sampai commit implisit agar kegagalan pernyataan lain
-	// sebelum Sync tidak meninggalkan perubahan skema.
-	tx.ddlApplied = true
-	tx.ddlStmt = stmt
-	tx.started = true
-	return &Result{}, nil
-}
-
 func (s *Session) executeInTransaction(ctx context.Context, stmt Statement, params []Value, dialect Dialect) (*Result, error) {
 	tx := s.txn
 	if tx == nil {
 		return nil, errs.New("IC2008", "transaksi tidak aktif", nil)
-	}
-	switch stmt.(type) {
-	case *CreateTableStmt, *DropTableStmt, *CreateIndexStmt, *DropIndexStmt:
-	default:
-		if tx.ddlApplied {
-			return nil, errs.New("IC3012", "DDL dalam transaksi implisit harus menjadi satu-satunya pernyataan sampai Sync", nil)
-		}
 	}
 	if isWriteStatement(stmt) && tx.readOnly {
 		return nil, errs.New("IC2006", "tulis pada transaksi atau replika read-only", nil)
@@ -631,10 +614,8 @@ func (s *Session) executeInTransaction(ctx context.Context, stmt Statement, para
 			return run.execDelete(ctx, st, params)
 		})
 	case *CreateTableStmt, *DropTableStmt, *CreateIndexStmt, *DropIndexStmt:
-		if !tx.implicit {
-			return nil, errs.New("IC3012", "DDL di dalam transaksi eksplisit belum didukung", nil)
-		}
-		return s.execImplicitDDL(ctx, stmt)
+		tx.started = true
+		return s.stageTxnDDL(ctx, tx, stmt)
 	case *CopyStmt:
 		return nil, errs.New("IC3012", "COPY hanya didukung lewat protokol COPY atau API CopyFrom/CopyTo", nil)
 	case *PrepareStmt:

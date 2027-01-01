@@ -250,6 +250,28 @@ RFC 0005 tahap 4 mengekspos kemampuan ini lewat pernyataan standar
   (`25P02`), sedangkan `ROLLBACK TO` tetap diizinkan sebagai jalur pemulihan.
   Nama yang tidak ditemukan menghasilkan `IC2012` (`3B001`).
 
+### DDL transaksional
+
+Tahap 5 RFC 0005 memindahkan DDL SQL ke jalur write set transaksi:
+
+- `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, dan `DROP INDEX` memakai
+  mutator katalog murni yang sama dengan DDL autocommit, tetapi hasilnya
+  disimpan sebagai `catalogState` staged pada `sessionTxn`.
+- Record katalog dan entri indeks hasil backfill/drop ditulis ke
+  `TxnStore`, sehingga commit menjadi satu batch KV/WAL bersama DML.
+- Kunci katalog dan tabel target/induk FK dipegang owner transaksi sampai
+  selesai. State katalog shared baru dipasang setelah batch commit berhasil.
+- `READ COMMITTED` membuka snapshot baru per pernyataan dan tetap melihat
+  DDL sebelumnya dalam transaksi karena overlay katalog staged.
+  `REPEATABLE READ` memakai snapshot data lama, tetapi backfill indeks DDL
+  memindai state terbaru yang digabung write set; kunci tabel eksklusif
+  membuat target stabil.
+- Savepoint menyimpan state katalog dan daftar kunci DDL. Rollback ke
+  savepoint mengembalikan katalog, write set, dan pengecualian validasi
+  commit ke titik tersebut.
+- Kunci katalog/indeks DDL dikecualikan dari validasi `readSeq` karena
+  dilindungi kunci eksklusif; kunci DML biasa tetap divalidasi.
+
 ## Batas umur dan ukuran transaksi
 
 `internal/txn/limits.go` menambahkan batas konservatif agar transaksi yang
@@ -480,10 +502,10 @@ mode aktif.
   `E`. `Sync` meng-commit transaksi implisit, menutup portal, sedangkan
   prepared statement tetap ada. `SET` di dalam transaksi dipulihkan oleh
   rollback dan lapisan wire mengirim ulang `ParameterStatus` yang berubah.
-- DDL implisit satu pernyataan ditunda sampai commit implisit, sehingga DDL
-  yang diikuti pernyataan lain sebelum `Sync` atau berada dalam Simple Query
-  multi-pernyataan ditolak `IC3012` (`0A000`) tanpa meninggalkan perubahan
-  skema. DDL di dalam transaksi eksplisit tetap ditolak `0A000` sampai tahap 5.
+- DDL `CREATE`/`DROP TABLE` dan `CREATE`/`DROP INDEX` di dalam transaksi
+  eksplisit maupun implisit kini ditulis ke write set transaksi bersama DML
+  dan pemeliharaan indeks, lalu di-commit/rollback atomik. State katalog
+  staged bersifat privat sampai commit; savepoint juga memulihkan state DDL.
 - `Terminate`, EOF, pembatalan context, dan shutdown server memanggil
   `RollbackActive` untuk membuang write set, kunci, dan snapshot transaksi
   aktif. Lihat [ADR-0052](DECISIONS.md).
@@ -502,13 +524,13 @@ spill ke disk belum tersedia. `SELECT FOR UPDATE` belum mendukung JOIN,
 subquery, `OF tabel`, atau multi-tabel, dan lock manager belum
 dipersistenkan. Transaksi SQL eksplisit dan implisit
 (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint, status `ReadyForQuery` dinamis)
-sudah tersedia pada tahap 3–4; DDL di dalam transaksi belum tersedia (tahap
-5 RFC 0005), `SERIALIZABLE` SQL ditolak `0A000` sampai tahap 6, dan
+sudah tersedia pada tahap 3–5, termasuk savepoint dan DDL transaksional;
+`SERIALIZABLE` SQL ditolak `0A000` sampai tahap 6, dan
 `internal/txn`/`mvcc.Store` belum menjadi penyimpanan transaksi SQL on-disk.
 Lihat [ADR-0033](DECISIONS.md),
 [ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md),
 [ADR-0037](DECISIONS.md), [ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
 [ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md),
 [ADR-0042](DECISIONS.md), [ADR-0050](DECISIONS.md),
-[ADR-0051](DECISIONS.md), [ADR-0052](DECISIONS.md), dan
-[ADR-0053](DECISIONS.md).
+[ADR-0051](DECISIONS.md), [ADR-0052](DECISIONS.md),
+[ADR-0053](DECISIONS.md), dan [ADR-0054](DECISIONS.md).

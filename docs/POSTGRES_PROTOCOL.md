@@ -6,7 +6,7 @@ CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
 Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
 teks/biner), **pemetaan SQLSTATE**, serta listener TLS 1.3 hybrid opsional.
-Transaksi SQL eksplisit/implisit dan savepoint SQL tersedia (RFC 0005 tahap 3–4); CancelRequest nyata dan portal cursor belum tersedia.
+Transaksi SQL eksplisit/implisit, savepoint SQL, dan DDL transaksional tersedia (RFC 0005 tahap 3–5); CancelRequest nyata dan portal cursor belum tersedia.
 
 ## 1. Framing pesan
 
@@ -165,8 +165,9 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   di-commit di akhir paket atau di-rollback seluruhnya bila ada error. Bila
   sesi sudah berada dalam transaksi eksplisit, error menandai status `E` dan
   `ReadyForQuery` mengirim `E`; sisa pernyataan dalam paket tersebut dihentikan.
-- DDL di dalam transaksi implisit multi-pernyataan ditolak `IC3012` (`0A000`)
-  agar atomisitas tetap terjaga; DDL satu pernyataan pada Simple Query tunggal
+- DDL `CREATE`/`DROP TABLE` dan `CREATE`/`DROP INDEX` di dalam paket
+  multi-pernyataan kini menjadi bagian dari transaksi implisit yang atomik;
+  DDL satu pernyataan pada Simple Query tunggal tanpa transaksi eksplisit
   berjalan autocommit.
 - Error pada salah satu pernyataan menghentikan sisa pernyataan dalam paket
   tersebut, dikirim sebagai `ErrorResponse` severity `ERROR` (bukan `FATAL`),
@@ -210,8 +211,9 @@ Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
   portal yang sudah selesai mengembalikan tag yang sama tanpa mengeksekusi
   ulang pernyataan, kecuali pada status `E` portal non-kontrol ditolak
   `25P02` dan portal `COMMIT`/`ROLLBACK` dieksekusi ulang. Portal kosong
-  mengirim `EmptyQueryResponse`. DDL tunggal ditunda sampai commit implisit;
-  DDL yang diikuti Execute lain sebelum `Sync` ditolak `0A000`.
+  mengirim `EmptyQueryResponse`. DDL dalam pipeline Extended dijalankan ke
+  write set transaksi implisit dan di-commit bersama Execute lain saat
+  `Sync`; rollback pipeline juga membatalkan DDL.
 - **Close** menghapus statement (`S`) atau portal (`P`) lalu mengirim
   `CloseComplete` (`3`); nama yang tidak ada tetap dianggap berhasil. Target
   lain `08P01`.
@@ -536,15 +538,17 @@ error `3B001` untuk savepoint tidak dikenal, pengawas idle dengan jam virtual
 dan `env.RealEnv`, pengiriman `FATAL 25P03`, serta pelepasan kunci setelah
 timeout. Uji SQL mencakup batas `MaxWrites`/`MaxBytes`, kapasitas batch
 engine, `max_txn_age`, konfigurasi negatif, dan pemulihan kuota write set
-lewat savepoint.
+lewat savepoint. Pengujian tahap 5 mencakup DDL+DML atomik pada Simple Query
+multi-pernyataan dan Extended pipeline, commit/rollback, serta metadata
+objek baru.
 
 Belum termasuk: CancelRequest nyata, portal cursor dengan
-`DECLARE`/`FETCH`, dan DDL transaksional (RFC 0005 tahap 5),
+`DECLARE`/`FETCH`,
 katalog PostgreSQL luas (tersedia hanya `pg_catalog.pg_tables` dan
 `information_schema.schemata/tables/columns`; rewrite wire terbatas membuat
 `psql \\dt` dan `psql \\d <tabel>` bekerja untuk pola query yang diuji,
 tetapi `\\d+`/`\\l` dan katalog umum belum tersedia), batas waktu baca/tulis koneksi,
 rate limit login, RBAC. Perintah meta `psql` `\\d+`/`\\l` belum kompatibel;
 `\\d` biasa dan `\\dt` hanya diuji untuk pola dasar. Lihat
-[DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046/ADR-0052 dan
-[TESTING_QUALITY.md](TESTING_QUALITY.md).
+[DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046/ADR-0052/ADR-0054
+dan [TESTING_QUALITY.md](TESTING_QUALITY.md).

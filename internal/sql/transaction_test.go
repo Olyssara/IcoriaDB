@@ -267,19 +267,14 @@ func TestTransaction_setDibatalkanRollback(t *testing.T) {
 	assertQueryRows(t, s, "SHOW application_name", []string{"application_name"}, [][]string{{"commit"}})
 }
 
-func TestTransaction_ddlDalamTransaksiEksplisitDitolak(t *testing.T) {
+func TestTransaction_ddlDalamTransaksiEksplisitDicommit(t *testing.T) {
 	s, db := newDMLTestSession(t)
 	defer func() { _ = db.Close() }()
 	mustExecSQL(t, s, "BEGIN")
-	_, err := s.ExecuteSQL(context.Background(), "CREATE TABLE ditunda (id INT)", Postgres)
-	if !errs.Is(err, "IC3012") {
-		t.Fatalf("CREATE TABLE dalam transaksi = %v, mau IC3012", err)
-	}
-	if s.TransactionStatus() != 'E' {
-		t.Fatalf("status = %c, mau E", s.TransactionStatus())
-	}
-	mustExecSQL(t, s, "ROLLBACK")
 	mustExecSQL(t, s, "CREATE TABLE ditunda (id INT)")
+	mustExecSQL(t, s, "INSERT INTO ditunda VALUES (1)")
+	mustExecSQL(t, s, "COMMIT")
+	assertSingleInt(t, s, "SELECT count(*) FROM ditunda", 1)
 }
 
 func TestTransaction_repeatableReadVsReadCommitted(t *testing.T) {
@@ -420,21 +415,20 @@ func TestTransaction_implicitAPICommitRollback(t *testing.T) {
 	assertSingleInt(t, s2, "SELECT count(*) FROM indexed WHERE id = 2", 0)
 }
 
-func TestTransaction_ddlImplisitMultiDitolak(t *testing.T) {
+func TestTransaction_ddlImplisitMultiAtomik(t *testing.T) {
 	s, db := newDMLTestSession(t)
 	defer func() { _ = db.Close() }()
 	if err := s.BeginImplicitMulti(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	mustExecSQL(t, s, "INSERT INTO indexed VALUES (1, 'a', 1)")
-	if err := execErr(s, "CREATE TABLE ditolak_multi (id INT)"); !errs.Is(err, "IC3012") {
-		t.Fatalf("DDL implicit multi = %v, mau IC3012", err)
+	mustExecSQL(t, s, "CREATE TABLE multi_ddl (id INT)")
+	mustExecSQL(t, s, "INSERT INTO multi_ddl VALUES (7)")
+	if err := s.FinishImplicit(context.Background(), true); err != nil {
+		t.Fatal(err)
 	}
-	if s.TransactionStatus() != 'E' {
-		t.Fatalf("status = %c, mau E", s.TransactionStatus())
-	}
-	s.AbortImplicit()
-	assertSingleInt(t, s, "SELECT count(*) FROM indexed WHERE id = 1", 0)
+	assertSingleInt(t, s, "SELECT count(*) FROM indexed WHERE id = 1", 1)
+	assertSingleInt(t, s, "SELECT count(*) FROM multi_ddl", 1)
 }
 
 func TestTransaction_readOnlyMenolakCopyDanDml(t *testing.T) {
@@ -509,12 +503,9 @@ func TestTransaction_ddlImplisitDitundaSampaiCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExecSQL(t, s, "CREATE TABLE tunda_gagal (id INT)")
-	if err := execErr(s, "INSERT INTO tunda_gagal (id) VALUES (1)"); !errs.Is(err, "IC3012") {
-		t.Fatalf("pernyataan setelah DDL = %v, mau IC3012", err)
-	}
-	s.MarkTransactionFailed()
+	mustExecSQL(t, s, "INSERT INTO tunda_gagal (id) VALUES (1)")
 	if err := s.FinishImplicit(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	assertSQLCode(t, s, "SELECT count(*) FROM tunda_gagal", "IC3002")
+	assertSingleInt(t, s, "SELECT count(*) FROM tunda_gagal", 1)
 }

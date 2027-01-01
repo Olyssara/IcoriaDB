@@ -632,3 +632,59 @@ mencakup DDL transaksional, `SERIALIZABLE` SQL, atau integrasi
 [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md),
 [TESTING_QUALITY.md](TESTING_QUALITY.md), dan
 [RFC 0005](rfcs/0005-sql-transactions.md).
+
+## ADR-0054: DDL transaksional tahap 5
+
+**Diterima.** DDL `CREATE`/`DROP TABLE` dan `CREATE`/`DROP INDEX` di dalam
+transaksi SQL diperlakukan sebagai bagian dari write set transaksi, bukan
+operasi katalog terpisah yang langsung ter-commit. `sessionTxn` menyimpan
+`ddlState` (salinan `catalogState` hasil DDL), `ddlBaseVer`, `ddlKeys`, dan
+`baseCatalog`. `stageTxnDDL` memakai mutator katalog murni yang sama dengan
+`Catalog.ApplyDDL` (`applyCatalogStatement`), menjalankan
+`collectIndexMaintenance` terhadap snapshot terbaru yang digabung dengan
+write set transaksi, lalu menulis record katalog dan entri indeks ke
+`TxnStore.Apply`. Tidak ada perubahan format on-disk: record katalog yang
+sama dan kunci indeks yang sama masuk ke satu `kv.Batch`/WAL bersama DML.
+
+Kunci katalog `0x03 'c'` dan kunci tabel target/induk FK diakuisisi dengan
+owner transaksi lewat `writeLocks`, sehingga kunci tersebut bertahan sampai
+commit/rollback. Urutan kunci tetap katalog eksklusif lalu tabel eksklusif
+terurut; inversi terhadap kunci shared DML dalam transaksi yang sama
+diserahkan ke deteksi deadlock yang sudah ada. State katalog shared tidak
+dimutasi sebelum commit. `openTxnStatementView` memasang overlay
+`ddlState` ke catalog view pernyataan berikutnya, termasuk pada
+`READ COMMITTED` yang membuka snapshot baru; `REPEATABLE READ` tetap memakai
+snapshot data lama tetapi DDL memindai state terbaru + write set karena
+kunci tabel eksklusif membuat target stabil.
+
+Saat commit, `commitWithLocksExempt` melewati validasi `readSeq` untuk
+`ddlKeys` (kunci katalog dan pemeliharaan indeks). Pengecualian ini aman
+karena kunci tersebut dilindungi kunci katalog/tabel eksklusif dan
+pemeliharaan indeks dipindai dari state terbaru; kunci DML biasa tetap
+divalidasi. Setelah `commitWithLocks` berhasil,
+`Catalog.installTxnState` memasang state katalog baru sebelum
+`finishSessionTxn` melepas kunci. Bila commit gagal, state privat dibuang
+dan katalog shared tetap pada versi lama. Savepoint menyimpan pointer
+state katalog immutable dan salinan `ddlKeys`; `ROLLBACK TO` memulihkan
+write set, katalog overlay, dan pengecualian kunci ke titik savepoint.
+
+Jalur DDL implisit tahap 3 (`ddlStmt`/`ddlApplied`/`protectDDL`) dihapus.
+Simple Query multi-pernyataan dan Extended pipeline kini mengizinkan
+DDL+DML dalam satu transaksi implisit yang atomik; DDL autocommit di luar
+transaksi tetap memakai `Catalog.ApplyDDL`. Describe protokol memakai
+overlay katalog transaksi agar Parse/Bind Extended dapat mendeskripsikan
+objek yang baru dibuat dalam transaksi sama.
+
+Alternatif yang ditolak: (1) menunda DDL sampai commit seperti tahap 3,
+karena DML setelah DDL dalam transaksi yang sama tidak dapat melihat skema
+baru dan alat migrasi tetap terbatas; (2) memutasi `Catalog.state` sebelum
+commit, karena rollback tidak dapat mengembalikan katalog shared;
+(3) melepas/mereferensikan kunci DDL per savepoint, karena LockManager belum
+memiliki subtransaksi/refcount; savepoint tetap mempertahankan seluruh
+kunci sampai transaksi selesai. Uji mencakup commit/rollback, DDL+DML,
+backfill indeks, savepoint, kegagalan, reopen, RR, batas byte, Describe,
+wire, `-race`, dan crash SIGKILL setelah batch DDL+DML. Lihat
+[RFC 0005](rfcs/0005-sql-transactions.md),
+[TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md),
+[POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md), dan
+[TESTING_QUALITY.md](TESTING_QUALITY.md).

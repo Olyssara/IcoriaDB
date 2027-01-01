@@ -1,10 +1,10 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Diterima; tahap 0, 1, 2, 3, dan 4 selesai, tahap 5 dan 6 serta integrasi on-disk lanjutan belum diimplementasikan
+- **Status:** Diterima; tahap 0–5 selesai, tahap 6 serta integrasi on-disk lanjutan belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
-- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3); ADR-0053 (tahap 4)
+- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3); ADR-0053 (tahap 4); ADR-0054 (tahap 5)
 
 ## 1. Ringkasan
 
@@ -122,7 +122,7 @@ Seluruh penulis data SQL harus melewati jalur ini, termasuk DDL, `COPY FROM`, da
 
 Transaksi menyimpan salinan katalog immutable yang diambil bersama snapshot-nya, sehingga skema dan data berasal dari titik yang sama. Kunci tabel mencegah DDL mengubah tabel yang sedang ditulis.
 
-Sampai tahap 5, DDL di dalam transaksi eksplisit ditolak `0A000`. Pada tahap 3, DDL implisit satu pernyataan (Simple Query tunggal atau Extended Query sampai Sync) dijalankan saat commit implisit; DDL di dalam transaksi implisit multi-pernyataan atau yang diikuti pernyataan lain sebelum Sync ditolak `0A000`, sehingga rangkaian tersebut tetap atomik. Pada tahap 5, DDL menulis katalog dan entri indeks ke write set yang sama dengan DML, sehingga bisa di-rollback. DDL dari dua transaksi saling konflik pada kunci katalog.
+Pada tahap 5, DDL di dalam transaksi eksplisit maupun implisit menulis katalog dan entri indeks ke write set yang sama dengan DML, sehingga seluruh batch bisa di-commit atau di-rollback atomik. State katalog hasil DDL disimpan sebagai overlay privat transaksi dan baru dipasang ke `Catalog.state` setelah batch KV berhasil durable. DDL dari dua transaksi saling konflik pada kunci katalog; kunci tabel eksklusif yang sama juga melindungi pemeliharaan indeks dan backfill.
 
 ### 4.9 Rowid
 
@@ -213,6 +213,49 @@ Cakupan tahap ini belum termasuk DDL transaksional (tahap 5), `SERIALIZABLE`
 SQL/SSI (tahap 6), maupun pemindahan `internal/txn`/`mvcc.Store` ke
 penyimpanan on-disk SQL.
 
+### 4.16 Implementasi tahap 5
+
+Tahap 5 diimplementasikan tanpa mengubah format on-disk:
+
+- `sessionTxn` menyimpan `ddlState *catalogState`, `ddlBaseVer`, `ddlKeys`,
+  dan `baseCatalog`. `stageTxnDDL` menjalankan mutator katalog murni yang
+  sama dengan autocommit (`applyCatalogStatement`), lalu menulis record
+  katalog dan pemeliharaan indeks ke `TxnStore` transaksi.
+- Kunci katalog (`0x03 'c'`) dan kunci tabel target/induk FK diambil dengan
+  owner transaksi lewat `tx.wlocks`, sehingga dipegang sampai commit atau
+  rollback. Nama target DDL memakai state staged bila transaksi sudah punya
+  DDL sebelumnya.
+- `openTxnStatementView` memasang overlay `ddlState` ke setiap tampilan
+  katalog pernyataan. Dengan demikian DML setelah DDL dalam transaksi yang
+  sama melihat tabel/indeks baru, termasuk pada `READ COMMITTED` yang membuka
+  snapshot baru.
+- Pemeliharaan indeks (`collectIndexMaintenance`) memakai snapshot terbaru
+  yang digabung dengan write set transaksi. Ini penting untuk
+  `REPEATABLE READ`: snapshot pernyataan bisa lebih lama daripada commit DDL
+  lain sebelum kunci eksklusif diperoleh, sedangkan kunci tabel membuat
+  target stabil setelah dikunci.
+- Saat commit, seluruh write set DML + katalog + indeks menjadi satu batch
+  `ApplySeq`/WAL. Kunci katalog/indeks hasil DDL dicatat di `ddlKeys` dan
+  dikecualikan dari validasi `readSeq` karena sudah dilindungi kunci
+  eksklusif; kunci DML biasa tetap divalidasi. Setelah batch berhasil,
+  `Catalog.installTxnState` memasang state katalog baru sebelum kunci
+  transaksi dilepas.
+- Rollback transaksi membuang write set dan overlay katalog privat tanpa
+  memutasi katalog shared. Savepoint juga menyimpan pointer state katalog
+  dan `ddlKeys`; `ROLLBACK TO` memulihkan katalog, write set, dan kunci
+  DDL ke titik savepoint.
+- Jalur DDL implisit tahap 3 (`ddlStmt`/penundaan commit) dihapus; Simple
+  Query multi-pernyataan dan Extended pipeline memperlakukan DDL+DML sebagai
+  satu transaksi atomik. DDL autocommit di luar transaksi tetap memakai
+  `Catalog.ApplyDDL`.
+- Describe protokol memakai overlay katalog transaksi sehingga Parse/Bind
+  Extended terhadap objek yang baru dibuat dalam transaksi yang sama tetap
+  dapat menyelesaikan metadata.
+
+Uji mencakup commit/rollback DDL, DDL+DML kedua urutan, backfill indeks,
+savepoint DDL, kegagalan DDL, reopen, `REPEATABLE READ`, batas byte,
+Describe, jalur wire, dan crash SIGKILL setelah commit batch DDL+DML.
+
 ## 5. Alternatif
 
 | Opsi | Alasan ditolak |
@@ -273,7 +316,7 @@ Keputusan maintainer (2026-12-27): kelima rekomendasi berikut diterima.
 
 1. **`READ COMMITTED` dengan kunci dan pengulangan pernyataan (4.4).** Rekomendasi: setuju, karena paling dekat dengan perilaku PostgreSQL. Biayanya implementasi lebih rumit daripada optimistis murni.
 2. **`seq` engine sebagai timestamp, HLC ditunda (4.2).** Rekomendasi: setuju.
-3. **DDL di dalam transaksi untuk 0.5.** Rekomendasi: tidak wajib. Akibatnya, alat migrasi yang membungkus DDL dalam transaksi belum bisa dipakai pada 0.5.
+3. **DDL di dalam transaksi untuk 0.5.** Keputusan awal: tidak wajib. Implementasi tahap 5 kemudian tetap mendaratkan DDL transaksional sebelum 0.5 karena fondasi write set/kunci tahap 1–4 sudah tersedia; alat migrasi yang membungkus DDL+DML dalam satu transaksi kini didukung.
 4. **Default `idle_in_transaction_timeout`.** Rekomendasi: 5 menit. PostgreSQL menonaktifkannya secara default, jadi ini penyimpangan yang disengaja dan perlu didokumentasikan.
 5. **Default `max_txn_age`.** Kode memakai 5 menit, sedangkan rancangan konfigurasi menyebut 1 jam. Rekomendasi: 1 jam setelah pengawas idle tersedia.
 

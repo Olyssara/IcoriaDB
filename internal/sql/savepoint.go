@@ -16,6 +16,8 @@ type sqlSavepoint struct {
 	writeBytes int64
 	settings   map[string]string
 	recorded   map[string]txn.LockMode
+	catalog    *catalogState
+	ddlKeys    map[string]struct{}
 }
 
 func cloneRecordedLocks(src map[string]txn.LockMode) map[string]txn.LockMode {
@@ -49,9 +51,7 @@ func (s *Session) execSavepoint(st *SavepointStmt) (*Result, error) {
 		return nil, errs.New("IC3001", "nama savepoint kosong", nil)
 	}
 	tx := s.txn
-	// Savepoint adalah operasi transaksi setelah awal transaksi; penanda ini
-	// juga mencegah DDL implisit dicampur dengan pernyataan lain sebelum
-	// tahap DDL transaksional selesai.
+	// Savepoint menandai transaksi sudah memiliki operasi setelah BEGIN.
 	tx.started = true
 	sp := sqlSavepoint{
 		name:     st.Name,
@@ -63,6 +63,13 @@ func (s *Session) execSavepoint(st *SavepointStmt) (*Result, error) {
 	if tx.store != nil {
 		sp.writes = cloneLocalWrites(tx.store.writes)
 		sp.writeBytes = tx.store.writeBytes
+	}
+	sp.catalog = tx.ddlState
+	if tx.ddlKeys != nil {
+		sp.ddlKeys = make(map[string]struct{}, len(tx.ddlKeys))
+		for k := range tx.ddlKeys {
+			sp.ddlKeys[k] = struct{}{}
+		}
 	}
 	tx.savepoints = append(tx.savepoints, sp)
 	return &Result{CommandTag: "SAVEPOINT"}, nil
@@ -89,6 +96,22 @@ func (s *Session) execRollbackTo(st *RollbackToStmt) (*Result, error) {
 		tx.wlocks.recorded = cloneRecordedLocks(sp.recorded)
 	}
 	s.runtime.settings = cloneSettings(sp.settings)
+	tx.ddlState = sp.catalog
+	if sp.ddlKeys == nil {
+		tx.ddlKeys = nil
+	} else {
+		tx.ddlKeys = make(map[string]struct{}, len(sp.ddlKeys))
+		for k := range sp.ddlKeys {
+			tx.ddlKeys[k] = struct{}{}
+		}
+	}
+	if tx.cat != nil {
+		if sp.catalog != nil {
+			tx.cat.state = *sp.catalog
+		} else {
+			tx.cat.state = tx.baseCatalog
+		}
+	}
 	tx.savepoints = tx.savepoints[:idx+1]
 	// ROLLBACK TO pada transaksi gagal memulihkan status ke T.
 	tx.status = txnStatusActive

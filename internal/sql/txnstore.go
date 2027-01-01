@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,28 @@ func (t *TxnStore) recount() {
 		total += writeSetEntrySize(w.key, w.value, w.deleted)
 	}
 	t.writeBytes = total
+}
+
+// discardPutsByPrefixes membuang tulisan lokal baru (bukan tombstone) yang
+// berada di bawah salah satu prefix. Dipakai DDL DROP untuk data/indeks
+// yang dibuat dalam transaksi sama; tombstone dipertahankan agar penghapusan
+// data ter-commit tetap ikut batch.
+func (t *TxnStore) discardPutsByPrefixes(prefixes [][]byte) {
+	if t == nil || len(t.writes) == 0 || len(prefixes) == 0 {
+		return
+	}
+	for key, w := range t.writes {
+		if w.deleted {
+			continue
+		}
+		for _, prefix := range prefixes {
+			if bytes.HasPrefix(w.key, prefix) {
+				t.writeBytes -= writeSetEntrySize(w.key, w.value, w.deleted)
+				delete(t.writes, key)
+				break
+			}
+		}
+	}
 }
 
 type localWrite struct {

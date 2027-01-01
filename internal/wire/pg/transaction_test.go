@@ -174,32 +174,26 @@ func TestQuery_transaksiSimpleMultiAtomik(t *testing.T) {
 	expectCommand(t, h, "SELECT 1")
 	assertReady(t, h.readMsg(), 'I')
 
-	// DDL dalam transaksi implisit multi-pernyataan ditolak 0A000 dan
-	// pernyataan sebelumnya di-rollback.
+	// DDL dan DML dalam satu Simple Query multi-pernyataan kini atomik.
 	h.send(qSimple(t, `
 		INSERT INTO items (id, nama, aktif) VALUES (11, 'sebelas', true);
-		CREATE TABLE tx_ditolak (id INT)`))
+		CREATE TABLE tx_multi_ddl (id INT)`))
 	expectCommand(t, h, "INSERT 0 1")
-	fields = h.readError()
-	if fields['S'] != "ERROR" || fields['C'] != "0A000" {
-		t.Fatalf("DDL multi = %+v", fields)
-	}
+	expectCommand(t, h, "CREATE TABLE")
 	assertReady(t, h.readMsg(), 'I')
 	h.send(qSimple(t, "SELECT count(*) FROM items WHERE id = 11"))
+	h.expect(MsgRowDescription)
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"1"})
+	expectCommand(t, h, "SELECT 1")
+	assertReady(t, h.readMsg(), 'I')
+	h.send(qSimple(t, "SELECT count(*) FROM tx_multi_ddl"))
 	h.expect(MsgRowDescription)
 	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"0"})
 	expectCommand(t, h, "SELECT 1")
 	assertReady(t, h.readMsg(), 'I')
-	// Tabel juga tidak boleh ada.
-	h.send(qSimple(t, "SELECT count(*) FROM tx_ditolak"))
-	fields = h.readError()
-	if fields['S'] != "ERROR" || fields['C'] != "42P01" {
-		t.Fatalf("tabel tx_ditolak = %+v", fields)
-	}
-	assertReady(t, h.readMsg(), 'I')
 }
 
-func TestQuery_transaksiDdlEksplisitDitolak(t *testing.T) {
+func TestQuery_transaksiDdlEksplisitCommit(t *testing.T) {
 	session, cleanup := newPGTestSession(t)
 	defer cleanup()
 	h, _ := startQueryHarness(t, session)
@@ -207,13 +201,13 @@ func TestQuery_transaksiDdlEksplisitDitolak(t *testing.T) {
 
 	simpleExecute(t, h, "BEGIN", "BEGIN", 'T')
 	h.send(qSimple(t, "CREATE TABLE tx_ddl (id INT)"))
-	fields := h.readError()
-	if fields['S'] != "ERROR" || fields['C'] != "0A000" {
-		t.Fatalf("DDL eksplisit = %+v", fields)
-	}
-	assertReady(t, h.readMsg(), 'E')
-	h.send(qSimple(t, "ROLLBACK"))
-	expectCommand(t, h, "ROLLBACK")
+	expectCommand(t, h, "CREATE TABLE")
+	assertReady(t, h.readMsg(), 'T')
+	simpleExecute(t, h, "COMMIT", "COMMIT", 'I')
+	h.send(qSimple(t, "SELECT count(*) FROM tx_ddl"))
+	h.expect(MsgRowDescription)
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"0"})
+	expectCommand(t, h, "SELECT 1")
 	assertReady(t, h.readMsg(), 'I')
 }
 
@@ -636,8 +630,8 @@ func TestQuery_transaksiDdlExtendedPipelineAtomik(t *testing.T) {
 	h, _ := startQueryHarness(t, session)
 	defer h.stop()
 
-	// DDL lalu DML dalam satu pipeline Extended harus gagal dan tabel tidak
-	// boleh dibuat karena DDL ditunda sampai commit implisit.
+	// DDL lalu DML dalam satu pipeline Extended kini di-commit atomik saat
+	// Sync.
 	h.send(
 		qParse(t, "s_ddlp", "CREATE TABLE tx_pipeline (id INT)", nil),
 		qBind(t, "p_ddlp", "s_ddlp", nil, nil, nil),
@@ -652,21 +646,17 @@ func TestQuery_transaksiDdlExtendedPipelineAtomik(t *testing.T) {
 	expectCommand(t, h, "CREATE TABLE")
 	h.expect(MsgParseComplete)
 	h.expect(MsgBindComplete)
-	fields := h.readError()
-	if fields['S'] != "ERROR" || fields['C'] != "0A000" {
-		t.Fatalf("error pipeline DDL = %+v", fields)
-	}
+	expectCommand(t, h, "INSERT 0 1")
 	assertReady(t, h.readMsg(), 'I')
 
 	h.send(qSimple(t, "SELECT count(*) FROM tx_pipeline"))
-	fields = h.readError()
-	if fields['S'] != "ERROR" || fields['C'] != "42P01" {
-		t.Fatalf("tabel tx_pipeline = %+v", fields)
-	}
+	h.expect(MsgRowDescription)
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"0"})
+	expectCommand(t, h, "SELECT 1")
 	assertReady(t, h.readMsg(), 'I')
 	h.send(qSimple(t, "SELECT count(*) FROM items WHERE id = 60"))
 	h.expect(MsgRowDescription)
-	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"0"})
+	assertStrings(t, rowTexts(t, decodeDataRowPayload(t, h.expect(MsgDataRow).Payload)), []string{"1"})
 	expectCommand(t, h, "SELECT 1")
 	assertReady(t, h.readMsg(), 'I')
 
