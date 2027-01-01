@@ -482,9 +482,9 @@ mode sebelum pernyataan pertama dan `SHOW transaction_isolation` melaporkan
 mode aktif.
 
 - `READ COMMITTED` mengambil snapshot baru per pernyataan sambil mempertahankan
-  write set dan kunci; `REPEATABLE READ` menahan satu snapshot sampai transaksi
-  selesai. `READ UNCOMMITTED` dipetakan ke `READ COMMITTED`, sedangkan
-  `SERIALIZABLE` ditolak `IC3012` (`0A000`) sampai tahap 6. `READ ONLY`
+  write set dan kunci; `REPEATABLE READ` dan `SERIALIZABLE` menahan satu
+  snapshot sampai transaksi selesai. `READ UNCOMMITTED` dipetakan ke
+  `READ COMMITTED`; `SERIALIZABLE` memakai SSI SQL tahap 6. `READ ONLY`
   menolak DML dan `COPY FROM` dengan `IC2006` serta menandai status `E`.
 - DML, `COPY FROM`, dan `SELECT ... FOR UPDATE/SHARE` dalam transaksi memakai
   `writeLocks` milik transaksi dan memegang kunci sampai commit/rollback.
@@ -510,6 +510,25 @@ mode aktif.
   `RollbackActive` untuk membuang write set, kunci, dan snapshot transaksi
   aktif. Lihat [ADR-0052](DECISIONS.md).
 
+### SSI SQL untuk `SERIALIZABLE` (tahap 6)
+
+`SERIALIZABLE` SQL memakai implementasi SSI native di `internal/sql/ssi.go`
+dan `committer`, bukan `txn.Manager` in-memory:
+
+- `TxnStore` mencatat read set melalui `Get`, `ScanPrefix`, dan `ScanRange`.
+  Kunci yang dibaca termasuk pembacaan tidak ditemukan; rentang scan dicatat
+  sebagai predikat. Pembacaan dari write set lokal tidak dicatat.
+- Graf dependensi rw/wr/ww, deteksi siklus, dan pruning diport dari
+  `internal/txn/ssi.go` dengan commit `seq` engine.
+- Pemeriksaan siklus berjalan sebelum batch durable. Transaksi read-only
+  juga divalidasi saat `COMMIT`; anomali read-only dapat menghasilkan
+  `IC2001`/`40001`.
+- Semua transaksi SQL yang commit menyimpan record write-only sehingga
+  pembaca Serializable dapat mendeteksi penulis RC/RR yang mengubah predikat
+  yang dibaca.
+- Savepoint menyimpan dan memulihkan read set. Kunci baris yang sama tetap
+  ditangani lock manager; SSI menambah deteksi anomali predikat/write skew.
+
 ### Batasan saat ini
 
 Timestamp HLC belum diencode ke kunci/versi on-disk dan belum dipersistenkan
@@ -524,13 +543,14 @@ spill ke disk belum tersedia. `SELECT FOR UPDATE` belum mendukung JOIN,
 subquery, `OF tabel`, atau multi-tabel, dan lock manager belum
 dipersistenkan. Transaksi SQL eksplisit dan implisit
 (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint, status `ReadyForQuery` dinamis)
-sudah tersedia pada tahap 3–5, termasuk savepoint dan DDL transaksional;
-`SERIALIZABLE` SQL ditolak `0A000` sampai tahap 6, dan
-`internal/txn`/`mvcc.Store` belum menjadi penyimpanan transaksi SQL on-disk.
+sudah tersedia pada tahap 3–6, termasuk savepoint, DDL transaksional, dan
+SSI `SERIALIZABLE`; `internal/txn`/`mvcc.Store` belum menjadi penyimpanan
+transaksi SQL on-disk.
 Lihat [ADR-0033](DECISIONS.md),
 [ADR-0034](DECISIONS.md), [ADR-0035](DECISIONS.md), [ADR-0036](DECISIONS.md),
 [ADR-0037](DECISIONS.md), [ADR-0038](DECISIONS.md), [ADR-0039](DECISIONS.md),
 [ADR-0040](DECISIONS.md), [ADR-0041](DECISIONS.md),
 [ADR-0042](DECISIONS.md), [ADR-0050](DECISIONS.md),
 [ADR-0051](DECISIONS.md), [ADR-0052](DECISIONS.md),
-[ADR-0053](DECISIONS.md), dan [ADR-0054](DECISIONS.md).
+[ADR-0053](DECISIONS.md), [ADR-0054](DECISIONS.md), dan
+[ADR-0055](DECISIONS.md).

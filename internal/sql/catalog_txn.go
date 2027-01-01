@@ -155,6 +155,7 @@ func (s *Session) stageTxnDDL(ctx context.Context, tx *sessionTxn, stmt Statemen
 		return nil, err
 	}
 	scanStore.writes = st.writes
+	scanStore.reads = tx.ssi
 	indexPuts, indexDeletes, err := collectIndexMaintenance(ctx, scanStore, oldState, next)
 	scanStore.release()
 	if err != nil {

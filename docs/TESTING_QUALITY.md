@@ -127,6 +127,23 @@ Tahap 5 RFC 0005 diuji di `internal/sql/stage5_test.go`,
 - Uji wire memperbarui skenario Simple Query multi-pernyataan dan Extended
   pipeline dari penolakan `0A000` menjadi commit atomik.
 
+## SSI `SERIALIZABLE`
+
+Tahap 6 RFC 0005 diuji di `internal/sql/stage6_ssi_test.go` dan
+`internal/wire/pg/transaction_test.go`:
+
+- Write skew dua sesi dengan dua urutan commit; transaksi kedua gagal
+  `IC2001`/`40001` dan rollback.
+- Anomali read-only dengan dua penulis; transaksi read-only gagal saat
+  `COMMIT`, bukan saat `SELECT`.
+- Transaksi Serializable read-only tanpa tulis dan `SELECT 1` berhasil.
+- Savepoint mengosongkan/memulihkan read set SSI.
+- Unit graf memastikan siklus dua arah terdeteksi dan pasangan tanpa overlap
+  tidak salah.
+- Empat sesi konkurensi melakukan increment Serializable dengan retry
+  `IC2001`; dijalankan dalam paket `-race`.
+- Wire test memastikan `BEGIN ... SERIALIZABLE` dan `COMMIT` diterima.
+
 ## COPY SQL dan protokol PostgreSQL
 
 `internal/sql/parser_test.go` mencakup parsing `COPY` modern/legacy, arah

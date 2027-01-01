@@ -237,18 +237,10 @@ func TestTransaction_levelIsolasiDanReadOnly(t *testing.T) {
 	assertQueryRows(t, s, "SHOW transaction_isolation", []string{"transaction_isolation"}, [][]string{{"read committed"}})
 	mustExecSQL(t, s, "ROLLBACK")
 
-	// SERIALIZABLE ditolak 0A000 sampai tahap 6.
-	_, err := s.ExecuteSQL(context.Background(), "BEGIN ISOLATION LEVEL SERIALIZABLE", Postgres)
-	if !errs.Is(err, "IC3012") {
-		t.Fatalf("BEGIN SERIALIZABLE = %v, mau IC3012", err)
-	}
-	var ie *errs.Error
-	if !errors.As(err, &ie) || ie.SQLState != "0A000" {
-		t.Fatalf("SQLSTATE SERIALIZABLE = %v", err)
-	}
-	if s.TransactionStatus() != 'I' {
-		t.Fatalf("status setelah SERIALIZABLE ditolak = %c", s.TransactionStatus())
-	}
+	// SERIALIZABLE kini didukung lewat SSI SQL.
+	mustExecSQL(t, s, "BEGIN ISOLATION LEVEL SERIALIZABLE")
+	assertQueryRows(t, s, "SHOW transaction_isolation", []string{"transaction_isolation"}, [][]string{{"serializable"}})
+	mustExecSQL(t, s, "COMMIT")
 }
 
 func TestTransaction_setDibatalkanRollback(t *testing.T) {

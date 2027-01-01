@@ -882,3 +882,13 @@ func TestQuery_transaksiPengawasIdleFatal(t *testing.T) {
 		t.Fatalf("goroutine pengawas bocor: %v", err)
 	}
 }
+
+func TestQuery_transaksiSerializableWire(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	simpleExecute(t, h, "BEGIN ISOLATION LEVEL SERIALIZABLE", "BEGIN", 'T')
+	simpleExecute(t, h, "COMMIT", "COMMIT", 'I')
+}

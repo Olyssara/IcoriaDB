@@ -18,6 +18,8 @@ type sqlSavepoint struct {
 	recorded   map[string]txn.LockMode
 	catalog    *catalogState
 	ddlKeys    map[string]struct{}
+	readKeys   map[string]struct{}
+	readRanges []sqlSSIRange
 }
 
 func cloneRecordedLocks(src map[string]txn.LockMode) map[string]txn.LockMode {
@@ -71,6 +73,12 @@ func (s *Session) execSavepoint(st *SavepointStmt) (*Result, error) {
 			sp.ddlKeys[k] = struct{}{}
 		}
 	}
+	if tx.ssi != nil {
+		if clone := tx.ssi.clone(); clone != nil {
+			sp.readKeys = clone.readKeys
+			sp.readRanges = clone.readRanges
+		}
+	}
 	tx.savepoints = append(tx.savepoints, sp)
 	return &Result{CommandTag: "SAVEPOINT"}, nil
 }
@@ -104,6 +112,11 @@ func (s *Session) execRollbackTo(st *RollbackToStmt) (*Result, error) {
 		for k := range sp.ddlKeys {
 			tx.ddlKeys[k] = struct{}{}
 		}
+	}
+	if tx.ssi != nil {
+		restored := (&ssiReadSet{readKeys: sp.readKeys, readRanges: sp.readRanges}).clone()
+		tx.ssi.readKeys = restored.readKeys
+		tx.ssi.readRanges = restored.readRanges
 	}
 	if tx.cat != nil {
 		if sp.catalog != nil {
