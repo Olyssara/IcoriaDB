@@ -198,3 +198,99 @@ ORDER BY 1;`)
 		}
 	}
 }
+
+func TestQuery_psqlMetaConstraints(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	simpleExecute(t, h, "CREATE TABLE psql_meta_parent (id INT PRIMARY KEY, kode TEXT CHECK (length(kode) > 0))", "CREATE TABLE", 'I')
+	simpleExecute(t, h, "CREATE TABLE psql_meta_child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT ck_child_id CHECK (id > 0), CONSTRAINT fk_child_parent FOREIGN KEY (parent_id) REFERENCES psql_meta_parent(id))", "CREATE TABLE", 'I')
+	simpleExecute(t, h, "CREATE TABLE psql_meta_plain (id INT PRIMARY KEY)", "CREATE TABLE", 'I')
+	simpleExecute(t, h, "CREATE TABLE psql_meta_unnamed (id INT PRIMARY KEY, parent_id INT REFERENCES psql_meta_parent(id), CHECK (id > 0))", "CREATE TABLE", 'I')
+
+	// CHECK constraint: nama eksplisit dipertahankan, nama default disintesiskan
+	// mengikuti pola PostgreSQL.
+	fields, rows := runSimpleQueryRows(t, h, `SELECT r.conname, pg_catalog.pg_get_constraintdef(r.oid, true)
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'psql_meta_child' AND r.contype = 'c'
+ORDER BY 1;`)
+	if len(fields) != 2 || len(rows) != 1 || rows[0][0] != "ck_child_id" || rows[0][1] != "CHECK ((id > 0))" {
+		t.Fatalf("CHECK constraint eksplisit psql = %v", rows)
+	}
+	_, rows = runSimpleQueryRows(t, h, `SELECT r.conname, pg_catalog.pg_get_constraintdef(r.oid, true)
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'psql_meta_parent' AND r.contype = 'c'
+ORDER BY 1;`)
+	if len(rows) != 1 || rows[0][0] != "psql_meta_parent_check" {
+		t.Fatalf("CHECK constraint default psql = %v", rows)
+	}
+	_, rows = runSimpleQueryRows(t, h, `SELECT r.conname, pg_catalog.pg_get_constraintdef(r.oid, true)
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'psql_meta_plain' AND r.contype = 'c'
+ORDER BY 1;`)
+	if len(rows) != 0 {
+		t.Fatalf("tabel tanpa CHECK mengembalikan baris: %v", rows)
+	}
+	_, rows = runSimpleQueryRows(t, h, `SELECT r.conname, pg_catalog.pg_get_constraintdef(r.oid, true)
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'psql_meta_unnamed' AND r.contype = 'c'
+ORDER BY 1;`)
+	if len(rows) != 1 || rows[0][0] != "psql_meta_unnamed_check" {
+		t.Fatalf("CHECK default psql = %v", rows)
+	}
+	_, rows = runSimpleQueryRows(t, h, `SELECT true as sametable, conname,
+  pg_catalog.pg_get_constraintdef(r.oid, true) as condef,
+  conrelid::pg_catalog.regclass AS ontable
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'psql_meta_unnamed' AND r.contype = 'f'
+     AND conparentid = 0
+ORDER BY conname`)
+	if len(rows) != 1 || rows[0][1] != "psql_meta_unnamed_parent_id_fkey" {
+		t.Fatalf("FOREIGN KEY default psql = %v", rows)
+	}
+
+	// FOREIGN KEY lokal dan referensi balik, sesuai bentuk query psql 15.
+	fields, rows = runSimpleQueryRows(t, h, `SELECT true as sametable, conname,
+  pg_catalog.pg_get_constraintdef(r.oid, true) as condef,
+  conrelid::pg_catalog.regclass AS ontable
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'psql_meta_child' AND r.contype = 'f'
+     AND conparentid = 0
+ORDER BY conname`)
+	wantFKDef := "FOREIGN KEY (parent_id) REFERENCES public.psql_meta_parent(id)"
+	if len(fields) != 4 || len(rows) != 1 || rows[0][0] != "t" || rows[0][1] != "fk_child_parent" || rows[0][2] != wantFKDef || rows[0][3] != "psql_meta_child" {
+		t.Fatalf("FOREIGN KEY lokal psql = %v", rows)
+	}
+	fields, rows = runSimpleQueryRows(t, h, `SELECT conname, conrelid::pg_catalog.regclass AS ontable,
+       pg_catalog.pg_get_constraintdef(oid, true) AS condef
+  FROM pg_catalog.pg_constraint c
+ WHERE confrelid IN (SELECT pg_catalog.pg_partition_ancestors('psql_meta_parent')
+                     UNION ALL VALUES ('psql_meta_parent'::pg_catalog.regclass))
+       AND contype = 'f' AND conparentid = 0
+ORDER BY conname;`)
+	if len(fields) != 3 || len(rows) != 2 || rows[0][0] != "fk_child_parent" || rows[0][1] != "psql_meta_child" || rows[0][2] != wantFKDef {
+		t.Fatalf("referensi balik FOREIGN KEY psql = %v", rows)
+	}
+	if rows[1][0] != "psql_meta_unnamed_parent_id_fkey" || rows[1][1] != "psql_meta_unnamed" {
+		t.Fatalf("referensi balik FOREIGN KEY default = %v", rows[1])
+	}
+
+	fields, rows = runSimpleQueryRows(t, h, `SELECT t.tgname, pg_catalog.pg_get_triggerdef(t.oid, true), t.tgenabled, t.tgisinternal,
+  CASE WHEN t.tgparentid != 0 THEN NULL END AS parent
+FROM pg_catalog.pg_trigger t
+WHERE t.tgrelid = 'psql_meta_child' AND (NOT t.tgisinternal OR (t.tgisinternal AND t.tgenabled = 'D'))
+ORDER BY 1;`)
+	if len(fields) != 5 || len(rows) != 0 {
+		t.Fatalf("query trigger psql seharusnya kosong: %v", rows)
+	}
+
+	fields, rows = runSimpleQueryRows(t, h, `SELECT schemaname, tablename, conname, contype, condef, onschema, ontable FROM pg_catalog.icoria_constraint_detail WHERE tablename = 'psql_meta_child' ORDER BY contype, conname`)
+	if len(fields) != 7 || len(rows) != 2 {
+		t.Fatalf("katalog constraint detail = %d kolom, %v", len(fields), rows)
+	}
+	if rows[0][3] != "c" || rows[0][5] != "NULL" || rows[1][3] != "f" || rows[1][5] != "public" || rows[1][6] != "psql_meta_parent" {
+		t.Fatalf("baris katalog constraint detail = %v", rows)
+	}
+}

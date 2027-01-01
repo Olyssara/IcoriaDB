@@ -544,7 +544,7 @@ objek baru.
 
 Belum termasuk: CancelRequest nyata, portal cursor dengan
 `DECLARE`/`FETCH`,
-katalog PostgreSQL luas (tersedia `pg_catalog.pg_tables`, `pg_catalog.pg_indexes`, `pg_catalog.icoria_index_detail`, dan `information_schema.schemata/tables/columns`; rewrite wire terbatas membuat `psql` mendukung `\dt`, `\d`/`\d+ <tabel>` beserta daftar indeks, `\di`, `\l`, `\du`, `\dn`, `\db`, serta hasil kosong `\ds`/`\dv`/`\dm`/`\df`/`\dT`/`\dL`/`\do`; constraint FK/CHECK dan katalog internal lain belum ditampilkan), batas waktu baca/tulis koneksi,
+katalog PostgreSQL luas (tersedia `pg_catalog.pg_tables`, `pg_catalog.pg_indexes`, `pg_catalog.icoria_index_detail`, `pg_catalog.icoria_constraint_detail`, dan `information_schema.schemata/tables/columns`; rewrite wire terbatas membuat `psql` mendukung `\dt`, `\d`/`\d+ <tabel>` beserta daftar indeks serta constraint `CHECK`/foreign key, `\di`, `\l`, `\du`, `\dn`, `\db`, serta hasil kosong `\ds`/`\dv`/`\dm`/`\df`/`\dT`/`\dL`/`\do`; trigger dan katalog internal lain belum tersedia), batas waktu baca/tulis koneksi,
 rate limit login, RBAC. Lihat
 [DECISIONS.md](DECISIONS.md) ADR-0043/ADR-0044/ADR-0045/ADR-0046/ADR-0052/ADR-0054/ADR-0056
 dan [TESTING_QUALITY.md](TESTING_QUALITY.md).

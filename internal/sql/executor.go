@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -472,6 +473,12 @@ func (s *Session) SetSystemCatalog(name string, table Table) {
 			"contype": DataText, "condeferrable": DataBool, "condeferred": DataBool,
 			"indisreplident": DataBool, "reltablespace": DataInt,
 		}
+	case "pg_catalog.icoria_constraint_detail":
+		valid = map[string]DataType{
+			"schemaname": DataText, "tablename": DataText, "conname": DataText,
+			"contype": DataText, "condef": DataText, "onschema": DataText,
+			"ontable": DataText,
+		}
 	default:
 		return
 	}
@@ -588,6 +595,8 @@ func (s *Session) systemTableRows(name QualifiedName) [][]Value {
 		}
 	case "pg_catalog.icoria_index_detail":
 		values = append(values, virtualIndexRecords(tables)...)
+	case "pg_catalog.icoria_constraint_detail":
+		values = append(values, virtualConstraintRecords(tables)...)
 	default:
 		return nil
 	}
@@ -673,6 +682,66 @@ func virtualIndexRecords(tables []Table) []map[string]Value {
 		}
 		for _, index := range table.Indexes {
 			add(index.Name, false, index.Unique, "", "", indexDef(index.Name, index.Unique, index.Columns))
+		}
+	}
+	return records
+}
+
+// virtualConstraintRecords membentuk baris CHECK dan FOREIGN KEY dari
+// katalog tabel. Nama constraint yang tidak diberikan pengguna disintesiskan
+// mengikuti pola default PostgreSQL agar psql dapat menampilkannya.
+func virtualConstraintRecords(tables []Table) []map[string]Value {
+	var records []map[string]Value
+	for _, table := range tables {
+		schema := table.Schema()
+		name := table.ObjectName()
+		used := make(map[string]struct{})
+		uniqueName := func(preferred, base string) string {
+			candidate := preferred
+			if candidate == "" {
+				candidate = base
+			}
+			if _, exists := used[candidate]; !exists {
+				used[candidate] = struct{}{}
+				return candidate
+			}
+			for suffix := 1; ; suffix++ {
+				candidate = base + strconv.Itoa(suffix)
+				if _, exists := used[candidate]; !exists {
+					used[candidate] = struct{}{}
+					return candidate
+				}
+			}
+		}
+		for _, check := range table.Checks {
+			conname := uniqueName(check.Name, name+"_check")
+			records = append(records, map[string]Value{
+				"schemaname": NewTextValue(schema), "tablename": NewTextValue(name),
+				"conname": NewTextValue(conname), "contype": NewTextValue("c"),
+				"condef":   NewTextValue("CHECK (" + check.Expr + ")"),
+				"onschema": NullValue(), "ontable": NullValue(),
+			})
+		}
+		for _, fk := range table.ForeignKeys {
+			base := name + "_" + strings.Join(fk.Columns, "_") + "_fkey"
+			conname := uniqueName(fk.Name, base)
+			refSchema, refTable := DefaultSchema, ""
+			if len(fk.Ref) >= 2 {
+				refSchema, refTable = fk.Ref[0], fk.Ref[1]
+			} else if len(fk.Ref) == 1 {
+				refTable = fk.Ref[0]
+			}
+			refColumns := fk.RefColumns
+			def := "FOREIGN KEY (" + strings.Join(fk.Columns, ", ") + ") REFERENCES " + refSchema + "." + refTable
+			if len(refColumns) > 0 {
+				def += "(" + strings.Join(refColumns, ", ") + ")"
+			}
+			records = append(records, map[string]Value{
+				"schemaname": NewTextValue(schema), "tablename": NewTextValue(name),
+				"conname": NewTextValue(conname), "contype": NewTextValue("f"),
+				"condef":   NewTextValue(def),
+				"onschema": NewTextValue(refSchema), "ontable": NewTextValue(refTable),
+			})
 		}
 	}
 	return records

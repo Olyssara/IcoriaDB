@@ -665,6 +665,46 @@ ORDER BY 1,2;`
 	}
 }
 
+func TestRewritePSQLQuery_constraint(t *testing.T) {
+	check := `SELECT r.conname, pg_catalog.pg_get_constraintdef(r.oid, true)
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'items' AND r.contype = 'c'
+ORDER BY 1;`
+	if got := rewritePSQLQuery(check); !strings.Contains(got, "FROM pg_catalog.icoria_constraint_detail WHERE tablename = 'items' AND contype = 'c'") {
+		t.Fatalf("query CHECK tidak ditulis ulang: %s", got)
+	}
+	unknown := `SELECT r.conname FROM pg_catalog.pg_constraint r WHERE r.contype = 'c'`
+	if got := rewritePSQLQuery(unknown); !strings.Contains(got, "WHERE false") {
+		t.Fatalf("query CHECK tanpa tabel seharusnya kosong: %s", got)
+	}
+	localFK := `SELECT true as sametable, conname,
+  pg_catalog.pg_get_constraintdef(r.oid, true) as condef,
+  conrelid::pg_catalog.regclass AS ontable
+FROM pg_catalog.pg_constraint r
+WHERE r.conrelid = 'child' AND r.contype = 'f'
+     AND conparentid = 0
+ORDER BY conname`
+	got := rewritePSQLQuery(localFK)
+	if !strings.Contains(got, "true AS sametable") || !strings.Contains(got, "WHERE tablename = 'child' AND contype = 'f'") {
+		t.Fatalf("query FK lokal tidak ditulis ulang: %s", got)
+	}
+	referenced := `SELECT conname, conrelid::pg_catalog.regclass AS ontable,
+       pg_catalog.pg_get_constraintdef(oid, true) AS condef
+  FROM pg_catalog.pg_constraint c
+ WHERE confrelid IN (SELECT pg_catalog.pg_partition_ancestors('parent')
+                     UNION ALL VALUES ('parent'::pg_catalog.regclass))
+       AND contype = 'f' AND conparentid = 0
+ORDER BY conname;`
+	got = rewritePSQLQuery(referenced)
+	if !strings.Contains(got, "tablename AS ontable") || !strings.Contains(got, "WHERE ontable = 'parent' AND contype = 'f'") {
+		t.Fatalf("query FK referensi tidak ditulis ulang: %s", got)
+	}
+	trigger := `SELECT t.tgname, t.tgenabled FROM pg_catalog.pg_trigger t WHERE t.tgrelid = 'child'`
+	if got = rewritePSQLQuery(trigger); !strings.Contains(got, "WHERE false") {
+		t.Fatalf("query trigger seharusnya kosong: %s", got)
+	}
+}
+
 func TestQuery_showSetSessionSetting(t *testing.T) {
 	session, cleanup := newPGTestSession(t)
 	defer cleanup()

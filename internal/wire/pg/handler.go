@@ -120,6 +120,18 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 			{Name: "reltablespace", Type: sql.TypeName{Name: "BIGINT"}},
 		},
 	})
+	session.SetSystemCatalog("pg_catalog.icoria_constraint_detail", sql.Table{
+		Name: sql.QualifiedName{"pg_catalog", "icoria_constraint_detail"},
+		Columns: []sql.Column{
+			{Name: "schemaname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "tablename", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "conname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "contype", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "condef", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "onschema", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "ontable", Type: sql.TypeName{Name: "TEXT"}},
+		},
+	})
 	if ctx == nil {
 		return errs.New("IC2004", "context Serve nil", nil)
 	}
@@ -474,7 +486,10 @@ ORDER BY 1,2`
 }
 
 func psqlRelationName(query string) (string, bool) {
-	for _, key := range []string{"where c.oid = '", "where a.attrelid = '", "where conrelid = '", "where i.indrelid = '"} {
+	for _, key := range []string{
+		"where c.oid = '", "where a.attrelid = '", "where conrelid = '", "where i.indrelid = '",
+		"where r.conrelid = '", "where r.confrelid = '", "where confrelid = '", "pg_partition_ancestors('",
+	} {
 		start := strings.Index(query, key)
 		if start < 0 {
 			continue
@@ -1237,7 +1252,10 @@ func rewritePSQLDescription(query string) (string, bool) {
 	normalized := strings.Join(strings.Fields(trimmed), " ")
 	lower := strings.ToLower(normalized)
 	if strings.Contains(lower, "from pg_catalog.pg_class c") && strings.Contains(lower, "c.relchecks") {
-		return `SELECT 0 AS relchecks, 'r' AS relkind, true AS relhasindex, false AS relhasrules, false AS relhastriggers, false AS relrowsecurity, false AS relforcerowsecurity, false AS relhasoids, false AS relispartition, '' AS reloptions, 0 AS reltablespace, '' AS reltype, 'p' AS relpersistence, 'd' AS relreplident, 'heap' AS amname`, true
+		// relchecks=1 membuat psql 15 menanyakan daftar CHECK; query itu
+		// ditulis ulang ke katalog virtual dan tabel tanpa CHECK tetap
+		// menghasilkan nol baris sehingga bagiannya tidak dicetak.
+		return `SELECT 1 AS relchecks, 'r' AS relkind, true AS relhasindex, false AS relhasrules, true AS relhastriggers, false AS relrowsecurity, false AS relforcerowsecurity, false AS relhasoids, false AS relispartition, '' AS reloptions, 0 AS reltablespace, '' AS reltype, 'p' AS relpersistence, 'd' AS relreplident, 'heap' AS amname`, true
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_attribute a") && strings.Contains(lower, "a.attnum > 0") {
 		if name, ok := psqlRelationName(lower); ok {
@@ -1267,6 +1285,32 @@ func rewritePSQLDescription(query string) (string, bool) {
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_operator o") {
 		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Left arg type", NULL AS "Right arg type", NULL AS "Result type", NULL AS "Description" WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_constraint") && strings.Contains(lower, "contype = 'c'") {
+		if name, ok := psqlRelationName(lower); ok {
+			return `SELECT conname, condef FROM pg_catalog.icoria_constraint_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'c' ORDER BY conname`, true
+		}
+		return `SELECT NULL AS conname, NULL AS condef WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_constraint") && strings.Contains(lower, "contype = 'f'") {
+		if strings.Contains(lower, "confrelid") && !strings.Contains(lower, "r.conrelid") {
+			if name, ok := psqlRelationName(lower); ok {
+				return `SELECT conname, tablename AS ontable, condef FROM pg_catalog.icoria_constraint_detail WHERE ontable = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'f' ORDER BY conname`, true
+			}
+			return `SELECT NULL AS conname, NULL AS ontable, NULL AS condef WHERE false`, true
+		}
+		if name, ok := psqlRelationName(lower); ok {
+			if strings.Contains(lower, "sametable") {
+				return `SELECT true AS sametable, conname, condef, tablename AS ontable FROM pg_catalog.icoria_constraint_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'f' ORDER BY conname`, true
+			}
+			return `SELECT conname, tablename AS ontable, condef FROM pg_catalog.icoria_constraint_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'f' ORDER BY conname`, true
+		}
+		return `SELECT NULL AS conname, NULL AS ontable, NULL AS condef WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_trigger t") {
+		// IcoriaDB belum memiliki trigger; psql menanyakan trigger karena
+		// relhastriggers aktif untuk mendukung tampilan FOREIGN KEY.
+		return `SELECT NULL AS tgname, NULL AS tgdef, 'O' AS tgenabled, false AS tgisinternal, NULL AS parent WHERE false`, true
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_policy pol") {
 		return `SELECT NULL AS polname, false AS polpermissive, NULL AS roles, NULL AS qual, NULL AS with_check, 'ALL' AS cmd WHERE false`, true
