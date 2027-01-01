@@ -121,20 +121,6 @@ func TestSavepoint_namaTidakDitemukan(t *testing.T) {
 	mustExecSQL(t, s, "ROLLBACK")
 }
 
-func TestSavepoint_ddlImplisitSetelahSavepointDitolak(t *testing.T) {
-	s, db := newDMLTestSession(t)
-	defer func() { _ = db.Close() }()
-	ctx := context.Background()
-	if err := s.BeginImplicit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	mustExecSQL(t, s, "SAVEPOINT s")
-	_, err := s.ExecuteSQL(ctx, "CREATE TABLE sp_ddl (id INT PRIMARY KEY)", Postgres)
-	assertErrorCode(t, err, "IC3012", "0A000")
-	s.AbortImplicit()
-	assertSQLCode(t, s, "SELECT * FROM sp_ddl", "IC3002")
-}
-
 func TestSavepoint_namaGandaLIFO(t *testing.T) {
 	s, db := newDMLTestSession(t)
 	defer func() { _ = db.Close() }()

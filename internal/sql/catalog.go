@@ -344,41 +344,7 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 	next := c.state.clone()
 	changed := false
 	for _, stmt := range stmts {
-		if systemCatalogDDL(stmt) {
-			return c.state.version, errs.New("IC3001", "DDL pada schema sistem tidak diizinkan", nil)
-		}
-		var (
-			ch  bool
-			err error
-		)
-		switch s := stmt.(type) {
-		case *CreateTableStmt:
-			if s == nil {
-				err = errs.New("IC3012", "pernyataan CREATE TABLE nil", nil)
-			} else {
-				ch, err = applyCreateTable(&next, s)
-			}
-		case *DropTableStmt:
-			if s == nil {
-				err = errs.New("IC3012", "pernyataan DROP TABLE nil", nil)
-			} else {
-				ch, err = applyDropTable(&next, s)
-			}
-		case *CreateIndexStmt:
-			if s == nil {
-				err = errs.New("IC3012", "pernyataan CREATE INDEX nil", nil)
-			} else {
-				ch, err = applyCreateIndex(&next, s)
-			}
-		case *DropIndexStmt:
-			if s == nil {
-				err = errs.New("IC3012", "pernyataan DROP INDEX nil", nil)
-			} else {
-				ch, err = applyDropIndex(&next, s)
-			}
-		default:
-			err = errs.New("IC3012", fmt.Sprintf("pernyataan %T belum didukung sebagai DDL", stmt), nil)
-		}
+		ch, err := applyCatalogStatement(&next, stmt)
 		if err != nil {
 			return c.state.version, err
 		}
@@ -408,6 +374,39 @@ func (c *Catalog) ApplyDDL(ctx context.Context, stmts ...Statement) (version uin
 	}
 	c.state = next
 	return next.version, nil
+}
+
+// applyCatalogStatement menerapkan satu pernyataan DDL ke state katalog
+// tanpa menyentuh store. Dipakai bersama oleh DDL autocommit dan DDL
+// transaksional agar validasi serta mutasi state tetap identik.
+func applyCatalogStatement(next *catalogState, stmt Statement) (bool, error) {
+	if systemCatalogDDL(stmt) {
+		return false, errs.New("IC3001", "DDL pada schema sistem tidak diizinkan", nil)
+	}
+	switch s := stmt.(type) {
+	case *CreateTableStmt:
+		if s == nil {
+			return false, errs.New("IC3012", "pernyataan CREATE TABLE nil", nil)
+		}
+		return applyCreateTable(next, s)
+	case *DropTableStmt:
+		if s == nil {
+			return false, errs.New("IC3012", "pernyataan DROP TABLE nil", nil)
+		}
+		return applyDropTable(next, s)
+	case *CreateIndexStmt:
+		if s == nil {
+			return false, errs.New("IC3012", "pernyataan CREATE INDEX nil", nil)
+		}
+		return applyCreateIndex(next, s)
+	case *DropIndexStmt:
+		if s == nil {
+			return false, errs.New("IC3012", "pernyataan DROP INDEX nil", nil)
+		}
+		return applyDropIndex(next, s)
+	default:
+		return false, errs.New("IC3012", fmt.Sprintf("pernyataan %T belum didukung sebagai DDL", stmt), nil)
+	}
 }
 
 func systemCatalogDDL(stmt Statement) bool {

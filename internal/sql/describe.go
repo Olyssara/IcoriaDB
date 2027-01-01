@@ -41,7 +41,9 @@ func (p *PreparedStatement) DescribeWithParameterTypes(paramTypes []ColumnType) 
 		}
 		types = paramTypes
 	}
-	return describeStatement(p.session, p.stmt, types)
+	return p.session.describeWithTxnCatalog(func(view *Session) ([]ResultColumn, error) {
+		return describeStatement(view, p.stmt, types)
+	})
 }
 
 // Describe mengembalikan metadata kolom hasil sebuah AST pernyataan tanpa
@@ -52,8 +54,25 @@ func (s *Session) Describe(stmt Statement) ([]ResultColumn, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	cols, err := s.describe(stmt)
+	cols, err := s.describeWithTxnCatalog(func(view *Session) ([]ResultColumn, error) {
+		return view.describe(stmt)
+	})
 	return cols, NormalizeError(err)
+}
+
+// describeWithTxnCatalog memakai katalog overlay transaksi selama deskripsi
+// statement. Katalog shared tidak diubah; penukaran pointer dilakukan saat
+// lock Session dipegang dan dipulihkan sebelum kembali.
+func (s *Session) describeWithTxnCatalog(fn func(*Session) ([]ResultColumn, error)) ([]ResultColumn, error) {
+	if s == nil {
+		return fn(s)
+	}
+	original := s.catalog
+	if s.txn != nil && s.txn.cat != nil {
+		s.catalog = s.txn.cat
+	}
+	defer func() { s.catalog = original }()
+	return fn(s)
 }
 
 func (s *Session) describe(stmt Statement) ([]ResultColumn, error) {

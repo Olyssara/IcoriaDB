@@ -436,6 +436,22 @@ func (c *Catalog) lockDDL(ctx context.Context, owner uint64, stmts []Statement) 
 	if err := c.locks.Acquire(ctx, owner, catalogLockKey(), txn.LockExclusive, txn.WaitBlock); err != nil {
 		return lockWaitError(err)
 	}
+	c.mu.Lock()
+	tables := append([]Table(nil), c.state.tables...)
+	c.mu.Unlock()
+	list := sortedDDLTargetNames(ddlTargetNames(stmts, tables))
+	for _, name := range list {
+		if err := c.locks.Acquire(ctx, owner, tableLockKey(name), txn.LockExclusive, txn.WaitBlock); err != nil {
+			return lockWaitError(err)
+		}
+	}
+	return nil
+}
+
+// ddlTargetNames mengumpulkan tabel target DDL beserta tabel induk/anak
+// foreign key yang perlu dikunci. Tabel katalog efektif diberikan oleh
+// pemanggil agar DDL dalam transaksi dapat memakai state staged.
+func ddlTargetNames(stmts []Statement, tables []Table) map[string]QualifiedName {
 	names := make(map[string]QualifiedName)
 	add := func(q QualifiedName) {
 		n, err := normalizeTableName(q)
@@ -444,9 +460,6 @@ func (c *Catalog) lockDDL(ctx context.Context, owner uint64, stmts []Statement) 
 		}
 		names[tableKey(n)] = n
 	}
-	c.mu.Lock()
-	tables := append([]Table(nil), c.state.tables...)
-	c.mu.Unlock()
 	for _, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *CreateTableStmt:
@@ -508,6 +521,10 @@ func (c *Catalog) lockDDL(ctx context.Context, owner uint64, stmts []Statement) 
 			}
 		}
 	}
+	return names
+}
+
+func sortedDDLTargetNames(names map[string]QualifiedName) []QualifiedName {
 	list := make([]QualifiedName, 0, len(names))
 	for _, n := range names {
 		list = append(list, n)
@@ -515,10 +532,5 @@ func (c *Catalog) lockDDL(ctx context.Context, owner uint64, stmts []Statement) 
 	sort.Slice(list, func(i, j int) bool {
 		return string(tableLockKey(list[i])) < string(tableLockKey(list[j]))
 	})
-	for _, name := range list {
-		if err := c.locks.Acquire(ctx, owner, tableLockKey(name), txn.LockExclusive, txn.WaitBlock); err != nil {
-			return lockWaitError(err)
-		}
-	}
-	return nil
+	return list
 }

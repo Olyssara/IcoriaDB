@@ -103,6 +103,30 @@ Parser savepoint tidak menambah bentuk sintaks baru pada tahap ini karena
 AST/parser dan seed `FuzzParse` sudah ada sejak tahap parser; perubahan
 eksekusi tidak memerlukan fuzz decoder baru.
 
+## DDL transaksional
+
+Tahap 5 RFC 0005 diuji di `internal/sql/stage5_test.go`,
+`internal/sql/crash_stage5_test.go`, dan
+`internal/wire/pg/transaction_test.go`:
+
+- `CREATE`/`DROP TABLE` dan `CREATE`/`DROP INDEX` commit/rollback dalam
+  transaksi eksplisit, termasuk visibilitas sesi kedua dan reopen KV.
+- DDL+DML dalam kedua urutan; backfill indeks memuat baris yang ditulis
+  transaksi; DML setelah DDL memakai overlay katalog.
+- Savepoint mengembalikan katalog, write set, dan status transaksi ke titik
+  yang benar.
+- DDL duplikat/gagal menandai transaksi `E`, tidak menaikkan versi katalog
+  setelah rollback, dan tidak meninggalkan objek.
+- `REPEATABLE READ` dengan DML lalu DDL, batas `MaxBytes`, dan Describe
+  objek staged.
+- Uji crash Linux menjalankan subprocess test binary, commit batch
+  DDL+DML+indeks, membunuh dengan SIGKILL, menghapus LOCK yatim, reopen
+  `kv.DB`, lalu memeriksa baris dan katalog/indeks tetap ada. Batch katalog
+  memakai jalur WAL yang sama dengan DML; crash test engine yang ada tetap
+  menjadi jaminan atomisitas WAL tingkat rendah.
+- Uji wire memperbarui skenario Simple Query multi-pernyataan dan Extended
+  pipeline dari penolakan `0A000` menjadi commit atomik.
+
 ## COPY SQL dan protokol PostgreSQL
 
 `internal/sql/parser_test.go` mencakup parsing `COPY` modern/legacy, arah
