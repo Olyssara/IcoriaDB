@@ -1208,8 +1208,11 @@ func rewritePSQLDescription(query string) (string, bool) {
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_attribute a") && strings.Contains(lower, "a.attnum > 0") {
 		if name, ok := psqlRelationName(lower); ok {
-			return `SELECT column_name AS attname, data_type AS format_type, column_default, (is_nullable = 'NO') AS attnotnull, NULL AS attcollation, '' AS attidentity, '' AS attgenerated FROM information_schema.columns WHERE table_name = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY ordinal_position`, true
+			return `SELECT column_name AS attname, data_type AS format_type, column_default, (is_nullable = 'NO') AS attnotnull, NULL AS attcollation, '' AS attidentity, '' AS attgenerated, 'p' AS attstorage, '' AS attcompression, -1 AS attstattarget, '' AS col_description FROM information_schema.columns WHERE table_name = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY ordinal_position`, true
 		}
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_database d") {
+		return `SELECT 'postgres' AS "Name", 'icoria' AS "Owner", 'UTF8' AS "Encoding", 'C' AS "Collate", 'C' AS "Ctype", NULL AS "ICU Locale", 'libc' AS "Locale Provider", NULL AS "Access privileges"`, true
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_policy pol") {
 		return `SELECT NULL AS polname, false AS polpermissive, NULL AS roles, NULL AS qual, NULL AS with_check, 'ALL' AS cmd WHERE false`, true
