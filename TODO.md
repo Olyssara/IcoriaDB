@@ -10,7 +10,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Struktur direktori sesuai AGENTS.md
 - [x] Makefile (build, test, fuzz, crash-test, bench, compat)
 - [x] Kerangka CI (lint, vet, `-race`, govulncheck, fuzz singkat, CodeQL, gitleaks, cek commit)
-- [ ] Verifikasi CI hijau pada push pertama; CI terbaru lulus di Linux dan job lain, job macOS dibatalkan karena kapasitas runner
+- [x] Verifikasi CI hijau: PR #89–#91 (tahap 4–6) lulus lint, test Linux amd64/arm64, macOS, race, fuzz-short, CodeQL, docs, secrets, vuln, dan commit
 - [x] Template PR/issue, CODEOWNERS, Dependabot
 - [ ] Git hooks lokal (`.githooks/` belum tersedia; target Makefile `hooks` belum siap)
 - [ ] Aktifkan: private vulnerability reporting, secret scanning + push protection, CodeQL, signed commits, auto-delete branch
@@ -33,9 +33,9 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Tinjau konsistensi antar-dokumen setelah prototipe Fase 1 (format, batas, error)
 - [ ] Terjemahan Inggris penuh (saat ini ringkasan: README, QUICKSTART, SECURITY_OVERVIEW)
 - [ ] Spesifikasi `specs/` (TLA+): `Compaction.tla` (version set, snapshot, crash) lulus TLC dengan `Compaction.cfg`; `WalDurability.tla` ditulis, validasi TLC pending; rotasi kunci dan job CI belum ada
-- [ ] OpenAPI `api/openapi.yaml` untuk Admin API
+- [x] OpenAPI `api/openapi.yaml` draft untuk Admin API (health, metrics, status, transaksi, lock, backup, rotasi keyring; `x-maturity: draft` menandakan endpoint yang belum diimplementasikan)
 - [x] Fondasi `internal/env` + `internal/vfs` tersedia sebelum kode engine; scheduler kooperatif DST dan sisa fault jaringan tetap backlog
-- [ ] Profil AppArmor/SELinux contoh di `deploy/`
+- [x] Profil AppArmor (`deploy/apparmor/icoriadb`) dan template SELinux (`deploy/selinux/icoriadb.te`) contoh di `deploy/` beserta `deploy/README.md`
 - [ ] Aktifkan GitHub Discussions untuk dukungan komunitas
 - [x] `docs/rfcs/` + template RFC (`docs/rfcs/0000-template.md`)
 - [ ] Tinjauan threat model oleh pihak ketiga

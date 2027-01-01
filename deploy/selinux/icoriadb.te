@@ -1,0 +1,54 @@
+## Kebijakan SELinux contoh untuk IcoriaDB.
+##
+## File ini adalah template kebijakan modular, bukan kebijakan final yang
+## terverifikasi untuk semua distribusi. Build membutuhkan selinux-policy-devel:
+##
+##   make -f /usr/share/selinux/devel/Makefile icoriadb.pp
+##   sudo semodule -i icoriadb.pp
+##   sudo restorecon -Rv /usr/local/bin/icoriadb /etc/icoriadb /var/lib/icoriadb
+##
+## Label port PostgreSQL (5432) sudah dikenal kebijakan dasar. Sesuaikan
+## label port MySQL/Admin API dan path instalasi sebelum produksi.
+
+policy_module(icoriadb, 0.1.0)
+
+type icoriadb_t;
+type icoriadb_exec_t;
+init_daemon_domain(icoriadb_t, icoriadb_exec_t)
+
+type icoriadb_etc_t;
+files_config_file(icoriadb_etc_t)
+
+type icoriadb_var_lib_t;
+files_type(icoriadb_var_lib_t)
+
+type icoriadb_var_run_t;
+files_pid_file(icoriadb_var_run_t)
+
+# Baca konfigurasi, sertifikat, dan master key.
+allow icoriadb_t icoriadb_etc_t:dir list_dir_perms;
+read_files_pattern(icoriadb_t, icoriadb_etc_t, icoriadb_etc_t)
+
+# Kelola data, WAL, manifest, SSTable, blob, dan LOCK.
+manage_dirs_pattern(icoriadb_t, icoriadb_var_lib_t, icoriadb_var_lib_t)
+manage_files_pattern(icoriadb_t, icoriadb_var_lib_t, icoriadb_var_lib_t)
+manage_sock_files_pattern(icoriadb_t, icoriadb_var_lib_t, icoriadb_var_lib_t)
+files_var_lib_filetrans(icoriadb_t, icoriadb_var_lib_t, dir, "icoriadb")
+
+# Runtime socket/pid.
+manage_dirs_pattern(icoriadb_t, icoriadb_var_run_t, icoriadb_var_run_t)
+manage_files_pattern(icoriadb_t, icoriadb_var_run_t, icoriadb_var_run_t)
+files_pid_filetrans(icoriadb_t, icoriadb_var_run_t, file, "icoriadb.pid")
+
+# Jaringan TCP untuk PostgreSQL, MySQL, dan Admin API.
+sysnet_dns_name_resolve(icoriadb_t)
+corenet_tcp_bind_generic_node(icoriadb_t)
+corenet_tcp_bind_postgresql_port(icoriadb_t)
+corenet_tcp_connect_postgresql_port(icoriadb_t)
+
+# Izinkan binding port tambahan yang belum memiliki tipe khusus.
+# Hapus baris ini bila Anda melabeli port Admin/MySQL secara eksplisit.
+corenet_tcp_bind_generic_port(icoriadb_t)
+
+# Jangan izinkan akses ke shadow password.
+dontaudit icoriadb_t shadow_t:file read;

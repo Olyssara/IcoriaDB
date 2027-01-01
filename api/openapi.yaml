@@ -1,0 +1,362 @@
+openapi: 3.1.0
+info:
+  title: IcoriaDB Admin API
+  version: 0.1.0-draft
+  summary: Kontrak draft Admin API IcoriaDB.
+  description: >-
+    Spesifikasi ini mendefinisikan kontrak Admin API yang direncanakan untuk
+    operasional IcoriaDB. Sebagian endpoint belum diimplementasikan pada
+    binary saat ini; endpoint health dan metrics akan mengikuti server
+    observability yang sedang dirancang. Field `x-maturity` menandakan status
+    implementasi setiap grup.
+  license:
+    name: IcoriaDB License
+    identifier: LicenseRef-IcoriaDB
+servers:
+  - url: https://127.0.0.1:8443
+    description: Admin API lokal melalui TLS.
+security:
+  - mutualTLS: []
+  - bearerAuth: []
+tags:
+  - name: health
+    description: Kesehatan proses dan kesiapan layanan.
+  - name: observability
+    description: Metrik dan status operasional.
+  - name: transactions
+    description: Visibilitas dan intervensi transaksi.
+  - name: backups
+    description: Pencadangan, PITR, dan pemulihan.
+  - name: security
+    description: Keyring, rotasi kunci, dan konfigurasi keamanan.
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness probe.
+      security: []
+      responses:
+        '200':
+          description: Proses hidup.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness probe.
+      security: []
+      responses:
+        '200':
+          description: Database siap menerima koneksi.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: Database belum siap.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /metrics:
+    get:
+      tags: [observability]
+      summary: Metrik Prometheus.
+      responses:
+        '200':
+          description: Eksposisi metrik Prometheus.
+          content:
+            text/plain; version=0.0.4:
+              schema:
+                type: string
+  /v1/status:
+    get:
+      tags: [observability]
+      summary: Status node, versi, dan profil memori.
+      x-maturity: draft
+      responses:
+        '200':
+          description: Status node.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeStatus'
+  /v1/transactions:
+    get:
+      tags: [transactions]
+      summary: Daftar transaksi aktif.
+      x-maturity: draft
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [idle, active, failed, all]
+      responses:
+        '200':
+          description: Daftar transaksi.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Transaction'
+  /v1/transactions/{transactionId}/rollback:
+    post:
+      tags: [transactions]
+      summary: Rollback paksa transaksi.
+      x-maturity: draft
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+      responses:
+        '202':
+          description: Rollback diterima.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/locks:
+    get:
+      tags: [transactions]
+      summary: Daftar kunci dan pemiliknya.
+      x-maturity: draft
+      responses:
+        '200':
+          description: Daftar kunci.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Lock'
+  /v1/backups:
+    get:
+      tags: [backups]
+      summary: Daftar backup.
+      x-maturity: draft
+      responses:
+        '200':
+          description: Daftar backup.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Backup'
+    post:
+      tags: [backups]
+      summary: Buat backup penuh atau inkremental.
+      x-maturity: draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackupCreateRequest'
+      responses:
+        '202':
+          description: Backup dimulai.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResult'
+  /v1/backups/{backupId}:
+    get:
+      tags: [backups]
+      summary: Detail backup.
+      x-maturity: draft
+      parameters:
+        - name: backupId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detail backup.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backup'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/keyring/rotate:
+    post:
+      tags: [security]
+      summary: Rotasi KEK/DEK keyring.
+      x-maturity: draft
+      responses:
+        '202':
+          description: Rotasi dimulai.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResult'
+components:
+  securitySchemes:
+    mutualTLS:
+      type: mutualTLS
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TransactionId:
+      name: transactionId
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    NotFound:
+      description: Objek tidak ditemukan.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: IC4004
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, unavailable]
+        version:
+          type: string
+        uptimeSeconds:
+          type: integer
+          format: int64
+    NodeStatus:
+      type: object
+      properties:
+        nodeId:
+          type: string
+        version:
+          type: string
+        role:
+          type: string
+          enum: [standalone, leader, replica]
+        dataDir:
+          type: string
+        memoryProfile:
+          type: string
+        encryptionAtRest:
+          type: boolean
+        activeTransactions:
+          type: integer
+          format: int64
+    Transaction:
+      type: object
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum: [idle, active, failed]
+        isolation:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        lastActivityAt:
+          type: string
+          format: date-time
+        ageSeconds:
+          type: integer
+          format: int64
+        idleSeconds:
+          type: integer
+          format: int64
+        writeKeys:
+          type: integer
+          format: int64
+        writeBytes:
+          type: integer
+          format: int64
+    Lock:
+      type: object
+      properties:
+        key:
+          type: string
+        mode:
+          type: string
+          enum: [shared, exclusive]
+        owner:
+          type: string
+        granted:
+          type: boolean
+        waitingSince:
+          type: string
+          format: date-time
+    Backup:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [full, incremental, wal]
+        state:
+          type: string
+          enum: [pending, running, completed, failed]
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        bytes:
+          type: integer
+          format: int64
+        checksumAlgorithm:
+          type: string
+          example: SHA-384
+    BackupCreateRequest:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [full, incremental]
+        destination:
+          type: string
+        encryption:
+          type: boolean
+          default: true
+    OperationResult:
+      type: object
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean
+        operationId:
+          type: string
+        message:
+          type: string

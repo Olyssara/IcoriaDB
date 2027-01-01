@@ -1,0 +1,50 @@
+# Profil AppArmor contoh untuk IcoriaDB.
+#
+# Pasang:
+#   sudo install -m 0644 deploy/apparmor/icoriadb /etc/apparmor.d/usr.local.bin.icoriadb
+#   sudo apparmor_parser -r /etc/apparmor.d/usr.local.bin.icoriadb
+#
+# Sesuaikan path binary, data, konfigurasi, dan key dengan instalasi Anda.
+# Profil ini dalam mode enforce setelah dimuat; uji di staging lebih dulu.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile icoriadb /usr/local/bin/icoriadb {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+
+  # Binary dan shared library.
+  /usr/local/bin/icoriadb mr,
+  /usr/lib/** mr,
+  /lib/** mr,
+
+  # Jaringan PostgreSQL, MySQL, dan Admin API.
+  capability net_bind_service,
+  network inet stream,
+  network inet6 stream,
+
+  # Konfigurasi, sertifikat TLS, dan master key. Master key sebaiknya berada
+  # di path khusus dengan izin 0400; profil ini hanya mengizinkan baca.
+  /etc/icoriadb/ r,
+  /etc/icoriadb/** r,
+
+  # Data, WAL, manifest, SSTable, blob, dan file LOCK.
+  /var/lib/icoriadb/ r,
+  /var/lib/icoriadb/** rw,
+
+  # Log dan socket runtime.
+  /var/log/icoriadb/ rw,
+  /var/log/icoriadb/** rw,
+  /run/icoriadb/ rw,
+  /run/icoriadb/** rw,
+
+  # File sementara yang mungkin dipakai engine/OS.
+  /tmp/ rw,
+  /tmp/** rw,
+
+  # Tolak akses rahasia sistem yang tidak relevan.
+  deny /etc/shadow r,
+  deny /etc/gshadow r,
+}
