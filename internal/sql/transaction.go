@@ -40,6 +40,7 @@ type sessionTxn struct {
 	ddlState    *catalogState
 	ddlBaseVer  uint64
 	ddlKeys     map[string]struct{}
+	ssi         *ssiReadSet
 
 	limits       txn.TransactionLimits
 	idleTimeout  time.Duration
@@ -143,7 +144,7 @@ func resolveTransactionMode(mode TransactionMode, currentIsolation txn.Isolation
 		case IsolationRepeatableRead:
 			isolation = txn.RepeatableRead
 		case IsolationSerializable:
-			return 0, false, errs.New("IC3012", "level isolasi SERIALIZABLE belum didukung", nil)
+			isolation = txn.Serializable
 		default:
 			return 0, false, errs.New("IC3010", "level isolasi tidak dikenal", nil)
 		}
@@ -161,15 +162,16 @@ func (s *Session) beginSessionTxn(isolation txn.IsolationLevel, readOnly, implic
 	if isolation == 0 {
 		isolation = txn.ReadCommitted
 	}
-	if isolation == txn.Serializable {
-		return nil, errs.New("IC3012", "level isolasi SERIALIZABLE belum didukung", nil)
-	}
 	owner := s.catalog.newLockOwner()
 	wl := newWriteLocks(s.catalog, owner)
 	wl.isolation = isolation
 	s.catalog.mu.Lock()
 	baseCatalog := s.catalog.state.clone()
 	s.catalog.mu.Unlock()
+	var ssiRead *ssiReadSet
+	if isolation == txn.Serializable {
+		ssiRead = s.catalog.commits.newSSIReadSet(0)
+	}
 	now := s.txnNow()
 	tx := &sessionTxn{
 		status:       txnStatusActive,
@@ -180,6 +182,7 @@ func (s *Session) beginSessionTxn(isolation txn.IsolationLevel, readOnly, implic
 		wlocks:       wl,
 		settings:     cloneSettings(s.runtime.settings),
 		baseCatalog:  baseCatalog,
+		ssi:          ssiRead,
 		limits:       s.txnConfig.Limits,
 		idleTimeout:  s.txnConfig.IdleTimeout,
 		startedAt:    now,
@@ -215,7 +218,30 @@ func (s *Session) commitSessionTxn(ctx context.Context) error {
 	if tx == nil {
 		return nil
 	}
-	if tx.store == nil || (len(tx.store.writes) == 0) {
+	commits := s.catalog.commits
+	readOnly := tx.store == nil || len(tx.store.writes) == 0
+	if readOnly && tx.isolation == txn.Serializable && tx.ssi != nil {
+		readSeq := uint64(0)
+		if tx.store != nil {
+			readSeq = tx.store.readSeq()
+		}
+		if readSeq < tx.wlocks.readSeq {
+			readSeq = tx.wlocks.readSeq
+		}
+		if err := commits.begin(func() (uint64, error) { return readSeq, nil }); err != nil {
+			s.finishSessionTxn(true)
+			return err
+		}
+		err := commits.commitSerializableReadOnly(readSeq, tx.ssi)
+		commits.end(readSeq)
+		if err != nil {
+			s.finishSessionTxn(true)
+			return err
+		}
+		s.finishSessionTxn(false)
+		return nil
+	}
+	if readOnly {
 		s.finishSessionTxn(false)
 		return nil
 	}
@@ -224,12 +250,15 @@ func (s *Session) commitSessionTxn(ctx context.Context) error {
 	if readSeq < tx.wlocks.readSeq {
 		readSeq = tx.wlocks.readSeq
 	}
-	commits := s.catalog.commits
 	if err := commits.begin(func() (uint64, error) { return readSeq, nil }); err != nil {
 		s.finishSessionTxn(true)
 		return err
 	}
-	err := commits.commitWithLocksExempt(ctx, s.store, readSeq, puts, deletes, tx.wlocks.recordKeys(), tx.wlocks.conflictKeys(), tx.ddlKeys)
+	_, err := commits.commitWithLocksExempt(
+		ctx, s.store, readSeq, puts, deletes,
+		tx.wlocks.recordKeys(), tx.wlocks.conflictKeys(), tx.ddlKeys,
+		tx.ssi, tx.isolation == txn.Serializable,
+	)
 	commits.end(readSeq)
 	if err != nil {
 		s.finishSessionTxn(true)
@@ -347,6 +376,12 @@ func (s *Session) openTxnStatementView(tx *sessionTxn) (cat *Catalog, st *TxnSto
 		s.configureTxnStore(st)
 		applyTxnCatalogOverlay(tx, cat)
 		seq = t.readSeq()
+		if tx.ssi != nil {
+			if tx.ssi.startSeq == 0 {
+				tx.ssi.startSeq = seq
+			}
+			st.reads = tx.ssi
+		}
 		return nil
 	}
 	if tx.store == nil {
@@ -360,15 +395,18 @@ func (s *Session) openTxnStatementView(tx *sessionTxn) (cat *Catalog, st *TxnSto
 		}
 		tx.cat = cat
 		tx.store = st
-		if tx.isolation == txn.RepeatableRead {
+		if tx.isolation == txn.RepeatableRead || tx.isolation == txn.Serializable {
 			tx.commitSeq = seq
 			tx.commitHeld = true
 			return cat, st, seq, false, nil
 		}
 		return cat, st, seq, true, nil
 	}
-	if tx.isolation == txn.RepeatableRead {
+	if tx.isolation == txn.RepeatableRead || tx.isolation == txn.Serializable {
 		applyTxnCatalogOverlay(tx, tx.cat)
+		if tx.ssi != nil && tx.store != nil {
+			tx.store.reads = tx.ssi
+		}
 		return tx.cat, tx.store, tx.store.readSeq(), false, nil
 	}
 	if err := commits.begin(func() (uint64, error) {

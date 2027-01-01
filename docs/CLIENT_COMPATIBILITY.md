@@ -28,11 +28,12 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 | pg (Ruby), PDO_pgsql (PHP) | L2 | ⏳ | |
 
 Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint
-`SAVEPOINT`/`ROLLBACK TO`/`RELEASE`, DDL transaksional, status
-`ReadyForQuery` `I`/`T`/`E`, `SET TRANSACTION`, `SHOW transaction_isolation`,
-serta timeout idle/umur transaksi) tersedia di wire protocol PostgreSQL;
-matriks di atas belum diperbarui dengan uji transaksi/savepoint/migrasi
-klien nyata pada tahap 3–5 RFC 0005.
+`SAVEPOINT`/`ROLLBACK TO`/`RELEASE`, DDL transaksional, isolasi
+`SERIALIZABLE` dengan SSI, status `ReadyForQuery` `I`/`T`/`E`,
+`SET TRANSACTION`, `SHOW transaction_isolation`, serta timeout idle/umur
+transaksi) tersedia di wire protocol PostgreSQL; matriks di atas belum
+diperbarui dengan uji transaksi/savepoint/migrasi klien nyata pada tahap 3–6
+RFC 0005.
 
 ## Driver MySQL
 | Klien | Target | Status | Catatan |

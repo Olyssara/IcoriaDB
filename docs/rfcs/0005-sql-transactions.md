@@ -1,10 +1,10 @@
 # RFC 0005: Transaksi SQL di Atas Engine Durabel
 
-- **Status:** Diterima; tahap 0–5 selesai, tahap 6 serta integrasi on-disk lanjutan belum diimplementasikan
+- **Status:** Diterima; tahap 0–6 selesai, integrasi on-disk lanjutan/spill belum diimplementasikan
 - **Penulis:** dibantu AI; menunggu maintainer
 - **Tanggal:** 2026-12-27
 - **Area:** sql / engine / protokol
-- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3); ADR-0053 (tahap 4); ADR-0054 (tahap 5)
+- **Issue/PR terkait:** #74 (serialisasi penulis sementara, ADR-0047); ADR-0050 (tahap 0–1); ADR-0051 (tahap 2); ADR-0052 (tahap 3); ADR-0053 (tahap 4); ADR-0054 (tahap 5); ADR-0055 (tahap 6)
 
 ## 1. Ringkasan
 
@@ -159,7 +159,7 @@ Alokator rowid dipindah dari `Session` ke tingkat database dan memesan ID per bl
 ### 4.14 Implementasi tahap 3
 
 - `Session` menyimpan state transaksi `sessionTxn`: status `I`/`T`/`E`, level isolasi, mode read-only, penanda implisit, pemilik kunci, write set `TxnStore`, salinan pengaturan sesi, serta kunci tulis `writeLocks`. Commit memakai `Catalog.commits` dan `commitMu` yang sama dengan tahap 2; rollback melepas write set, kunci, dan snapshot tanpa menulis apa pun.
-- `READ COMMITTED` membuka snapshot baru per pernyataan sambil mempertahankan write set dan kunci; `REPEATABLE READ` menahan snapshot pertama sampai transaksi selesai. `READ UNCOMMITTED` dipetakan ke `READ COMMITTED`, sedangkan `SERIALIZABLE` ditolak `0A000` sampai tahap 6. DML, `COPY FROM`, dan `SELECT ... FOR UPDATE/SHARE` di dalam transaksi memakai `Catalog.locks` dan tetap mengikuti retry/deadlock tahap 2.
+- `READ COMMITTED` membuka snapshot baru per pernyataan sambil mempertahankan write set dan kunci; `REPEATABLE READ` dan `SERIALIZABLE` menahan snapshot pertama sampai transaksi selesai. `READ UNCOMMITTED` dipetakan ke `READ COMMITTED`; `SERIALIZABLE` diaktifkan dengan SSI pada tahap 6. DML, `COPY FROM`, dan `SELECT ... FOR UPDATE/SHARE` di dalam transaksi memakai `Catalog.locks` dan tetap mengikuti retry/deadlock tahap 2.
 - Status `E` hanya menerima `ROLLBACK`, `ROLLBACK TO`, dan `COMMIT`; `COMMIT` pada status `E` melakukan rollback dengan tag `ROLLBACK`, pernyataan lain ditolak `25P02`. `BEGIN` di dalam transaksi menghasilkan peringatan `25001` lewat `NoticeResponse`; `COMMIT`/`ROLLBACK` di luar transaksi menghasilkan peringatan `25P01`. Keduanya tidak mengubah status transaksi.
 - Simple Query multi-pernyataan dan rangkaian Extended Query sampai `Sync` menjadi satu transaksi implisit. Error di dalamnya me-rollback seluruh pernyataan dalam rangkaian dan mengembalikan `ReadyForQuery` `I`; transaksi eksplisit yang gagal tetap memegang status `E`. `Sync` meng-commit transaksi implisit dan menutup portal; prepared statement tetap ada. `SET` di dalam transaksi dipulihkan oleh rollback dan wire mengirim ulang `ParameterStatus` yang berubah.
 - DDL implisit satu pernyataan ditunda sampai commit implisit; DDL di dalam transaksi implisit multi-pernyataan atau setelah pernyataan lain sebelum `Sync` ditolak `0A000` agar tidak ada perubahan parsial. DDL di dalam transaksi eksplisit tetap ditolak `0A000` sampai tahap 5. `SET TRANSACTION` hanya dapat mengubah mode sebelum pernyataan pertama (`25001`/`IC2010` setelahnya), dan `SHOW transaction_isolation` melaporkan mode aktif.
@@ -255,6 +255,20 @@ Tahap 5 diimplementasikan tanpa mengubah format on-disk:
 Uji mencakup commit/rollback DDL, DDL+DML kedua urutan, backfill indeks,
 savepoint DDL, kegagalan DDL, reopen, `REPEATABLE READ`, batas byte,
 Describe, jalur wire, dan crash SIGKILL setelah commit batch DDL+DML.
+
+### 4.17 Implementasi tahap 6
+
+Tahap 6 mengaktifkan `SERIALIZABLE` SQL dengan implementasi SSI native di lapisan SQL, bukan memakai `txn.Manager` yang terikat `mvcc.Store` in-memory:
+
+- `TxnStore` memiliki sink `ssiReadSet`. `Get` mencatat kunci yang dibaca (termasuk `found=false`), sedangkan `ScanPrefix`/`ScanRange` mencatat rentang setengah-terbuka. Pembacaan yang dilayani write set lokal tidak dicatat sebagai pembacaan snapshot.
+- `sessionTxn` menyimpan `ssiReadSet`; transaksi Serializable memakai jalur snapshot tetap seperti `REPEATABLE READ` sehingga snapshot tidak berpindah antar-pernyataan.
+- Graf SSI disimpan pada `committer` dan seluruh pemeriksaan siklus berjalan di bawah `committer.mu`, bersamaan dengan validasi commit dan apply batch. Algoritma tepi rw/wr/ww, deteksi siklus, dan pruning diport dari `internal/txn/ssi.go` dengan timestamp diganti commit `seq`.
+- Commit transaksi tulis menjalankan pemeriksaan siklus sebelum `ApplySeq`. Commit seq belum tersedia sebelum apply, sehingga kandidat memakai seq sentinel maksimum yang ekuivalen dengan seq baru untuk pemeriksaan tepi; setelah apply, record disimpan dengan seq asli. Transaksi read-only divalidasi dengan commit seq 0 tanpa batch KV.
+- Semua transaksi SQL yang commit menambahkan record write-only (read set kosong) ke graf. Ini menutup anomali predikat antara pembaca Serializable dan penulis RC/RR tanpa mengubah isolasi penulis tersebut.
+- Savepoint menyimpan dan memulihkan read set SSI bersama write set, pengaturan, kunci, dan state katalog.
+- Error siklus memakai `txn.ErrSerializationFailure` yang sudah dipetakan `IC2001`/`40001`; transaksi gagal di-rollback oleh jalur commit yang ada.
+
+Cakupan ini tidak mengubah format on-disk, WAL, atau manifest. Record SSI tetap advisory dan hanya di memori; setelah restart tidak ada transaksi SQL yang bertahan.
 
 ## 5. Alternatif
 

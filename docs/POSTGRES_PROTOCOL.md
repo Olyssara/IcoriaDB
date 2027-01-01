@@ -6,7 +6,7 @@ CancelRequest, autentikasi SCRAM-SHA-256/SCRAM-SHA-256-PLUS) dan **query
 layer** (Simple Query, Extended Query Parse/Bind/Describe/Execute/Close/
 Flush/Sync, pipelining, COPY IN/OUT, serta format parameter dan hasil
 teks/biner), **pemetaan SQLSTATE**, serta listener TLS 1.3 hybrid opsional.
-Transaksi SQL eksplisit/implisit, savepoint SQL, dan DDL transaksional tersedia (RFC 0005 tahap 3–5); CancelRequest nyata dan portal cursor belum tersedia.
+Transaksi SQL eksplisit/implisit, savepoint SQL, DDL transaksional, dan `SERIALIZABLE` SSI tersedia (RFC 0005 tahap 3–6); CancelRequest nyata dan portal cursor belum tersedia.
 
 ## 1. Framing pesan
 
@@ -311,8 +311,8 @@ menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
 ### Transaksi SQL dan ReadyForQuery
 
 - Perintah yang dikenali: `BEGIN`/`START TRANSACTION` dengan `ISOLATION LEVEL`
-  (`READ COMMITTED`, `READ UNCOMMITTED`, `REPEATABLE READ`; `SERIALIZABLE`
-  ditolak `0A000`) serta `READ ONLY`/`READ WRITE`, `COMMIT`/`END`,
+  (`READ COMMITTED`, `READ UNCOMMITTED`, `REPEATABLE READ`, dan
+  `SERIALIZABLE` dengan SSI SQL) serta `READ ONLY`/`READ WRITE`, `COMMIT`/`END`,
   `ROLLBACK`/`ABORT`, `SAVEPOINT`, `ROLLBACK TO SAVEPOINT`,
   `RELEASE SAVEPOINT`, `SET TRANSACTION`, dan `SHOW transaction_isolation`.
   Savepoint mengirim `CommandComplete` dengan tag `SAVEPOINT`, `ROLLBACK`,

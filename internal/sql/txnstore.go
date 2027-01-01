@@ -45,6 +45,7 @@ type TxnStore struct {
 	maxWrites  int
 	maxBytes   int64
 	writeBytes int64
+	reads      *ssiReadSet
 }
 
 // setLimits memasang batas write set transaksi. Nol berarti tanpa batas.
@@ -136,10 +137,20 @@ func (t *TxnStore) Get(key []byte) ([]byte, bool, error) {
 		}
 		return append([]byte(nil), w.value...), true, nil
 	}
+	var (
+		value []byte
+		found bool
+		err   error
+	)
 	if t.view != nil {
-		return t.view.Get(key)
+		value, found, err = t.view.Get(key)
+	} else {
+		value, found, err = t.base.Get(key)
 	}
-	return t.base.Get(key)
+	if err == nil && t.reads != nil {
+		t.reads.recordKey(key)
+	}
+	return value, found, err
 }
 
 // Apply menambahkan puts lalu deletes ke write set. Kunci dan nilai
@@ -249,6 +260,9 @@ func (t *TxnStore) ScanPrefix(ctx context.Context, prefix []byte, fn func(key, v
 			return errs.New("IC3012", "store tidak mendukung scan rentang", nil)
 		}
 	}
+	if t.reads != nil {
+		t.reads.recordRange(prefix, PrefixEnd(prefix))
+	}
 	return t.merge(ctx, t.localKeys(prefix, PrefixEnd(prefix)), fn, func(fn scanFunc) error {
 		return scanner.ScanPrefix(ctx, prefix, fn)
 	})
@@ -262,6 +276,9 @@ func (t *TxnStore) ScanRange(ctx context.Context, lower, upper []byte, fn func(k
 		if scanner, ok = t.base.(RangeScanner); !ok {
 			return errs.New("IC3012", "store tidak mendukung range scan", nil)
 		}
+	}
+	if t.reads != nil {
+		t.reads.recordRange(lower, upper)
 	}
 	return t.merge(ctx, t.localKeys(lower, upper), fn, func(fn scanFunc) error {
 		return scanner.ScanRange(ctx, lower, upper, fn)

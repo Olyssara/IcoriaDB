@@ -688,3 +688,17 @@ wire, `-race`, dan crash SIGKILL setelah batch DDL+DML. Lihat
 [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md),
 [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md), dan
 [TESTING_QUALITY.md](TESTING_QUALITY.md).
+
+## ADR-0055: SSI SQL native untuk `SERIALIZABLE` tahap 6
+
+**Diterima.** `SERIALIZABLE` SQL diaktifkan dengan graf *Serializable Snapshot Isolation* native pada lapisan SQL, bukan dengan menjalankan `txn.Manager` produksi. `txn.Manager` tetap menjadi implementasi referensi yang terikat `mvcc.Store` in-memory; jalur SQL produksi memakai `TxnStore`, `committer`, `LockManager`, dan batch `kv.DB` yang sudah durable. Menyatukan keduanya akan membuat dua sumber kebenaran dan membutuhkan refactor commit yang lebih besar.
+
+Read set dikumpulkan melalui satu titik masuk, yaitu `TxnStore`: `Get` mencatat kunci snapshot yang dibaca (termasuk kunci tidak ditemukan), dan `ScanPrefix`/`ScanRange` mencatat rentang predikat. Pembacaan dari write set lokal tidak dicatat. `sessionTxn` memiliki `ssiReadSet`; transaksi Serializable memakai snapshot tetap seperti Repeatable Read. Savepoint menyimpan dan memulihkan salinan read set sehingga `ROLLBACK TO SAVEPOINT` juga membatalkan dependensi yang berasal dari pembacaan setelah savepoint.
+
+Graf SSI disimpan di `committer` dan dilindungi `committer.mu`, sehingga pemeriksaan siklus, validasi konflik, apply batch, dan pencatatan record SSI berada dalam urutan kunci yang sama dengan commit SQL. Algoritma `readsKey`, overlap, tepi rw/wr/ww, DFS siklus, dan pruning diport dari `internal/txn/ssi.go` dengan `mvcc.Timestamp` diganti `uint64` commit seq engine. Commit seq asli baru diketahui setelah `ApplySeq`; untuk pemeriksaan sebelum apply, kandidat transaksi tulis memakai seq sentinel maksimum. Nilai ini ekuivalen dengan seq baru yang monoton lebih besar dari seluruh seq lama untuk semua predikat tepi. Setelah apply, record immutable memakai seq asli. Transaksi read-only memakai commit seq 0 dan tetap divalidasi karena anomali read-only dapat membentuk siklus.
+
+Keputusan cakupan: record write-only ditambahkan untuk seluruh transaksi SQL yang commit, termasuk Read Committed/Repeatable Read. Read set hanya dikumpulkan untuk transaksi Serializable, tetapi write set semua isolasi dicatat di graf. Dengan demikian pembaca Serializable dapat mendeteksi dependensi rw terhadap penulis RC/RR tanpa mengubah perilaku isolasi penulis tersebut. Ini sedikit memperbesar graf; pruning berbasis transaksi aktif dan reset saat tidak ada transaksi aktif menjaga memori tetap terbatas.
+
+Error siklus membungkus `txn.ErrSerializationFailure` dan dipetakan ke `IC2001` (`40001`) yang sudah dipakai jalur konflik SQL. Tidak ada perubahan format on-disk, WAL, manifest, dependency, atau protokol wire; SQLSTATE sudah benar. Record SSI bersifat advisory di memori dan hilang saat restart, sama seperti tabel commit terbaru.
+
+Bukti: `internal/sql/stage6_ssi_test.go` mencakup write skew dua urutan commit, anomali read-only, read-only tanpa tulis, pemulihan read set savepoint, unit graf, dan konkurensi increment dengan `-race`; `internal/wire/pg/transaction_test.go` mencakup penerimaan `BEGIN ... SERIALIZABLE`. Uji `internal/txn` yang sudah ada tetap menjadi referensi algoritma. Lihat [RFC 0005](rfcs/0005-sql-transactions.md), [TRANSACTIONS_MVCC.md](TRANSACTIONS_MVCC.md), [POSTGRES_PROTOCOL.md](POSTGRES_PROTOCOL.md), dan [TESTING_QUALITY.md](TESTING_QUALITY.md).
