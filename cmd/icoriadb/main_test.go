@@ -277,6 +277,7 @@ func TestCLI_startPolicy(t *testing.T) {
 		{"high-insecure", []string{"start", "--data", dataDir, "--profile", "high", "--insecure-no-encryption"}, 1, "IC7002"},
 		{"non-loopback", []string{"start", "--data", dataDir, "--listen", "0.0.0.0:5432", "--insecure-no-encryption"}, 1, "IC7002"},
 		{"listen-semua", []string{"start", "--data", dataDir, "--listen", ":5432", "--insecure-no-encryption"}, 1, "IC7002"},
+		{"mysql-non-loopback", []string{"start", "--data", dataDir, "--mysql-listen", ":3306", "--insecure-no-encryption"}, 1, "IC7002"},
 		{"loopback-warning", []string{"start", "--data", dataDir, "--listen", "127.0.0.1:5432", "--insecure-no-encryption"}, 1, "PERINGATAN"},
 		{"required-tanpa-key", []string{"start", "--data", dataDir}, 1, "IC7002"},
 		{"required-dengan-key", []string{"start", "--data", dataDir, "--key-file", keyPath}, 1, "password-file"},
