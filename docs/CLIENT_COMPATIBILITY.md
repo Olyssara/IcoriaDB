@@ -98,7 +98,9 @@ transaksi) tersedia di wire protocol PostgreSQL.
 
 ## Driver MySQL
 
-Adapter internal MySQL belum membuka port CLI. Urutan autentikasi:
+Setelah v0.5.0, `start --mysql-listen 127.0.0.1:3306` membuka port tambahan
+yang nonaktif secara default. Kedua protokol memakai akun dan sertifikat yang
+sama; pastikan SAN sertifikat mencakup alamat yang dipakai klien. Urutannya:
 HandshakeV10, SSLRequest, TLS 1.3, HandshakeResponse41,
 permintaan autentikasi penuh `caching_sha2_password`, password berakhiran
 NUL, lalu OK atau ERR. Klien harus memverifikasi sertifikat server. Opsi
@@ -107,7 +109,7 @@ hybrid mewajibkan X25519MLKEM768; MySQL tidak menyediakan SCRAM channel binding.
 Server selalu meminta autentikasi penuh dalam TLS dan memakai verifier SCRAM
 yang ada. Tidak ada cache password, autentikasi RSA tanpa TLS, fallback
 `mysql_native_password`, kompresi atau pemilihan database saat login.
-Batas muatan per paket 64 KiB termasuk byte
+Tenggat handshake 10 detik. Batas muatan per paket 64 KiB termasuk byte
 perintah atau terminator password. Paket masuk terlalu besar menutup koneksi.
 
 `COM_QUERY` menerima satu pernyataan autocommit: `SELECT` tanpa kunci,
@@ -120,7 +122,7 @@ prepared statement dan paket multi-pernyataan belum tersedia.
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
 | mysql CLI | L2 | ⏳ | |
-| go-sql-driver/mysql | L3 | ⚠️ sebagian | v1.11.0: `Connector.Connect` ke server uji lokal, TLS dengan verifikasi sertifikat, login valid diterima dan password salah ditolak. Belum menguji perintah. |
+| go-sql-driver/mysql | L3 | ⚠️ sebagian | v1.11.0: TLS dengan verifikasi sertifikat, login valid dan salah, ping, `CREATE TABLE`, `INSERT`, `RowsAffected`, duplikat 1062, `SELECT` dan pertukaran data UTF-8 dua arah dengan `psql`. |
 | mysql-connector-python, PyMySQL, mysqlclient | L2 | ⏳ | |
 | mysql2 (Node) | L3 | ⏳ | |
 | Connector/J (Java) | L3 | ⏳ | |
