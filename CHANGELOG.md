@@ -7,7 +7,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
-- Handshake MySQL v10 internal dengan TLS 1.3 dan autentikasi penuh `caching_sha2_password` (#83). Listener MySQL dan eksekusi perintah belum tersedia.
+- Handshake MySQL v10 dengan TLS 1.3 dan autentikasi penuh `caching_sha2_password` (#83).
+- Adapter internal MySQL mendukung `COM_PING`, `COM_QUIT` dan `COM_QUERY` autocommit (#99). Listener CLI menyusul.
 
 ## [0.5.0] - 2027-01-02
 
