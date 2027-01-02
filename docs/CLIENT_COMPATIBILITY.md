@@ -3,6 +3,7 @@
 Matriks driver, ORM, GUI, dan alat yang menjadi target. Status mencerminkan uji aktual pada versi tercatat; belum diuji bukan klaim kompatibilitas. Tabel diperbarui lewat PR.
 
 ## Tingkat uji
+
 | Level | Arti |
 |---|---|
 | L0 | Koneksi, TLS, autentikasi |
@@ -14,9 +15,10 @@ Matriks driver, ORM, GUI, dan alat yang menjadi target. Status mencerminkan uji 
 Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ sebagian (lihat catatan) · ❌ tidak didukung
 
 ## Driver PostgreSQL
+
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
-| psql | L2 | ⚠️ sebagian | TLS klasik, DDL/query, katalog via SQL, fungsi sesi, `SHOW`/`SET`, `\dt`, `\d`/`\d+ <tabel>` (termasuk daftar indeks, `CHECK`, foreign key, dan referensi balik), `\di`, `\l`, `\du`, `\dn`, `\db`, serta `\ds`/`\dv`/`\dm` kosong lulus lewat rewrite katalog terbatas; trigger dan objek lain belum ditampilkan, hybrid ditolak build klien lokal |
+| psql | L2 | ⚠️ sebagian | 17.12: TLS klasik, DDL/query, `\dt`, `\d`/`\d+ <tabel>` (indeks, `CHECK`, foreign key dan referensi balik), `\di`, `\l`, `\du`, `\dn`, `\db`, `\dp`, `\df`, `\dT`, `\dL`, `\do`, `\dx`, `\dF`. Katalog terbatas; `\ds`, `\dv`, `\dm` tidak menemukan relasi. TLS hybrid belum diuji pada klien ini. |
 | pgx (Go) | L2 | ✅ | pgx v5.14.0; TLS `X25519MLKEM768`, `channel_binding=require`, metadata katalog lulus; probe sementara |
 | lib/pq (Go) | L2 | ✅ | v1.12.3, `database/sql`, L2 dan migrasi indeks |
 | psycopg 3 (Python) | L3 | ✅ | 3.2.6, L2, migrasi indeks dan COPY teks |
@@ -27,6 +29,14 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 | Npgsql (.NET) | L2 | ⏳ | |
 | sqlx / tokio-postgres (Rust) | L2 | ⏳ | |
 | pg (Ruby), PDO_pgsql (PHP) | L2 | ⏳ | |
+
+### Filter nama psql
+
+Pada psql 17.12, `\dt accounts`, `\dt public.*`, `\di entries_*` dan
+`\d audit.accounts` membatasi hasil menurut nama dan skema. `\d "Mixed"`
+mempertahankan kapitalisasi kolom dan indeks. Tanpa skema, hanya `public`
+yang terlihat. Pola ekspresi reguler umum belum didukung.
+`\dp` mengembalikan kolom hak akses dan kebijakan kosong; RBAC belum tersedia.
 
 ### Uji dasar lima driver
 
@@ -87,6 +97,7 @@ Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint
 transaksi) tersedia di wire protocol PostgreSQL.
 
 ## Driver MySQL
+
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
 | mysql CLI | L2 | ⏳ | |
@@ -99,6 +110,7 @@ transaksi) tersedia di wire protocol PostgreSQL.
 | mysql2 (Ruby) | L2 | ⏳ | |
 
 ## ORM dan query builder
+
 | Klien | Protokol | Target | Status |
 |---|---|---|---|
 | GORM, sqlc, Ent, Bun (Go) | PG/MySQL | L3 | ⏳ |
@@ -113,6 +125,7 @@ transaksi) tersedia di wire protocol PostgreSQL.
 | Diesel, SeaORM (Rust) | PG/MySQL | L2 | ⏳ |
 
 ## GUI dan BI
+
 | Alat | Target | Status | Catatan |
 |---|---|---|---|
 | DBeaver | L2 | ⏳ | Metadata via `information_schema` |
@@ -122,10 +135,11 @@ transaksi) tersedia di wire protocol PostgreSQL.
 | Metabase, Grafana, Superset | L2 | ⏳ | |
 
 ## Alat migrasi dan operasional
+
 | Alat | Status | Catatan |
 |---|---|---|
 | Flyway, Liquibase, golang-migrate, Atlas | ⏳ L3 | |
-| pgbench | ✅ L0 | pgbench 15.20; 5/5 transaksi smoke `SELECT 1`, bukan benchmark performa |
+| pgbench | ✅ L0 | 15.20: 5/5 `SELECT 1`. 17.12: 4 klien × 50 transaksi prepared `BEGIN; UPDATE accounts SET balance=balance+1 WHERE id=1; SELECT balance FROM accounts WHERE id=1; COMMIT;`, 0 gagal dan saldo 0 → 200. Skrip khusus, bukan beban TPC-B. |
 | sysbench | ⏳ | Belum diuji |
 | pgloader | ⏳ | Sumber PG/MySQL → IcoriaDB |
 | pg_dump / pg_restore | ❌ awal | Butuh katalog internal luas; pakai `icoriadb dump` |
@@ -135,11 +149,13 @@ transaksi) tersedia di wire protocol PostgreSQL.
 | pgBouncer/ProxySQL | ⚠️ | Tidak diperlukan, kompat pada mode sederhana |
 
 ## Cara menambah entri
+
 1. Tulis uji di `tests/compat/<klien>/` (jalankan terhadap container IcoriaDB).
 2. Catat versi klien minimum dan perilaku yang berbeda.
 3. Perbarui tabel ini lewat PR (CI dapat menghasilkan laporan).
 
 ## Kebijakan
+
 - Perilaku non-standar yang dibutuhkan klien populer boleh ditambahkan **di belakang flag kompatibilitas** bila tidak melanggar semantik SQL.
 - Ketidakcocokan dicatat di [SQL_DIALECT_DIFFERENCES](SQL_DIALECT_DIFFERENCES.md).
 - Rilis tidak diblokir klien L4, tetapi regresi L1-L3 pada klien prioritas memblokir rilis.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +87,24 @@ func (c *Conn) Serve(ctx context.Context, session *sql.Session) error {
 		},
 	})
 	session.SetSystemCatalog("information_schema.schemata", systemTable("schemata", []string{"catalog_name", "schema_name", "schema_owner"}))
+	session.SetSystemCatalog("pg_catalog.icoria_relations", sql.Table{
+		Name: sql.QualifiedName{"pg_catalog", "icoria_relations"},
+		Columns: []sql.Column{
+			{Name: "oid", Type: sql.TypeName{Name: "BIGINT"}},
+			{Name: "nspname", Type: sql.TypeName{Name: "TEXT"}},
+			{Name: "relname", Type: sql.TypeName{Name: "TEXT"}},
+		},
+	})
 	session.SetSystemCatalog("information_schema.tables", systemTable("tables", []string{"table_catalog", "table_schema", "table_name", "table_type", "is_insertable_into", "is_typed"}))
+	session.SetSystemCatalog("information_schema.views", systemTable("views", []string{
+		"table_catalog", "table_schema", "table_name", "view_definition", "check_option", "is_updatable", "is_insertable_into",
+	}))
+	session.SetSystemCatalog("information_schema.routines", systemTable("routines", []string{
+		"specific_catalog", "specific_schema", "specific_name", "routine_catalog", "routine_schema", "routine_name", "routine_type", "data_type",
+	}))
+	session.SetSystemCatalog("information_schema.triggers", systemTable("triggers", []string{
+		"trigger_catalog", "trigger_schema", "trigger_name", "event_manipulation", "event_object_catalog", "event_object_schema", "event_object_table", "action_statement", "action_orientation", "action_timing",
+	}))
 	session.SetSystemCatalog("information_schema.columns", systemTable("columns", []string{
 		"table_catalog", "table_schema", "table_name", "column_name", "ordinal_position", "column_default", "is_nullable", "data_type",
 		"character_maximum_length", "numeric_precision", "numeric_scale", "udt_catalog", "udt_schema", "udt_name", "is_identity", "is_generated",
@@ -459,32 +477,99 @@ func normalizeQueryError(err error) error {
 func rewritePSQLTableList(query string) string {
 	const compatible = `SELECT table_schema AS "Schema", table_name AS "Name", 'table' AS "Type", current_user AS "Owner"
 FROM information_schema.tables
-WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema'
-ORDER BY 1,2`
+WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema'`
 	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 	normalized := strings.Join(strings.Fields(trimmed), " ")
 	lower := strings.ToLower(normalized)
-	if strings.Contains(lower, "from pg_catalog.pg_class c") &&
-		strings.Contains(lower, "c.relkind in (") &&
-		strings.Contains(lower, "pg_catalog.pg_table_is_visible(c.oid)") {
+	if !strings.Contains(lower, "from pg_catalog.pg_class c") {
+		return query
+	}
+	visible := strings.Contains(lower, "pg_catalog.pg_table_is_visible(c.oid)")
+	if !visible && !strings.Contains(lower, "n.nspname operator(pg_catalog.~)") {
+		return query
+	}
+	filter, ok := psqlFilters(normalized)
+	if !ok {
+		return query
+	}
+	if strings.Contains(lower, "c.relkind in (") {
 		kinds := psqlRelKinds(lower)
 		if strings.Contains(kinds, "'r'") || strings.Contains(kinds, "'p'") {
-			return compatible
+			if strings.Contains(lower, "c.relacl") && strings.Contains(lower, "attacl") {
+				return `SELECT table_schema AS "Schema", table_name AS "Name", 'table' AS "Type", NULL AS "Access privileges", NULL AS "Column privileges", NULL AS "Policies" FROM information_schema.tables WHERE true` + filter.where("table_schema", "table_name") + " ORDER BY 1,2"
+			}
+			return compatible + filter.where("table_schema", "table_name") + "\nORDER BY 1,2"
 		}
-		if strings.Contains(kinds, "'i'") || strings.Contains(kinds, "'I'") {
-			return `SELECT schemaname AS "Schema", relname AS "Name", 'index' AS "Type", current_user AS "Owner", tablename AS "Table" FROM pg_catalog.icoria_index_detail ORDER BY 1,2`
+		if strings.Contains(kinds, "'i'") {
+			return `SELECT schemaname AS "Schema", relname AS "Name", 'index' AS "Type", current_user AS "Owner", tablename AS "Table" FROM pg_catalog.icoria_index_detail WHERE true` + filter.where("schemaname", "relname") + " ORDER BY 1,2"
 		}
 		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Type", NULL AS "Owner" WHERE false`
 	}
-	const relationPrefix = `SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname OPERATOR(pg_catalog.~) '`
-	const relationSuffix = `' COLLATE pg_catalog.default AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 2, 3`
-	if strings.HasPrefix(strings.ToLower(normalized), strings.ToLower(relationPrefix)) && strings.HasSuffix(strings.ToLower(normalized), strings.ToLower(relationSuffix)) {
-		pattern := normalized[len(relationPrefix) : len(normalized)-len(relationSuffix)]
-		if name, ok := psqlExactName(pattern); ok {
-			return `SELECT table_name AS oid, table_schema AS nspname, table_name AS relname FROM information_schema.tables WHERE table_name = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY 2, 3`
-		}
+	if strings.HasPrefix(lower, "select c.oid, n.nspname, c.relname from pg_catalog.pg_class c ") && strings.HasSuffix(lower, "order by 2, 3") {
+		return `SELECT oid, nspname, relname FROM pg_catalog.icoria_relations WHERE true` + filter.where("nspname", "relname") + " ORDER BY 2, 3"
 	}
 	return query
+}
+
+type psqlFilter [2]string
+
+func (f psqlFilter) where(schema, relation string) string {
+	var suffix string
+	for i, col := range []string{schema, relation} {
+		if f[i] != "" {
+			suffix += " AND " + col + f[i]
+		}
+	}
+	return suffix
+}
+
+// psqlFilters mengenali nama eksak dan awalan dari psql. Pola yang tidak
+// dikenali tidak boleh diam-diam memperluas hasil ke semua tabel.
+func psqlFilters(query string) (psqlFilter, bool) {
+	var predicates psqlFilter
+	matched := 0
+	for i, field := range []string{"n.nspname", "c.relname"} {
+		_, tail, found := strings.Cut(query, field+" OPERATOR(pg_catalog.~) '")
+		if !found {
+			continue
+		}
+		matched++
+		pattern, _, ok := strings.Cut(tail, "' COLLATE pg_catalog.default")
+		if !ok {
+			return psqlFilter{}, false
+		}
+		prefix := strings.HasSuffix(pattern, ".*)$")
+		if prefix {
+			pattern = strings.TrimSuffix(pattern, ".*)$") + ")$"
+		}
+		name, ok := psqlExactName(pattern)
+		if !ok || strings.ContainsAny(name, "'\\") {
+			return psqlFilter{}, false
+		}
+		predicates[i] = " = '" + name + "'"
+		if prefix {
+			escaped := strings.NewReplacer("_", `\_`, "%", `\%`).Replace(name)
+			predicates[i] = " LIKE '" + escaped + "%'"
+		}
+	}
+	if strings.Count(strings.ToLower(query), "operator(pg_catalog.~)") != matched {
+		return psqlFilter{}, false
+	}
+	if predicates[0] == "" {
+		predicates[0] = " = 'public'"
+	}
+	return predicates, true
+}
+
+// ID katalog tetap membedakan tabel bernama sama antar-skema. Nama teks
+// masih diterima untuk kueri deskripsi dari versi sebelumnya.
+func psqlDetail(name, schema, table string) string {
+	id, err := strconv.ParseInt(name, 10, 64)
+	if err != nil || id <= 0 {
+		return " WHERE " + table + " = '" + strings.ReplaceAll(name, "'", "''") + "'"
+	}
+	return " JOIN pg_catalog.icoria_relations r ON r.nspname = " + schema +
+		" AND r.relname = " + table + " WHERE r.oid = " + strconv.FormatInt(id, 10)
 }
 
 func psqlRelationName(query string) (string, bool) {
@@ -1261,7 +1346,7 @@ func rewritePSQLDescription(query string) (string, bool) {
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_attribute a") && strings.Contains(lower, "a.attnum > 0") {
 		if name, ok := psqlRelationName(lower); ok {
-			return `SELECT column_name AS attname, data_type AS format_type, column_default, (is_nullable = 'NO') AS attnotnull, NULL AS attcollation, '' AS attidentity, '' AS attgenerated, 'p' AS attstorage, '' AS attcompression, -1 AS attstattarget, '' AS col_description FROM information_schema.columns WHERE table_name = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY ordinal_position`, true
+			return `SELECT column_name AS attname, data_type AS format_type, column_default, (is_nullable = 'NO') AS attnotnull, NULL AS attcollation, '' AS attidentity, '' AS attgenerated, 'p' AS attstorage, '' AS attcompression, -1 AS attstattarget, '' AS col_description FROM information_schema.columns` + psqlDetail(name, "table_schema", "table_name") + ` ORDER BY ordinal_position`, true
 		}
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_database d") {
@@ -1275,6 +1360,12 @@ func rewritePSQLDescription(query string) (string, bool) {
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_tablespace") {
 		return `SELECT 'pg_default' AS "Name", current_user AS "Owner", NULL AS "Location"`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_extension e") && strings.Contains(lower, "e.extversion") && strings.Contains(lower, "e.extname") && strings.Contains(lower, "e.extnamespace") {
+		return `SELECT NULL AS "Name", NULL AS "Version", NULL AS "Schema", NULL AS "Description" WHERE false`, true
+	}
+	if strings.Contains(lower, "from pg_catalog.pg_ts_config c") && strings.Contains(lower, "pg_catalog.pg_ts_config_is_visible(") {
+		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Description" WHERE false`, true
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_proc p") {
 		return `SELECT NULL AS "Schema", NULL AS "Name", NULL AS "Result data type", NULL AS "Argument data types", NULL AS "Type" WHERE false`, true
@@ -1290,22 +1381,22 @@ func rewritePSQLDescription(query string) (string, bool) {
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_constraint") && strings.Contains(lower, "contype = 'c'") {
 		if name, ok := psqlRelationName(lower); ok {
-			return `SELECT conname, condef FROM pg_catalog.icoria_constraint_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'c' ORDER BY conname`, true
+			return `SELECT conname, condef FROM pg_catalog.icoria_constraint_detail` + psqlDetail(name, "schemaname", "tablename") + ` AND contype = 'c' ORDER BY conname`, true
 		}
 		return `SELECT NULL AS conname, NULL AS condef WHERE false`, true
 	}
 	if strings.Contains(lower, "from pg_catalog.pg_constraint") && strings.Contains(lower, "contype = 'f'") {
 		if strings.Contains(lower, "confrelid") && !strings.Contains(lower, "r.conrelid") {
 			if name, ok := psqlRelationName(lower); ok {
-				return `SELECT conname, tablename AS ontable, condef FROM pg_catalog.icoria_constraint_detail WHERE ontable = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'f' ORDER BY conname`, true
+				return `SELECT conname, tablename AS ontable, condef FROM pg_catalog.icoria_constraint_detail` + psqlDetail(name, "onschema", "ontable") + ` AND contype = 'f' ORDER BY conname`, true
 			}
 			return `SELECT NULL AS conname, NULL AS ontable, NULL AS condef WHERE false`, true
 		}
 		if name, ok := psqlRelationName(lower); ok {
 			if strings.Contains(lower, "sametable") {
-				return `SELECT true AS sametable, conname, condef, tablename AS ontable FROM pg_catalog.icoria_constraint_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'f' ORDER BY conname`, true
+				return `SELECT true AS sametable, conname, condef, tablename AS ontable FROM pg_catalog.icoria_constraint_detail` + psqlDetail(name, "schemaname", "tablename") + ` AND contype = 'f' ORDER BY conname`, true
 			}
-			return `SELECT conname, tablename AS ontable, condef FROM pg_catalog.icoria_constraint_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' AND contype = 'f' ORDER BY conname`, true
+			return `SELECT conname, tablename AS ontable, condef FROM pg_catalog.icoria_constraint_detail` + psqlDetail(name, "schemaname", "tablename") + ` AND contype = 'f' ORDER BY conname`, true
 		}
 		return `SELECT NULL AS conname, NULL AS ontable, NULL AS condef WHERE false`, true
 	}
@@ -1325,7 +1416,7 @@ func rewritePSQLDescription(query string) (string, bool) {
 	}
 	if strings.Contains(lower, "pg_catalog.pg_index i") && strings.Contains(lower, "i.indisprimary") {
 		if name, ok := psqlRelationName(lower); ok {
-			return `SELECT relname, indisprimary, indisunique, indisclustered, indisvalid, indexdef, constraintdef, contype, condeferrable, condeferred, indisreplident, reltablespace FROM pg_catalog.icoria_index_detail WHERE tablename = '` + strings.ReplaceAll(name, "'", "''") + `' ORDER BY indisprimary DESC, relname`, true
+			return `SELECT icoria_index_detail.relname, indisprimary, indisunique, indisclustered, indisvalid, indexdef, constraintdef, contype, condeferrable, condeferred, indisreplident, reltablespace FROM pg_catalog.icoria_index_detail` + psqlDetail(name, "schemaname", "tablename") + ` ORDER BY indisprimary DESC, icoria_index_detail.relname`, true
 		}
 		return `SELECT NULL AS relname, false AS indisprimary, false AS indisunique, false AS indisclustered, false AS indisvalid, NULL AS indexdef, NULL AS constraintdef, NULL AS contype, false AS condeferrable, false AS condeferred, false AS indisreplident, 0 AS reltablespace WHERE false`, true
 	}
@@ -1345,6 +1436,26 @@ func rewritePSQLDescription(query string) (string, bool) {
 }
 
 func rewritePSQLQuery(query string) string {
+	// Kueri introspeksi psql selalu SELECT tunggal. Jangan mengganti DML,
+	// paket multi-pernyataan atau teks katalog di dalam literal pengguna.
+	trimmed := strings.TrimSuffix(strings.TrimSpace(query), ";")
+	if len(trimmed) < 7 || !strings.EqualFold(trimmed[:6], "SELECT") ||
+		strings.Contains(trimmed, ";") || !strings.Contains(trimmed, "pg_catalog.") {
+		return query
+	}
+	lexer := sql.NewLexer(trimmed, sql.Postgres)
+	for {
+		token := lexer.Next()
+		if token.Type == sql.TokenEOF || token.Type == sql.TokenError {
+			return query
+		}
+		if token.IsKeyword("FROM") {
+			schema := lexer.Next()
+			if schema.Type == sql.TokenIdent && schema.Lit == "pg_catalog" && lexer.Next().IsPunct(".") {
+				break
+			}
+		}
+	}
 	query = rewritePSQLTableList(query)
 	if rewritten, ok := rewritePSQLDescription(query); ok {
 		return rewritten

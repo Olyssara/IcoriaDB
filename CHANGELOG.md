@@ -21,6 +21,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Fixed
 
+- Pencarian tabel `psql` membatasi hasil menurut skema, nama dan awalan. ID tabel menjaga kolom, indeks dan constraint tetap terpisah untuk nama yang sama di beberapa skema. Penyesuaian katalog tidak mengganti DML dan paket multi-pernyataan. Metadata view, routine dan trigger tersedia sebagai subset kosong.
+
 - `COPY` kini melihat tabel yang dibuat dalam transaksi yang sama sebelum commit. Sebelumnya `DescribeCopy` membaca katalog lama dan mengembalikan `42P01`. Uji psycopg 3, node-postgres dan pgjdbc mencakup impor dan ekspor 5.000 baris UTF-8.
 
 - PostgreSQL: `Flush` setelah error Extended Query kini mengirim `ErrorResponse` sebelum `Sync`, sehingga klien yang menunggu hasil Parse/Describe tidak macet. Perintah berikutnya tetap diabaikan sampai `Sync`. Uji regresi ada di `internal/wire/pg/query_test.go` dan `scripts/pg-python.py`.

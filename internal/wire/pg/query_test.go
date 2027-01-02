@@ -605,7 +605,7 @@ WHERE c.relkind IN ('r','p','')
 ORDER BY 1,2;`
 	want := `SELECT table_schema AS "Schema", table_name AS "Name", 'table' AS "Type", current_user AS "Owner"
 FROM information_schema.tables
-WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema'
+WHERE table_schema <> 'pg_catalog' AND table_schema <> 'information_schema' AND table_schema = 'public'
 ORDER BY 1,2`
 	if got := rewritePSQLTableList(query); got != want {
 		t.Fatalf("rewritePSQLTableList mismatch:\n%s", got)
@@ -625,7 +625,7 @@ FROM pg_catalog.pg_class c
 WHERE c.relname OPERATOR(pg_catalog.~) '^(items)$' COLLATE pg_catalog.default
   AND pg_catalog.pg_table_is_visible(c.oid)
 ORDER BY 2, 3`
-	wantRelation := `SELECT table_name AS oid, table_schema AS nspname, table_name AS relname FROM information_schema.tables WHERE table_name = 'items' ORDER BY 2, 3`
+	wantRelation := `SELECT oid, nspname, relname FROM pg_catalog.icoria_relations WHERE true AND nspname = 'public' AND relname = 'items' ORDER BY 2, 3`
 	if got := rewritePSQLTableList(relation); got != wantRelation {
 		t.Fatalf("lookup \u005cd tidak ditulis ulang:\n%s", got)
 	}
@@ -1702,6 +1702,7 @@ func FuzzQueryDecoder(f *testing.F) {
 	f.Add(byte(6), copyData[5:], "1.5", []byte{})
 	f.Add(byte(7), copyFail[5:], "batal", []byte{})
 	f.Add(byte(8), []byte{}, "", []byte{})
+	f.Add(byte(0), []byte("SELECT c.relname FROM pg_catalog.pg_class c WHERE c.relkind IN ('r') AND c.relname OPERATOR(pg_catalog.~) '^(nama_.*)$' COLLATE pg_catalog.default AND pg_catalog.pg_table_is_visible(c.oid)\x00"), "", []byte{})
 
 	f.Fuzz(func(t *testing.T, kind byte, payload []byte, numSrc string, numRaw []byte) {
 		if len(payload) > 4096 {
@@ -1716,7 +1717,11 @@ func FuzzQueryDecoder(f *testing.F) {
 		var err error
 		switch kind % 9 {
 		case 0:
-			_, err = DecodeQuery(payload)
+			var query string
+			query, err = DecodeQuery(payload)
+			if err == nil {
+				_ = rewritePSQLQuery(query)
+			}
 		case 1:
 			_, err = DecodeParse(payload)
 		case 2:

@@ -178,6 +178,15 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   untuk transaksi eksplisit yang gagal). Koneksi tetap dapat dipakai untuk
   query berikutnya setelah transaksi eksplisit di-`ROLLBACK`.
 
+### Introspeksi psql
+
+Penyesuaian kueri katalog dibatasi pada satu `SELECT`. Untuk `\d`, psql
+menerima ID tabel numerik dari `pg_catalog.icoria_relations`. Kolom, indeks
+dan constraint dicocokkan lewat ID serta pasangan skema dan nama tabel
+agar deskripsi dua tabel bernama sama tidak tercampur. `\dt`, `\di` dan
+`\d` menerima nama eksak atau awalan berakhiran `*`; skema baku `public`.
+Lihat [cakupan katalog](SYSTEM_CATALOG.md).
+
 ### Extended Query (`P`/`B`/`D`/`E`/`C`/`H`/`S`/`X`)
 
 Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
