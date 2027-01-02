@@ -74,6 +74,9 @@ sertifikat) dan mesin SCRAM di `internal/auth` (`RFC 5802`/`RFC 7677`):
   pengguna tak dikenal agar alur dan biaya PBKDF2 klien seragam.
 - Nama SASL di-escape `,`/`=` menjadi `=2C`/`=3D`; nonce klien/server adalah
   string printable tanpa koma, digabung dan dibatasi 512 byte.
+- Identitas dan verifier ditentukan oleh `user` pada StartupMessage. `n=`
+  kosong dan `n=*` adalah penanda klien PostgreSQL; nama lain wajib cocok.
+  Pesan asli tetap masuk dalam verifikasi proof SCRAM.
 - Server menolak atribut wajib `m=` yang tak diketahui, atribut ganda,
   `authzid` tak kosong, bukti (proof) bukan 32 byte, dan nonce/channel
   binding yang tidak cocok. Proof salah menghasilkan `IC5001`; urutan pesan

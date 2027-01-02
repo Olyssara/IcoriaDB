@@ -262,7 +262,9 @@ func (s *Server) Begin(mechanism string, initialResponse []byte) (string, error)
 	if err != nil || !utf8.ValidString(username) {
 		return "", errs.New("IC4001", "nama pengguna SCRAM tidak valid", nil)
 	}
-	if username != "" && s.opts.ExpectedUser != "" && username != s.opts.ExpectedUser {
+	// node-postgres memakai n=* seperti libpq memakai n= kosong. Verifier
+	// tetap milik user StartupMessage dan clientFirstBare tetap utuh.
+	if username != "" && username != "*" && s.opts.ExpectedUser != "" && username != s.opts.ExpectedUser {
 		return "", errs.New("IC5002", "nama pengguna SCRAM tidak cocok", nil)
 	}
 

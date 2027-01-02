@@ -21,6 +21,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Fixed
 
+- PostgreSQL: menerima penanda SCRAM `n=*` dari node-postgres dan pgjdbc dengan verifier pengguna startup. Inferensi tipe parameter melihat DDL transaksi saat Parse sehingga asyncpg dan lib/pq dapat memakai parameter integer sebelum commit.
+
 - Penulisan SQL konkuren dari beberapa sesi tidak lagi kehilangan update atau menerima primary key ganda, duplikat `UNIQUE`/indeks unik, atau pelanggaran foreign key tanpa error.
 
 ## [0.2.0] - 2026-12-29

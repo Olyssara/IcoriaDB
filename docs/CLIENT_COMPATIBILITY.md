@@ -18,22 +18,42 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 |---|---|---|---|
 | psql | L2 | ⚠️ sebagian | TLS klasik, DDL/query, katalog via SQL, fungsi sesi, `SHOW`/`SET`, `\dt`, `\d`/`\d+ <tabel>` (termasuk daftar indeks, `CHECK`, foreign key, dan referensi balik), `\di`, `\l`, `\du`, `\dn`, `\db`, serta `\ds`/`\dv`/`\dm` kosong lulus lewat rewrite katalog terbatas; trigger dan objek lain belum ditampilkan, hybrid ditolak build klien lokal |
 | pgx (Go) | L2 | ✅ | pgx v5.14.0; TLS `X25519MLKEM768`, `channel_binding=require`, metadata katalog lulus; probe sementara |
-| lib/pq (Go) | L2 | ⏳ | |
-| psycopg 3 / psycopg2 (Python) | L3 | ⏳ | |
-| asyncpg (Python) | L2 | ⏳ | Banyak pemakaian tipe biner |
-| node-postgres (`pg`) | L3 | ⏳ | |
-| pgjdbc (Java) | L3 | ⏳ | |
+| lib/pq (Go) | L2 | ⚠️ sebagian | v1.12.3, uji dasar melalui `database/sql` |
+| psycopg 3 (Python) | L3 | ⚠️ sebagian | 3.2.6, uji dasar dengan `prepare=True`, savepoint dan commit |
+| psycopg2 (Python) | L3 | ⏳ | |
+| asyncpg (Python) | L2 | ⚠️ sebagian | 0.30.0, uji dasar termasuk parameter biner |
+| node-postgres (`pg`) | L3 | ⚠️ sebagian | 8.23.1, uji dasar dan baca setelah restart |
+| pgjdbc (Java) | L3 | ⚠️ sebagian | 42.7.7, uji dasar dengan `PreparedStatement` |
 | Npgsql (.NET) | L2 | ⏳ | |
 | sqlx / tokio-postgres (Rust) | L2 | ⏳ | |
 | pg (Ruby), PDO_pgsql (PHP) | L2 | ⏳ | |
+
+### Uji dasar lima driver
+
+Uji manual lokal memakai TLS dengan sertifikat mandiri tanpa verifikasi
+identitas server, SCRAM dan `--require-pq` nonaktif. Setiap driver memakai
+satu koneksi dan menjalankan urutan berikut (sesuaikan placeholder driver):
+
+```sql
+BEGIN;
+CREATE TABLE probe (id INT PRIMARY KEY, v TEXT);
+INSERT INTO probe VALUES ($1, $2);       -- 1, 'old'
+UPDATE probe SET v = $2 WHERE id = $1;   -- 1, 'new'
+SELECT v FROM probe WHERE id = 1;        -- hasil 'new'
+DELETE FROM probe WHERE id = 1;
+ROLLBACK;
+```
+
+Pada uji terpisah, psycopg 3 melakukan `INSERT`, `SAVEPOINT`, `UPDATE`,
+`ROLLBACK TO` lalu `COMMIT`. Setelah restart normal, node-postgres membaca
+nilai sebelum `UPDATE`. Password salah dan pengguna tak dikenal ditolak
+dengan `28P01` pada node-postgres. Target L2/L3 masih perlu diuji.
 
 Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint
 `SAVEPOINT`/`ROLLBACK TO`/`RELEASE`, DDL transaksional, isolasi
 `SERIALIZABLE` dengan SSI, status `ReadyForQuery` `I`/`T`/`E`,
 `SET TRANSACTION`, `SHOW transaction_isolation`, serta timeout idle/umur
-transaksi) tersedia di wire protocol PostgreSQL; matriks di atas belum
-diperbarui dengan uji transaksi/savepoint/migrasi klien nyata pada tahap 3–6
-RFC 0005.
+transaksi) tersedia di wire protocol PostgreSQL.
 
 ## Driver MySQL
 | Klien | Target | Status | Catatan |
