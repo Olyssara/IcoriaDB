@@ -1092,6 +1092,29 @@ func TestQuery_extendedDMLDescribeNoDataInference(t *testing.T) {
 	assertReady(t, h.readMsg(), 'I')
 }
 
+func TestQuery_extendedError_flushSebelumSync(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	// asyncpg menunggu jawaban Parse/Describe sebelum memutuskan untuk Bind.
+	h.send(
+		qParse(t, "bad", "SELECT * FROM missing_table", nil),
+		qDescribe(t, 'S', "bad"),
+		EncodeFlush(),
+	)
+	if fields := h.readError(); fields['C'] != "42P01" {
+		t.Fatalf("error sebelum Sync = %+v", fields)
+	}
+	// Flush tidak boleh mengakhiri siklus atau mengaktifkan kembali Parse.
+	h.send(qParse(t, "ok", "SELECT 1", nil), EncodeSync())
+	assertReady(t, h.readMsg(), 'I')
+	h.send(qParse(t, "ok", "SELECT 1", nil), EncodeSync())
+	h.expect(MsgParseComplete)
+	assertReady(t, h.readMsg(), 'I')
+}
+
 func TestQuery_extendedErrorSkipSampaiSync(t *testing.T) {
 	session, cleanup := newPGTestSession(t)
 	defer cleanup()

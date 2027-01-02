@@ -347,8 +347,10 @@ menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
 ### Error recovery dan pipelining
 
 Kesalahan pada Extended Query menghasilkan `ErrorResponse` severity `ERROR`,
-lalu seluruh pesan berikutnya diabaikan kecuali `Sync` dan `Terminate`
-sampai `Sync` berikutnya. Error tersebut dibiarkan di buffer keluaran dan
+lalu seluruh pesan berikutnya diabaikan kecuali `Flush`, `Sync` dan `Terminate`
+sampai `Sync` berikutnya. `Flush` mengirim error tanpa mengakhiri siklus
+agar klien yang menunggu hasil Parse/Describe dapat mengirim `Sync`.
+Error tersebut dibiarkan di buffer keluaran dan
 baru di-flush pada `Sync`/`Flush` (atau saat buffer penuh), sehingga klien
 yang menulis batch pipelined (`Parse`+`Bind`+`Execute`+`Sync` atau beberapa
 `Execute` dalam satu tulis) tidak deadlock dengan pipe tak ber-buffer.

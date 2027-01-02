@@ -19,9 +19,9 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 | psql | L2 | ⚠️ sebagian | TLS klasik, DDL/query, katalog via SQL, fungsi sesi, `SHOW`/`SET`, `\dt`, `\d`/`\d+ <tabel>` (termasuk daftar indeks, `CHECK`, foreign key, dan referensi balik), `\di`, `\l`, `\du`, `\dn`, `\db`, serta `\ds`/`\dv`/`\dm` kosong lulus lewat rewrite katalog terbatas; trigger dan objek lain belum ditampilkan, hybrid ditolak build klien lokal |
 | pgx (Go) | L2 | ✅ | pgx v5.14.0; TLS `X25519MLKEM768`, `channel_binding=require`, metadata katalog lulus; probe sementara |
 | lib/pq (Go) | L2 | ⚠️ sebagian | v1.12.3, uji dasar melalui `database/sql` |
-| psycopg 3 (Python) | L3 | ⚠️ sebagian | 3.2.6, uji dasar dengan `prepare=True`, savepoint dan commit |
+| psycopg 3 (Python) | L3 | ⚠️ sebagian | 3.2.6, uji dasar, commit dan skenario L2 Python |
 | psycopg2 (Python) | L3 | ⏳ | |
-| asyncpg (Python) | L2 | ⚠️ sebagian | 0.30.0, uji dasar termasuk parameter biner |
+| asyncpg (Python) | L2 | ✅ | 0.30.0, uji dasar dan skenario L2 Python di bawah |
 | node-postgres (`pg`) | L3 | ⚠️ sebagian | 8.23.1, uji dasar dan baca setelah restart |
 | pgjdbc (Java) | L3 | ⚠️ sebagian | 42.7.7, uji dasar dengan `PreparedStatement` |
 | Npgsql (.NET) | L2 | ⏳ | |
@@ -47,7 +47,22 @@ ROLLBACK;
 Pada uji terpisah, psycopg 3 melakukan `INSERT`, `SAVEPOINT`, `UPDATE`,
 `ROLLBACK TO` lalu `COMMIT`. Setelah restart normal, node-postgres membaca
 nilai sebelum `UPDATE`. Password salah dan pengguna tak dikenal ditolak
-dengan `28P01` pada node-postgres. Target L2/L3 masih perlu diuji.
+dengan `28P01` pada node-postgres.
+
+### Skenario L2 Python
+
+Jalankan `python3 scripts/pg-python.py` dari akar repo dengan psycopg 3 dan
+asyncpg terpasang di lingkungan uji. Gunakan server khusus uji di `127.0.0.1`
+dengan TLS tanpa kewajiban hybrid. Siapkan `PGPORT`, `PGDATABASE`, `PGUSER`
+dan `PGPASSWORD` di lingkungan proses. Sertifikat server tidak diverifikasi.
+Gunakan database kosong agar nama `icoria_probe` dan `icoria_probe_missing`
+belum terpakai. Setiap driver membatalkan transaksi DDL di akhir uji.
+
+Kedua driver memeriksa metadata `information_schema.columns` dan
+`pg_catalog.pg_indexes` sebelum commit, nilai `UUID`, `NUMERIC`, `TIMESTAMP`
+dan `BYTEA`, serta SQLSTATE `23505`, `23502`, `42P01` dan `25P02`.
+Setiap kegagalan dipulihkan lewat `ROLLBACK TO` lalu nilai baris dibaca ulang.
+Uji ini belum mencakup migrasi skema atau bulk load.
 
 Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint
 `SAVEPOINT`/`ROLLBACK TO`/`RELEASE`, DDL transaksional, isolasi

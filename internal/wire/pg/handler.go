@@ -239,7 +239,9 @@ func (h *queryHandler) serve(ctx context.Context) error {
 		if err := h.consumeFatalError(); err != nil {
 			return err
 		}
-		if h.extendedError && msg.Type != MsgSync && msg.Type != MsgTerminate {
+		// Klien dapat menunggu hasil Parse/Describe sebelum mengirim Sync.
+		// Flush hanya mengirim keluaran; status gagal tetap aktif.
+		if h.extendedError && msg.Type != MsgFlush && msg.Type != MsgSync && msg.Type != MsgTerminate {
 			continue
 		}
 		switch msg.Type {
@@ -414,7 +416,7 @@ func (h *queryHandler) failExtended(err error) error {
 		return werr
 	}
 	// ErrorResponse disimpan di buffer keluaran dan baru di-flush pada Sync
-	// atau Flush. Pesan berikutnya diabaikan sampai Sync sesuai protokol
+	// atau Flush. Perintah berikutnya diabaikan sampai Sync sesuai protokol
 	// Extended Query, sehingga pipelining tidak memblokir klien yang masih
 	// menulis sisa batch.
 	h.extendedError = true
