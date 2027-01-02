@@ -124,7 +124,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [x] **Rilis 0.2** (server PostgreSQL awal + perbaikan flush ADR-0048) — changelog `0.2.0`, status README, tag `v0.2.0` di `edf0684`, dan [release v0.2.0](https://github.com/Olyssara/IcoriaDB/releases/tag/v0.2.0) terbit dengan 5 binary target + `SHA384SUMS`
 - [x] [Uji driver](docs/CLIENT_COMPATIBILITY.md) L2: lib/pq, asyncpg, psycopg 3, node-postgres dan pgjdbc (introspeksi, tipe lanjutan, SQLSTATE, savepoint). Skenario L3 migrasi indeks dan COPY teks 5.000 baris lulus pada psycopg 3, node-postgres dan pgjdbc. Uji Python tersedia di `scripts/pg-python.py`; driver lainnya diuji manual.
 - [x] Katalog psql 17.12: filter skema, nama dan awalan pada `\dt`, `\di` dan `\d`, deskripsi tabel bernama sama di skema berbeda, `\dx`, `\dF`, `\dp`, serta metadata kosong `information_schema.views/routines/triggers`. Cakupan dan batas di [matriks klien](docs/CLIENT_COMPATIBILITY.md).
-- [ ] **Rilis 0.5** — verifikasi gerbang kualitas, CI, review manusia, keputusan maintainer, tag dan artefak rilis. Katalog PostgreSQL penuh dan DDL view/routine/trigger tetap di luar subset.
+- [ ] **Rilis 0.5.0** — setelah CI dan review manusia, buat tag `v0.5.0` dari `main` dan verifikasi lima binary beserta `SHA384SUMS` pada GitHub Release. Katalog PostgreSQL penuh dan DDL view/routine/trigger tetap di luar subset.
 
 ## Fase 6: Protokol MySQL
 
