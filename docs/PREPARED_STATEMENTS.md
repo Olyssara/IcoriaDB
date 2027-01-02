@@ -2,10 +2,22 @@
 
 Dokumen ini menjelaskan prepared statement di `internal/sql` (lihat ADR-0031).
 Fitur ini tersedia lewat API Go `Session.Prepare`/`PreparedStatement.Execute`,
-pernyataan SQL `PREPARE`/`EXECUTE`/`DEALLOCATE`, dan wire protocol PostgreSQL
-Extended Query (`internal/wire/pg`, lihat ADR-0044).
+pernyataan SQL `PREPARE`/`EXECUTE`/`DEALLOCATE`, PostgreSQL Extended Query
+(`internal/wire/pg`, lihat ADR-0044) dan protokol biner MySQL.
 
 ## Parameter biner MySQL
+
+`COM_STMT_PREPARE` menerima satu `SELECT` tanpa kunci atau DML tanpa
+`RETURNING` dalam mode autocommit. Gunakan `?` sebagai parameter.
+Maksimal 64 statement per koneksi dan 1.024 parameter per statement.
+Hasil `COM_STMT_EXECUTE` memakai metadata `VAR_STRING`, header `0x00`,
+bitmap NULL dengan offset dua bit dan nilai berawalan panjang.
+
+`COM_STMT_SEND_LONG_DATA` menambahkan potongan per parameter hingga total
+1 MiB per koneksi. Setiap paket tetap dibatasi 64 KiB. Kesalahan pengiriman
+potongan dilaporkan saat eksekusi. Data sementara dilepas setelah eksekusi
+(termasuk gagal), `COM_STMT_RESET` atau `COM_STMT_CLOSE`. Reset mempertahankan
+ID dan tipe tersimpan; close menghapus statement tanpa balasan.
 
 Decoder `COM_STMT_EXECUTE` (#103) menerima bitmap NULL tanpa offset dan
 pasangan tipe/flag untuk setiap parameter. Tipe dapat dipakai ulang setelah

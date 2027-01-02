@@ -135,8 +135,9 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 - [ ] Alias tipe MySQL, `ON DUPLICATE KEY UPDATE`, `AUTO_INCREMENT`
 - [ ] Uji: mysql CLI, go-sql-driver, mysql-connector, Connector/J, sysbench
 
-Fase 6.3 (#103): decoder parameter biner mencakup bitmap NULL, pemakaian
-ulang tipe dan validasi panjang. Integrasi `COM_STMT_*` menyusul.
+Fase 6.3 (#103): `COM_STMT_PREPARE`, `EXECUTE`, `RESET`, `CLOSE` dan
+`SEND_LONG_DATA` terintegrasi untuk SELECT dan DML autocommit. Lihat
+[batas dan tipe](docs/PREPARED_STATEMENTS.md). Review dan CI masih diperlukan.
 
 ## Fase 7: Keamanan penuh
 
