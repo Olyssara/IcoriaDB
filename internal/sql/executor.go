@@ -344,11 +344,16 @@ func (s *Session) ExecuteSQL(ctx context.Context, src string, dialect Dialect) (
 // INSERT/UPDATE/DELETE, DDL CREATE/DROP, serta PREPARE/EXECUTE/DEALLOCATE.
 // Untuk pernyataan berparameter gunakan Session.Prepare atau EXECUTE SQL.
 func (s *Session) Execute(ctx context.Context, stmt Statement) (*Result, error) {
+	return s.ExecuteDialect(ctx, stmt, Postgres)
+}
+
+// ExecuteDialect mempertahankan dialek setelah adapter memeriksa AST.
+func (s *Session) ExecuteDialect(ctx context.Context, stmt Statement, dialect Dialect) (*Result, error) {
 	if s != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	res, err := s.executeStmt(ctx, stmt, nil, Postgres)
+	res, err := s.executeStmt(ctx, stmt, nil, dialect)
 	if err == nil {
 		err = s.checkSessionTxnTimeouts(s.txnNow())
 	}

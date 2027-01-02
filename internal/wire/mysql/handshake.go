@@ -49,7 +49,13 @@ func send(w io.Writer, seq byte, p []byte) error {
 	if n == 0 || n > maxPacket {
 		return errors.New("mysql: panjang paket salah")
 	}
-	frame := append([]byte{byte(n), byte(n >> 8), byte(n >> 16), seq}, p...)
+	return writeFrame(w, seq, append(make([]byte, 4, 4+n), p...))
+}
+
+// writeFrame memakai empat byte cadangan agar buffer baris dapat dipakai ulang.
+func writeFrame(w io.Writer, seq byte, frame []byte) error {
+	n := len(frame) - 4
+	frame[0], frame[1], frame[2], frame[3] = byte(n), byte(n>>8), byte(n>>16), seq
 	written, err := w.Write(frame)
 	if err != nil {
 		return fmt.Errorf("mysql: kirim paket: %w", err)

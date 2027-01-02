@@ -98,8 +98,8 @@ transaksi) tersedia di wire protocol PostgreSQL.
 
 ## Driver MySQL
 
-Fase 6.1 (#83) hanya mencakup handshake internal, tanpa listener CLI atau
-perintah SQL. Urutannya: HandshakeV10, SSLRequest, TLS 1.3, HandshakeResponse41,
+Adapter internal MySQL belum membuka port CLI. Urutan autentikasi:
+HandshakeV10, SSLRequest, TLS 1.3, HandshakeResponse41,
 permintaan autentikasi penuh `caching_sha2_password`, password berakhiran
 NUL, lalu OK atau ERR. Klien harus memverifikasi sertifikat server. Opsi
 hybrid mewajibkan X25519MLKEM768; MySQL tidak menyediakan SCRAM channel binding.
@@ -107,8 +107,15 @@ hybrid mewajibkan X25519MLKEM768; MySQL tidak menyediakan SCRAM channel binding.
 Server selalu meminta autentikasi penuh dalam TLS dan memakai verifier SCRAM
 yang ada. Tidak ada cache password, autentikasi RSA tanpa TLS, fallback
 `mysql_native_password`, kompresi atau pemilihan database saat login.
-Paket handshake dibatasi 64 KiB, termasuk terminator untuk paket password.
-Pemilik koneksi menetapkan tenggat dan menutup koneksi saat gagal.
+Batas muatan per paket 64 KiB termasuk byte
+perintah atau terminator password. Paket masuk terlalu besar menutup koneksi.
+
+`COM_QUERY` menerima satu pernyataan autocommit: `SELECT` tanpa kunci,
+`INSERT`/`UPDATE`/`DELETE` tanpa `RETURNING`, serta `CREATE`/`DROP` tabel
+dan indeks. Hasil memakai protokol teks dengan metadata `VAR_STRING`,
+boolean `0`/`1`, `NULL` terpisah dan batas 64 KiB per baris terenkode.
+`COM_PING` dan `COM_QUIT` tersedia. Transaksi eksplisit, `SET`, `SHOW`,
+prepared statement dan paket multi-pernyataan belum tersedia.
 
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
