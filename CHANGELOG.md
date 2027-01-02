@@ -7,6 +7,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Decoder parameter biner `COM_STMT_EXECUTE` MySQL (#103) dengan pemeriksaan panjang, bitmap NULL dan penggunaan ulang tipe.
 - Handshake MySQL v10 dengan TLS 1.3 dan autentikasi penuh `caching_sha2_password` (#83).
 - Adapter internal MySQL mendukung `COM_PING`, `COM_QUIT` dan `COM_QUERY` autocommit (#99). Listener CLI menyusul.
 

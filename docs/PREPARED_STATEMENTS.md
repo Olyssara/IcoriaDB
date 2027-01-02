@@ -5,6 +5,16 @@ Fitur ini tersedia lewat API Go `Session.Prepare`/`PreparedStatement.Execute`,
 pernyataan SQL `PREPARE`/`EXECUTE`/`DEALLOCATE`, dan wire protocol PostgreSQL
 Extended Query (`internal/wire/pg`, lihat ADR-0044).
 
+## Parameter biner MySQL
+
+Decoder `COM_STMT_EXECUTE` (#103) menerima bitmap NULL tanpa offset dan
+pasangan tipe/flag untuk setiap parameter. Tipe dapat dipakai ulang setelah
+paket valid. Nilai harus dikirim ulang setiap kali. Integer harus muat di
+`int64`. Nilai FLOAT dan DOUBLE dikonversi ke NUMERIC; NaN dan tak hingga
+ditolak. Parameter DECIMAL
+dibatasi 128 byte. String memakai UTF-8 dan BLOB memakai byte mentah.
+Tipe temporal biner, atribut kueri dan cursor belum didukung.
+
 ## API Go
 
 ```go
