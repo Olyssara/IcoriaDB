@@ -1,9 +1,90 @@
 package pg
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestQuery_psqlSkemaDanNama_identitasTabel(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+
+	simpleExecute(t, h, `CREATE TABLE "Mixed" (id INT PRIMARY KEY)`, "CREATE TABLE", 'I')
+	simpleExecute(t, h, `CREATE TABLE audit."Mixed" (lain TEXT)`, "CREATE TABLE", 'I')
+	const lookup = `SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c
+		LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname OPERATOR(pg_catalog.~) '^(Mixed)$' COLLATE pg_catalog.default AND `
+	for _, tc := range []struct{ predicate, schema, column string }{
+		{"pg_catalog.pg_table_is_visible(c.oid)", "public", "id"},
+		{"n.nspname OPERATOR(pg_catalog.~) '^(audit)$' COLLATE pg_catalog.default", "audit", "lain"},
+	} {
+		_, rows := runSimpleQueryRows(t, h, lookup+tc.predicate+" ORDER BY 2, 3")
+		if len(rows) != 1 || rows[0][1] != tc.schema || rows[0][2] != "Mixed" {
+			t.Fatalf("lookup %s: %v", tc.schema, rows)
+		}
+		oid := rows[0][0]
+		if _, err := strconv.ParseUint(oid, 10, 64); err != nil {
+			t.Fatal(err)
+		}
+		_, columns := runSimpleQueryRows(t, h, `SELECT a.attname FROM pg_catalog.pg_attribute a WHERE a.attrelid = '`+oid+`' AND a.attnum > 0`)
+		if len(columns) != 1 || columns[0][0] != tc.column {
+			t.Fatalf("kolom %s: %v", tc.schema, columns)
+		}
+	}
+}
+
+func TestQuery_psqlFilter_namaDanAwalan(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+	simpleExecute(t, h, "CREATE TABLE abc_1 (id INT PRIMARY KEY)", "CREATE TABLE", 'I')
+	simpleExecute(t, h, "CREATE TABLE abcx1 (id INT PRIMARY KEY)", "CREATE TABLE", 'I')
+	const list = `SELECT c.relname FROM pg_catalog.pg_class c WHERE c.relkind IN ('r','p','')
+		AND c.relname OPERATOR(pg_catalog.~) '^(abc_.*)$' COLLATE pg_catalog.default
+		AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 1,2`
+	_, rows := runSimpleQueryRows(t, h, list)
+	if len(rows) != 1 || rows[0][1] != "abc_1" {
+		t.Fatalf("filter awalan: %v", rows)
+	}
+	_, rows = runSimpleQueryRows(t, h, strings.Replace(list, "abc_.*", "absen", 1))
+	if len(rows) != 0 {
+		t.Fatalf("tabel tidak ada: %v", rows)
+	}
+	for _, query := range []string{
+		strings.Replace(list, "abc_.*", "[ab]", 1),
+		`SELECT 'from pg_catalog.pg_database d'`,
+		`INSERT INTO items VALUES (1, 'from pg_catalog.pg_proc p')`,
+		`SELECT * FROM pg_catalog.pg_database d; SELECT 1`,
+	} {
+		if got := rewritePSQLQuery(query); got != query {
+			t.Fatalf("kueri di luar subset diubah menjadi %s", got)
+		}
+	}
+}
+
+func TestQuery_psqlKatalogKosong_metadata(t *testing.T) {
+	session, cleanup := newPGTestSession(t)
+	defer cleanup()
+	h, _ := startQueryHarness(t, session)
+	defer h.stop()
+	for query, count := range map[string]int{
+		`SELECT table_schema, table_name FROM information_schema.views`:                 2,
+		`SELECT routine_name, routine_type FROM information_schema.routines`:            2,
+		`SELECT trigger_name, event_object_table FROM information_schema.triggers`:      2,
+		`SELECT e.extname, e.extversion, e.extnamespace FROM pg_catalog.pg_extension e`: 4,
+		`SELECT c.relacl, attacl FROM pg_catalog.pg_class c WHERE c.relkind IN ('r') AND c.relname OPERATOR(pg_catalog.~) '^(absen)$' COLLATE pg_catalog.default AND pg_catalog.pg_table_is_visible(c.oid)`: 6,
+		`SELECT c.cfgname FROM pg_catalog.pg_ts_config c WHERE pg_catalog.pg_ts_config_is_visible(c.oid)`:                                                                                                   3,
+	} {
+		fields, rows := runSimpleQueryRows(t, h, query)
+		if len(fields) != count || len(rows) != 0 {
+			t.Fatalf("%s: %d kolom, %d baris", query, len(fields), len(rows))
+		}
+	}
+}
 
 func TestQuery_psqlMetaDescriptions(t *testing.T) {
 	session, cleanup := newPGTestSession(t)

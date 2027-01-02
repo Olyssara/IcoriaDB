@@ -80,6 +80,42 @@ func itoaCopy(n int64) string {
 	return string(b[i:])
 }
 
+func TestDescribeCopy_ddlTransaksi_mengikutiSavepoint(t *testing.T) {
+	s, db := newDMLTestSession(t)
+	defer func() { _ = db.Close() }()
+	mustExecSQL(t, s, "BEGIN")
+	mustExecSQL(t, s, "SAVEPOINT sebelum")
+	mustExecSQL(t, s, "CREATE TABLE impor (id INT PRIMARY KEY, nama TEXT)")
+	stmts := []*CopyStmt{
+		mustCopyStmt(t, "COPY impor FROM STDIN"),
+		mustCopyStmt(t, "COPY impor TO STDOUT"),
+		mustCopyStmt(t, "COPY (SELECT id, nama FROM impor) TO STDOUT"),
+	}
+	for _, stmt := range stmts {
+		cols, err := s.DescribeCopy(stmt)
+		if err != nil || len(cols) != 2 || cols[0].Type.Kind != DataInt || cols[1].Type.Kind != DataText {
+			t.Fatalf("metadata COPY setelah CREATE: %+v, err=%v", cols, err)
+		}
+	}
+	ctx := context.Background()
+	if n, err := s.CopyFrom(ctx, stmts[0], []byte("1\tsatu\n")); err != nil || n != 1 {
+		t.Fatalf("CopyFrom: n=%d, err=%v", n, err)
+	}
+	for _, stmt := range stmts[1:] {
+		out, err := s.CopyTo(ctx, stmt)
+		if err != nil || len(out.Rows) != 1 || out.Rows[0][1].Text != "satu" {
+			t.Fatalf("CopyTo: %+v, err=%v", out, err)
+		}
+	}
+	mustExecSQL(t, s, "ROLLBACK TO sebelum")
+	for _, stmt := range stmts {
+		if _, err := s.DescribeCopy(stmt); !errs.Is(err, "IC3002") {
+			t.Fatalf("metadata COPY setelah ROLLBACK TO: %v", err)
+		}
+	}
+	mustExecSQL(t, s, "ROLLBACK")
+}
+
 func TestCopy_textFromAndTo(t *testing.T) {
 	s, db := newCopyTestSession(t)
 	defer func() { _ = db.Close() }()

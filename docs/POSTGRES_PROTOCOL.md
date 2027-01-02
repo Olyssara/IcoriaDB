@@ -74,6 +74,9 @@ sertifikat) dan mesin SCRAM di `internal/auth` (`RFC 5802`/`RFC 7677`):
   pengguna tak dikenal agar alur dan biaya PBKDF2 klien seragam.
 - Nama SASL di-escape `,`/`=` menjadi `=2C`/`=3D`; nonce klien/server adalah
   string printable tanpa koma, digabung dan dibatasi 512 byte.
+- Identitas dan verifier ditentukan oleh `user` pada StartupMessage. `n=`
+  kosong dan `n=*` adalah penanda klien PostgreSQL; nama lain wajib cocok.
+  Pesan asli tetap masuk dalam verifikasi proof SCRAM.
 - Server menolak atribut wajib `m=` yang tak diketahui, atribut ganda,
   `authzid` tak kosong, bukti (proof) bukan 32 byte, dan nonce/channel
   binding yang tidak cocok. Proof salah menghasilkan `IC5001`; urutan pesan
@@ -175,6 +178,15 @@ mengembalikan `IC4001` (SQLSTATE `08P01`).
   untuk transaksi eksplisit yang gagal). Koneksi tetap dapat dipakai untuk
   query berikutnya setelah transaksi eksplisit di-`ROLLBACK`.
 
+### Introspeksi psql
+
+Penyesuaian kueri katalog dibatasi pada satu `SELECT`. Untuk `\d`, psql
+menerima ID tabel numerik dari `pg_catalog.icoria_relations`. Kolom, indeks
+dan constraint dicocokkan lewat ID serta pasangan skema dan nama tabel
+agar deskripsi dua tabel bernama sama tidak tercampur. `\dt`, `\di` dan
+`\d` menerima nama eksak atau awalan berakhiran `*`; skema baku `public`.
+Lihat [cakupan katalog](SYSTEM_CATALOG.md).
+
 ### Extended Query (`P`/`B`/`D`/`E`/`C`/`H`/`S`/`X`)
 
 Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
@@ -228,6 +240,10 @@ Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
   `FATAL` `08P01`.
 
 ### COPY IN/OUT (`G`/`H`/`d`/`c`/`f`)
+
+`DescribeCopy` memakai katalog transaksi saat menentukan kolom. Tabel
+yang baru dibuat dapat langsung dipakai oleh `COPY` sebelum commit.
+`ROLLBACK TO` memulihkan skema yang terlihat saat savepoint dibuat.
 
 COPY hanya dilayani pada Simple Query; `Parse` untuk `*sql.CopyStmt` ditolak
 `IC3012` (`0A000`) sehingga Extended Query tidak dapat memulai COPY. Bentuk
@@ -344,8 +360,10 @@ menghasilkan `IC3010` (`22P02`) atau `IC3011` (`22003`).
 ### Error recovery dan pipelining
 
 Kesalahan pada Extended Query menghasilkan `ErrorResponse` severity `ERROR`,
-lalu seluruh pesan berikutnya diabaikan kecuali `Sync` dan `Terminate`
-sampai `Sync` berikutnya. Error tersebut dibiarkan di buffer keluaran dan
+lalu seluruh pesan berikutnya diabaikan kecuali `Flush`, `Sync` dan `Terminate`
+sampai `Sync` berikutnya. `Flush` mengirim error tanpa mengakhiri siklus
+agar klien yang menunggu hasil Parse/Describe dapat mengirim `Sync`.
+Error tersebut dibiarkan di buffer keluaran dan
 baru di-flush pada `Sync`/`Flush` (atau saat buffer penuh), sehingga klien
 yang menulis batch pipelined (`Parse`+`Bind`+`Execute`+`Sync` atau beberapa
 `Execute` dalam satu tulis) tidak deadlock dengan pipe tak ber-buffer.

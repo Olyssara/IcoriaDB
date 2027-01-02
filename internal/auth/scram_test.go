@@ -187,6 +187,27 @@ func TestSCRAM_roundtripNonPlusDanPlus(t *testing.T) {
 	})
 }
 
+func TestSCRAM_penandaBintang_tetapMemeriksaProof(t *testing.T) {
+	creds := testCredentials(t, "benar")
+	for _, tc := range []struct {
+		password string
+		valid    bool
+	}{{"benar", true}, {"salah", false}} {
+		s, err := NewServer(ServerOptions{Credentials: creds, ExpectedUser: "alice", Rand: env.NewRand(20)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := NewClient(ClientOptions{Username: "*", Password: tc.password, Rand: env.NewRand(21)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = completeSCRAM(t, s, c, false)
+		if (tc.valid && err != nil) || (!tc.valid && !errs.Is(err, "IC5001")) {
+			t.Fatalf("valid=%t: %v", tc.valid, err)
+		}
+	}
+}
+
 func TestSCRAM_penolakanKredensialDanChannelBinding(t *testing.T) {
 	creds := testCredentials(t, "benar")
 	cb := []byte("cb-server")

@@ -41,9 +41,8 @@ func (p *PreparedStatement) DescribeWithParameterTypes(paramTypes []ColumnType) 
 		}
 		types = paramTypes
 	}
-	return p.session.describeWithTxnCatalog(func(view *Session) ([]ResultColumn, error) {
-		return describeStatement(view, p.stmt, types)
-	})
+	defer p.session.useTxnCatalogForDescribe()()
+	return describeStatement(p.session, p.stmt, types)
 }
 
 // Describe mengembalikan metadata kolom hasil sebuah AST pernyataan tanpa
@@ -54,25 +53,20 @@ func (s *Session) Describe(stmt Statement) ([]ResultColumn, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	cols, err := s.describeWithTxnCatalog(func(view *Session) ([]ResultColumn, error) {
-		return view.describe(stmt)
-	})
+	defer s.useTxnCatalogForDescribe()()
+	cols, err := s.describe(stmt)
 	return cols, NormalizeError(err)
 }
 
-// describeWithTxnCatalog memakai katalog overlay transaksi selama deskripsi
-// statement. Katalog shared tidak diubah; penukaran pointer dilakukan saat
-// lock Session dipegang dan dipulihkan sebelum kembali.
-func (s *Session) describeWithTxnCatalog(fn func(*Session) ([]ResultColumn, error)) ([]ResultColumn, error) {
-	if s == nil {
-		return fn(s)
+// useTxnCatalogForDescribe memilih katalog transaksi selama inferensi dan
+// deskripsi. Pemanggil wajib memulihkannya sebelum melepas kunci Session.
+func (s *Session) useTxnCatalogForDescribe() func() {
+	if s == nil || s.txn == nil || s.txn.cat == nil {
+		return func() {}
 	}
 	original := s.catalog
-	if s.txn != nil && s.txn.cat != nil {
-		s.catalog = s.txn.cat
-	}
-	defer func() { s.catalog = original }()
-	return fn(s)
+	s.catalog = s.txn.cat
+	return func() { s.catalog = original }
 }
 
 func (s *Session) describe(stmt Statement) ([]ResultColumn, error) {
@@ -150,11 +144,18 @@ func (p *PreparedStatement) InferParameterTypes() []ColumnType {
 			out[i] = ct
 		}
 	}
+	if p.session != nil {
+		p.session.mu.Lock()
+		defer p.session.mu.Unlock()
+	}
+	// Parse dan Describe harus melihat DDL transaksi yang sama agar klien
+	// memilih enkoder Bind yang sesuai, termasuk sebelum COMMIT.
+	defer p.session.useTxnCatalogForDescribe()()
 	pi := &paramTypeInferrer{session: p.session, types: out}
 	switch st := p.stmt.(type) {
 	case *SelectStmt:
-		if p.session != nil {
-			if bindings, err := p.session.describeBindings(st.From); err == nil {
+		if pi.session != nil {
+			if bindings, err := pi.session.describeBindings(st.From); err == nil {
 				pi.bindings = bindings
 			}
 		}

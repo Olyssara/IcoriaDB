@@ -461,6 +461,24 @@ func (s *Session) SetSystemCatalog(name string, table Table) {
 		valid = map[string]DataType{"catalog_name": DataText, "schema_name": DataText, "schema_owner": DataText}
 	case "information_schema.tables":
 		valid = map[string]DataType{"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "table_type": DataText, "is_insertable_into": DataText, "is_typed": DataText}
+	case "pg_catalog.icoria_relations":
+		valid = map[string]DataType{"oid": DataInt, "nspname": DataText, "relname": DataText}
+	case "information_schema.views":
+		valid = map[string]DataType{
+			"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "view_definition": DataText,
+			"check_option": DataText, "is_updatable": DataText, "is_insertable_into": DataText,
+		}
+	case "information_schema.routines":
+		valid = map[string]DataType{
+			"specific_catalog": DataText, "specific_schema": DataText, "specific_name": DataText, "routine_catalog": DataText,
+			"routine_schema": DataText, "routine_name": DataText, "routine_type": DataText, "data_type": DataText,
+		}
+	case "information_schema.triggers":
+		valid = map[string]DataType{
+			"trigger_catalog": DataText, "trigger_schema": DataText, "trigger_name": DataText, "event_manipulation": DataText,
+			"event_object_catalog": DataText, "event_object_schema": DataText, "event_object_table": DataText,
+			"action_statement": DataText, "action_orientation": DataText, "action_timing": DataText,
+		}
 	case "information_schema.columns":
 		valid = map[string]DataType{"table_catalog": DataText, "table_schema": DataText, "table_name": DataText, "column_name": DataText, "ordinal_position": DataInt, "column_default": DataText, "is_nullable": DataText, "data_type": DataText, "character_maximum_length": DataInt, "numeric_precision": DataInt, "numeric_scale": DataInt, "udt_catalog": DataText, "udt_schema": DataText, "udt_name": DataText, "is_identity": DataText, "is_generated": DataText}
 	case "pg_catalog.pg_indexes":
@@ -523,9 +541,21 @@ func (s *Session) systemTableRows(name QualifiedName) [][]Value {
 	if !ok {
 		return nil
 	}
+	switch key {
+	case "information_schema.views", "information_schema.routines", "information_schema.triggers":
+		// Belum ada DDL untuk objek ini. Jangan menyalin katalog untuk hasil kosong.
+		return nil
+	}
 	tables := s.catalog.Tables()
 	values := make([]map[string]Value, 0)
 	switch key {
+	case "pg_catalog.icoria_relations":
+		for _, table := range tables {
+			values = append(values, map[string]Value{
+				"oid": NewIntValue(int64(table.ID)), "nspname": NewTextValue(table.Schema()),
+				"relname": NewTextValue(table.ObjectName()),
+			})
+		}
 	case "pg_catalog.pg_tables":
 		for _, table := range tables {
 			values = append(values, map[string]Value{

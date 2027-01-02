@@ -7,6 +7,29 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 )
 
+func TestInferParameterTypes_ddlTransaksi_mengikutiRollback(t *testing.T) {
+	s, db := newDMLTestSession(t)
+	defer func() { _ = db.Close() }()
+	mustExecSQL(t, s, "BEGIN")
+	mustExecSQL(t, s, "CREATE TABLE probe (id INT PRIMARY KEY, v TEXT)")
+	for _, query := range []string{
+		"INSERT INTO probe VALUES ($1, $2)",
+		"UPDATE probe SET v = $2 WHERE id = $1",
+		"SELECT v FROM probe WHERE id = $1 AND v = $2",
+		"DELETE FROM probe WHERE id = $1 AND v = $2",
+	} {
+		ps, err := s.Prepare(query, Postgres)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ps.InferParameterTypes(); len(got) != 2 || got[0].Kind != DataInt || got[1].Kind != DataText {
+			t.Fatalf("%s: tipe parameter %v", query, got)
+		}
+	}
+	mustExecSQL(t, s, "ROLLBACK")
+	assertSQLCode(t, s, "SELECT * FROM probe", "IC3002")
+}
+
 func TestDescribe_selectMetadataDanParameter(t *testing.T) {
 	s, db := newExecutorTestSession(t)
 	defer func() { _ = db.Close() }()
