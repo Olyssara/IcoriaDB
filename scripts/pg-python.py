@@ -70,6 +70,32 @@ async def scenario(query):
         await query("ROLLBACK")
 
 
+async def bulk_copy(conn):
+    # Data lebih besar dari buffer keluaran 64 KiB dan memuat UTF-8 multibita.
+    data = "".join(f"{i}\tbaris-{i}-é\n" for i in range(1, 5001)).encode()
+    await conn.execute("BEGIN")
+    try:
+        await conn.execute("CREATE TABLE icoria_bulk (id INT PRIMARY KEY, v TEXT)")
+        async with conn.cursor() as cur:
+            async with cur.copy("COPY icoria_bulk FROM STDIN") as copy:
+                await copy.write(data)
+            await cur.execute("SAVEPOINT sebelum_indeks")
+            await cur.execute("CREATE UNIQUE INDEX icoria_bulk_v ON icoria_bulk(v)")
+            await cur.execute("ROLLBACK TO sebelum_indeks")
+            await cur.execute("CREATE UNIQUE INDEX icoria_bulk_v ON icoria_bulk(v)")
+            await cur.execute("SELECT id FROM icoria_bulk WHERE v=%s", ("baris-5000-é",))
+            if await cur.fetchall() != [(5000,)]:
+                raise AssertionError("hasil indeks setelah COPY tidak cocok")
+            result = bytearray()
+            async with cur.copy("COPY (SELECT id,v FROM icoria_bulk ORDER BY id) TO STDOUT") as copy:
+                async for chunk in copy:
+                    result.extend(chunk)
+            if result != data:
+                raise AssertionError("hasil COPY TO tidak cocok")
+    finally:
+        await conn.execute("ROLLBACK")
+
+
 async def main():
     options = dict(
         host="127.0.0.1",
@@ -86,6 +112,7 @@ async def main():
             return await cur.fetchall() if cur.description else []
 
         await scenario(psy_query)
+        await bulk_copy(conn)
         print("psycopg", psycopg.__version__, "OK")
 
     client = await asyncpg.connect(**options, database=database, ssl="require")

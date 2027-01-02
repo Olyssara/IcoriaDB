@@ -21,6 +21,8 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Fixed
 
+- `COPY` kini melihat tabel yang dibuat dalam transaksi yang sama sebelum commit. Sebelumnya `DescribeCopy` membaca katalog lama dan mengembalikan `42P01`. Uji psycopg 3, node-postgres dan pgjdbc mencakup impor dan ekspor 5.000 baris UTF-8.
+
 - PostgreSQL: `Flush` setelah error Extended Query kini mengirim `ErrorResponse` sebelum `Sync`, sehingga klien yang menunggu hasil Parse/Describe tidak macet. Perintah berikutnya tetap diabaikan sampai `Sync`. Uji regresi ada di `internal/wire/pg/query_test.go` dan `scripts/pg-python.py`.
 
 - PostgreSQL: menerima penanda SCRAM `n=*` dari node-postgres dan pgjdbc dengan verifier pengguna startup. Inferensi tipe parameter melihat DDL transaksi saat Parse sehingga asyncpg dan lib/pq dapat memakai parameter integer sebelum commit.

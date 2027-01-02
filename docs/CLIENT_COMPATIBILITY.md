@@ -18,12 +18,12 @@ Legenda status: ⏳ direncanakan · 🧪 sedang diuji · ✅ lolos · ⚠️ seb
 |---|---|---|---|
 | psql | L2 | ⚠️ sebagian | TLS klasik, DDL/query, katalog via SQL, fungsi sesi, `SHOW`/`SET`, `\dt`, `\d`/`\d+ <tabel>` (termasuk daftar indeks, `CHECK`, foreign key, dan referensi balik), `\di`, `\l`, `\du`, `\dn`, `\db`, serta `\ds`/`\dv`/`\dm` kosong lulus lewat rewrite katalog terbatas; trigger dan objek lain belum ditampilkan, hybrid ditolak build klien lokal |
 | pgx (Go) | L2 | ✅ | pgx v5.14.0; TLS `X25519MLKEM768`, `channel_binding=require`, metadata katalog lulus; probe sementara |
-| lib/pq (Go) | L2 | ⚠️ sebagian | v1.12.3, uji dasar melalui `database/sql` |
-| psycopg 3 (Python) | L3 | ⚠️ sebagian | 3.2.6, uji dasar, commit dan skenario L2 Python |
+| lib/pq (Go) | L2 | ✅ | v1.12.3, `database/sql`, L2 dan migrasi indeks |
+| psycopg 3 (Python) | L3 | ✅ | 3.2.6, L2, migrasi indeks dan COPY teks |
 | psycopg2 (Python) | L3 | ⏳ | |
 | asyncpg (Python) | L2 | ✅ | 0.30.0, uji dasar dan skenario L2 Python di bawah |
-| node-postgres (`pg`) | L3 | ⚠️ sebagian | 8.23.1, uji dasar dan baca setelah restart |
-| pgjdbc (Java) | L3 | ⚠️ sebagian | 42.7.7, uji dasar dengan `PreparedStatement` |
+| node-postgres (`pg`) | L3 | ✅ | 8.23.1, L2, migrasi indeks dan COPY teks via pg-copy-streams 7.0.0 |
+| pgjdbc (Java) | L3 | ✅ | 42.7.7, L2, migrasi indeks dan COPY teks via `CopyManager` |
 | Npgsql (.NET) | L2 | ⏳ | |
 | sqlx / tokio-postgres (Rust) | L2 | ⏳ | |
 | pg (Ruby), PDO_pgsql (PHP) | L2 | ⏳ | |
@@ -56,13 +56,29 @@ asyncpg terpasang di lingkungan uji. Gunakan server khusus uji di `127.0.0.1`
 dengan TLS tanpa kewajiban hybrid. Siapkan `PGPORT`, `PGDATABASE`, `PGUSER`
 dan `PGPASSWORD` di lingkungan proses. Sertifikat server tidak diverifikasi.
 Gunakan database kosong agar nama `icoria_probe` dan `icoria_probe_missing`
-belum terpakai. Setiap driver membatalkan transaksi DDL di akhir uji.
+serta `icoria_bulk` belum terpakai. Setiap driver membatalkan transaksi DDL di akhir uji.
 
 Kedua driver memeriksa metadata `information_schema.columns` dan
 `pg_catalog.pg_indexes` sebelum commit, nilai `UUID`, `NUMERIC`, `TIMESTAMP`
 dan `BYTEA`, serta SQLSTATE `23505`, `23502`, `42P01` dan `25P02`.
 Setiap kegagalan dipulihkan lewat `ROLLBACK TO` lalu nilai baris dibaca ulang.
-Uji ini belum mencakup migrasi skema atau bulk load.
+
+### Introspeksi, migrasi indeks dan COPY
+
+Uji manual node-postgres, pgjdbc dan lib/pq memeriksa tipe kolom lewat
+`information_schema.columns`, indeks lewat `pg_catalog.pg_indexes`, nilai
+empat tipe dan empat SQLSTATE yang sama dengan skenario Python. Setelah
+`CREATE UNIQUE INDEX` pada tabel berisi data, rollback mengembalikan jumlah
+indeks semula. Setelah pembuatan ulang dan commit, koneksi baru menemukan
+baris lama lewat predikat UUID dan menolak duplikat dengan `23505`.
+
+Untuk L3, psycopg 3, node-postgres dan pgjdbc masing-masing mengimpor 5.000
+baris UTF-8 lewat `COPY FROM STDIN` segera setelah `CREATE TABLE` dalam
+transaksi yang sama. Hasil `COPY (SELECT ... ORDER BY id) TO STDOUT` cocok
+dengan masukan. Skenario psycopg 3 di `scripts/pg-python.py` juga membuat
+indeks unik setelah impor, membatalkannya lewat savepoint dan membuatnya
+kembali. Cakupan migrasi terbatas pada tabel dan indeks; `ALTER TABLE`,
+alat migrasi ORM dan suite resmi driver belum diuji.
 
 Transaksi SQL eksplisit dan implisit (`BEGIN`/`COMMIT`/`ROLLBACK`, savepoint
 `SAVEPOINT`/`ROLLBACK TO`/`RELEASE`, DDL transaksional, isolasi

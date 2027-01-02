@@ -232,6 +232,10 @@ Pesan frontend: `Parse` (`P`), `Bind` (`B`), `Describe` (`D`), `Execute`
 
 ### COPY IN/OUT (`G`/`H`/`d`/`c`/`f`)
 
+`DescribeCopy` memakai katalog transaksi saat menentukan kolom. Tabel
+yang baru dibuat dapat langsung dipakai oleh `COPY` sebelum commit.
+`ROLLBACK TO` memulihkan skema yang terlihat saat savepoint dibuat.
+
 COPY hanya dilayani pada Simple Query; `Parse` untuk `*sql.CopyStmt` ditolak
 `IC3012` (`0A000`) sehingga Extended Query tidak dapat memulai COPY. Bentuk
 yang didukung adalah `COPY table [(kolom, ...)] FROM STDIN`,

@@ -207,6 +207,8 @@ func (s *Session) DescribeCopy(stmt *CopyStmt) ([]ResultColumn, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
+	// Metadata COPY harus mengikuti CREATE/DROP yang belum di-commit.
+	defer s.useTxnCatalogForDescribe()()
 	cols, err := s.describeCopy(stmt)
 	return cols, NormalizeError(err)
 }
