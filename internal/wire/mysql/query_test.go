@@ -10,12 +10,13 @@ import (
 	"github.com/Olyssara/IcoriaDB/kv"
 )
 
-func TestServe_autocommit_danPemulihan(t *testing.T) {
+func testSession(t *testing.T) *sql.Session {
+	t.Helper()
 	db, err := kv.Open("data", &kv.Options{FS: vfs.NewMem(), InsecureNoEncryption: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() { _ = db.Close() })
 	store := &sql.KVStore{DB: db}
 	cat, err := sql.OpenCatalog(store)
 	if err != nil {
@@ -25,6 +26,11 @@ func TestServe_autocommit_danPemulihan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return s
+}
+
+func TestServe_autocommit_danPemulihan(t *testing.T) {
+	s := testSession(t)
 	var input, output bytes.Buffer
 	for _, p := range []string{
 		"\x0e", "\x03CREATE TABLE `items` (id INT PRIMARY KEY)",

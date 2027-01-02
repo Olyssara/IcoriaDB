@@ -7,6 +7,7 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ### Added
 
+- Prepared statement MySQL (#103): `COM_STMT_PREPARE`, `EXECUTE`, `RESET`, `CLOSE` dan `SEND_LONG_DATA`, dengan parameter biner, bitmap NULL, penggunaan ulang tipe dan hasil biner `VAR_STRING`.
 - Handshake MySQL v10 dengan TLS 1.3 dan autentikasi penuh `caching_sha2_password` (#83).
 - `start --mysql-listen host:port` mengaktifkan listener MySQL opsional untuk `COM_PING`, `COM_QUIT` dan `COM_QUERY` autocommit pada katalog dan data yang sama dengan PostgreSQL (#99).
 

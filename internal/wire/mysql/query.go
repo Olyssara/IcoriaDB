@@ -14,6 +14,7 @@ import (
 // Serve menerima koneksi yang sudah diautentikasi. Nomor paket kembali
 // ke nol pada setiap perintah, termasuk setelah kesalahan SQL.
 func Serve(ctx context.Context, c io.ReadWriter, s *sql.Session) error {
+	var stmts statements
 	for ctx.Err() == nil {
 		p, err := readPacket(c, 0)
 		if err != nil {
@@ -31,6 +32,8 @@ func Serve(ctx context.Context, c io.ReadWriter, s *sql.Session) error {
 			} else {
 				err = writeResult(c, res)
 			}
+		case 22, 23, 24, 25, 26:
+			err = stmts.command(ctx, c, s, p)
 		default:
 			err = send(c, 1, []byte("\xff\x17\x04#08S01Unknown command"))
 		}
@@ -42,6 +45,14 @@ func Serve(ctx context.Context, c io.ReadWriter, s *sql.Session) error {
 }
 
 func query(ctx context.Context, s *sql.Session, src string) (*sql.Result, error) {
+	stmt, err := parseQuery(src)
+	if err != nil {
+		return nil, err
+	}
+	return s.ExecuteDialect(ctx, stmt, sql.MySQL)
+}
+
+func parseQuery(src string) (sql.Statement, error) {
 	if !utf8.ValidString(src) {
 		return nil, errs.New("IC3001", "UTF-8 tidak valid", nil)
 	}
@@ -70,7 +81,7 @@ func query(ctx context.Context, s *sql.Session, src string) (*sql.Result, error)
 	if !allowed {
 		return nil, errs.New("IC3012", "perintah MySQL", nil)
 	}
-	return s.ExecuteDialect(ctx, stmts[0], sql.MySQL)
+	return stmts[0], nil
 }
 
 func errorPacket(err error) []byte {
@@ -111,9 +122,20 @@ func length(p []byte, n uint64) []byte {
 }
 
 func rowPacket(p []byte, row []sql.Value) ([]byte, error) {
-	for _, v := range row {
+	return encodeRow(p, row, false)
+}
+
+func encodeRow(p []byte, row []sql.Value, binaryRow bool) ([]byte, error) {
+	if binaryRow {
+		p = append(p, make([]byte, 1+(len(row)+9)/8)...)
+	}
+	for i, v := range row {
 		if v.IsNull() {
-			p = append(p, 251)
+			if binaryRow {
+				p[1+(i+2)/8] |= 1 << ((i + 2) % 8)
+			} else {
+				p = append(p, 251)
+			}
 			continue
 		}
 		var data []byte
@@ -148,6 +170,17 @@ func rowPacket(p []byte, row []sql.Value) ([]byte, error) {
 }
 
 func writeResult(w io.Writer, r *sql.Result) error {
+	return writeRows(w, r, false)
+}
+
+func column(name string) []byte {
+	// ColumnDefinition41: katalog, skema, tabel, tabel asli, nama, nama asli.
+	p := length([]byte{3, 'd', 'e', 'f', 0, 0, 0}, uint64(len(name)))
+	p = append(p, name...)
+	return append(p, 0, 12, 45, 0, 0, 0, 1, 0, 253, 0, 0, 0, 0, 0)
+}
+
+func writeRows(w io.Writer, r *sql.Result, binaryRow bool) error {
 	if len(r.Columns) == 0 {
 		p := length([]byte{0}, uint64(r.RowsAffected))
 		return send(w, 1, append(p, 0, 2, 0, 0, 0))
@@ -157,10 +190,7 @@ func writeResult(w io.Writer, r *sql.Result) error {
 	}
 	seq := byte(2)
 	for _, name := range r.Columns {
-		// ColumnDefinition41: katalog, skema, tabel, tabel asli, nama, nama asli.
-		p := length([]byte{3, 'd', 'e', 'f', 0, 0, 0}, uint64(len(name)))
-		p = append(p, name...)
-		p = append(p, 0, 12, 45, 0, 0, 0, 1, 0, 253, 0, 0, 0, 0, 0)
+		p := column(name)
 		if len(p) > maxPacket {
 			return send(w, seq, []byte("\xff\x81\x04#08S01Packet too large"))
 		}
@@ -176,7 +206,7 @@ func writeResult(w io.Writer, r *sql.Result) error {
 	seq++
 	buf := make([]byte, 4, 256)
 	for _, row := range r.Rows {
-		p, err := rowPacket(buf[4:4], row)
+		p, err := encodeRow(buf[4:4], row, binaryRow)
 		if errors.Is(err, io.ErrShortBuffer) {
 			return send(w, seq, []byte("\xff\x81\x04#08S01Packet too large"))
 		}

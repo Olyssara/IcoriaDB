@@ -116,8 +116,13 @@ perintah atau terminator password. Paket masuk terlalu besar menutup koneksi.
 `INSERT`/`UPDATE`/`DELETE` tanpa `RETURNING`, serta `CREATE`/`DROP` tabel
 dan indeks. Hasil memakai protokol teks dengan metadata `VAR_STRING`,
 boolean `0`/`1`, `NULL` terpisah dan batas 64 KiB per baris terenkode.
-`COM_PING` dan `COM_QUIT` tersedia. Transaksi eksplisit, `SET`, `SHOW`,
-prepared statement dan paket multi-pernyataan belum tersedia.
+`COM_PING`, `COM_QUIT` dan [prepared statement biner](PREPARED_STATEMENTS.md)
+tersedia. Transaksi eksplisit, `SET`, `SHOW` dan paket multi-pernyataan
+belum tersedia.
+
+Uji gabungan dengan listener #102 dan `go-sql-driver/mysql` v1.11.0:
+`Prepare` untuk `INSERT` dan `SELECT`, eksekusi berulang, UTF-8, `NULL`,
+string kosong, teks 18.000 byte dengan `MaxAllowedPacket=4096` dan `Close`.
 
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
