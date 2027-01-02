@@ -32,8 +32,12 @@ SQL dan katalog PostgreSQL masih terbatas. `psql` mendukung antara lain `\dt`, `
 icoriadb start --data ./data --key-file ./master.key --password-file ./password
 
 psql "host=localhost port=5432 user=icoria dbname=postgres sslmode=require" # klien PostgreSQL
-mysql -h 127.0.0.1 -P 3306 -u icoria -p main                              # belum tersedia
 ```
+
+Pada cabang pengembangan setelah v0.5.0, tambahkan `--mysql-listen 127.0.0.1:3306`
+ke `start` untuk mengaktifkan MySQL bersama PostgreSQL. Keduanya memakai akun,
+sertifikat TLS, katalog dan data yang sama. Hubungkan klien tanpa nama database
+dan verifikasi sertifikat server. Lihat [batas MySQL](docs/CLIENT_COMPATIBILITY.md#driver-mysql).
 
 Pada first run, `master.key` harus berupa 32 byte berizin `0400` di luar data dir; password file juga harus berizin `0400`. Setelah bootstrap verifier tersimpan, `--password-file` tidak diperlukan untuk restart. Default TLS self-signed; gunakan `psql` dengan `sslmode=require`. `--require-pq` mewajibkan TLS hybrid `X25519MLKEM768` dan klien SCRAM channel binding. Batas transaksi dapat disetel dengan `--max-txn-age`, `--idle-in-transaction-timeout`, `--txn-max-writes`, dan `--txn-max-bytes`; nilai `0` menonaktifkan batas waktu/ukuran yang bersangkutan.
 

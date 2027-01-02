@@ -224,9 +224,10 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("start", stderr)
 	dataDir := fs.String("data", "./data", "direktori data database")
 	listen := fs.String("listen", "127.0.0.1:5432", "alamat PostgreSQL listen")
+	mysqlListen := fs.String("mysql-listen", "", "alamat MySQL host:port (kosong = nonaktif)")
 	profile := fs.String("profile", "standard", "profil keamanan: standard|high")
 	keyFile := fs.String("key-file", "", "file master key (0400, di luar data dir)")
-	user := fs.String("user", "icoria", "nama pengguna PostgreSQL bootstrap")
+	user := fs.String("user", "icoria", "nama pengguna bootstrap PostgreSQL dan MySQL")
 	passwordFile := fs.String("password-file", "", "file password bootstrap (0400; hanya dibaca bila verifier belum ada)")
 	tlsCert := fs.String("tls-cert", "", "sertifikat TLS PEM; default self-signed di config dir")
 	tlsKey := fs.String("tls-key", "", "private key TLS PEM; default self-signed di config dir")
@@ -250,6 +251,13 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 	warnings, err := policy.Validate()
 	if err != nil {
 		return reportErr(stderr, err)
+	}
+	if *mysqlListen != "" {
+		mysqlPolicy := policy
+		mysqlPolicy.Listen = *mysqlListen
+		if _, err := mysqlPolicy.Validate(); err != nil {
+			return reportErr(stderr, err)
+		}
 	}
 	for _, w := range warnings {
 		_, _ = fmt.Fprintln(stderr, w)
@@ -290,7 +298,8 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runPostgresServer(ctx, postgresServerOptions{
-		DataDir: *dataDir, Listen: policy.Listen, User: *user, PasswordFile: *passwordFile,
+		MySQLListen: *mysqlListen,
+		DataDir:     *dataDir, Listen: policy.Listen, User: *user, PasswordFile: *passwordFile,
 		MasterKey: masterKey, InsecureNoEncryption: policy.InsecureWithoutEncryption(),
 		TLSCert: *tlsCert, TLSKey: *tlsKey, RequirePQ: *requirePQ,
 		IdleTimeout: *idleTimeout, MaxTxnAge: *maxTxnAge,

@@ -21,6 +21,7 @@ import (
 	"github.com/Olyssara/IcoriaDB/internal/errs"
 	sql "github.com/Olyssara/IcoriaDB/internal/sql"
 	"github.com/Olyssara/IcoriaDB/internal/txn"
+	"github.com/Olyssara/IcoriaDB/internal/wire/mysql"
 	pg "github.com/Olyssara/IcoriaDB/internal/wire/pg"
 	"github.com/Olyssara/IcoriaDB/kv"
 )
@@ -28,6 +29,7 @@ import (
 type postgresServerOptions struct {
 	DataDir              string
 	Listen               string
+	MySQLListen          string
 	User                 string
 	PasswordFile         string
 	MasterKey            []byte
@@ -81,7 +83,8 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 	if err != nil {
 		return errs.Wrap(err, "IC7002", "muat sertifikat TLS")
 	}
-	upgrade, err := pg.NewTLSUpgrade(&tls.Config{Certificates: []tls.Certificate{certificate}}, opts.RequirePQ)
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{certificate}}
+	upgrade, err := pg.NewTLSUpgrade(tlsConfig, opts.RequirePQ)
 	if err != nil {
 		return errs.Wrap(err, "IC7002", "konfigurasi TLS PostgreSQL")
 	}
@@ -90,6 +93,14 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 		return errs.Wrap(err, "IC4002", "listen PostgreSQL")
 	}
 	defer func() { _ = listener.Close() }()
+	var my env.Listener
+	if opts.MySQLListen != "" {
+		my, err = (env.RealNet{}).Listen(opts.MySQLListen)
+		if err != nil {
+			return errs.Wrap(err, "IC4002", "listen MySQL")
+		}
+		defer func() { _ = my.Close() }()
+	}
 	realEnv, err := env.NewReal(opts.DataDir)
 	if err != nil {
 		return errs.Wrap(err, "IC4002", "siapkan environment koneksi")
@@ -117,6 +128,9 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 	realEnv.Go(func() {
 		<-ctx.Done()
 		_ = listener.Close()
+		if my != nil {
+			_ = my.Close()
+		}
 		mu.Lock()
 		stopping = true
 		for conn := range active {
@@ -125,67 +139,99 @@ func runPostgresServer(parent context.Context, opts postgresServerOptions, stdou
 		mu.Unlock()
 	})
 	_, _ = fmt.Fprintf(stdout, "PostgreSQL listen=%s tls=1.3 require_pq=%t user=%s\n", listener.Addr(), opts.RequirePQ, opts.User)
-	var acceptErr error
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+	accept := func(l env.Listener, serve func(env.Conn, uint32)) error {
+		var acceptErr error
+		for id := uint32(1); ; id++ {
+			conn, err := l.Accept()
+			if err != nil {
+				if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+					acceptErr = errs.Wrap(err, "IC4002", "terima koneksi SQL")
+				}
 				break
 			}
-			acceptErr = errs.Wrap(err, "IC4002", "terima koneksi PostgreSQL")
-			break
-		}
-		mu.Lock()
-		if stopping || ctx.Err() != nil {
-			mu.Unlock()
-			_ = conn.Close()
-			break
-		}
-		active[conn] = struct{}{}
-		mu.Unlock()
-		realEnv.Go(func() {
-			defer func() {
-				_ = conn.Close()
-				mu.Lock()
-				delete(active, conn)
+			mu.Lock()
+			if stopping || ctx.Err() != nil {
 				mu.Unlock()
-			}()
-			pgConn, err := server.Accept(conn)
-			if err != nil {
-				if !errors.Is(err, pg.ErrCancelRequest) && ctx.Err() == nil {
-					_, _ = fmt.Fprintf(stderr, "koneksi PostgreSQL ditolak dari %s: %v\n", conn.RemoteAddr(), err)
+				_ = conn.Close()
+				break
+			}
+			active[conn] = struct{}{}
+			mu.Unlock()
+			realEnv.Go(func() {
+				defer func() {
+					_ = conn.Close()
+					mu.Lock()
+					delete(active, conn)
+					mu.Unlock()
+				}()
+				serve(conn, id)
+			})
+		}
+		return acceptErr
+	}
+	newSession := func() (*sql.Session, error) {
+		session, err := sql.NewSession(catalog, store)
+		if err != nil {
+			return nil, err
+		}
+		if err := session.SetTransactionConfig(sql.SessionTxnConfig{
+			Limits: txn.TransactionLimits{
+				MaxAge:    opts.MaxTxnAge,
+				MaxWrites: opts.TxnMaxWrites,
+				MaxBytes:  opts.TxnMaxBytes,
+			},
+			IdleTimeout: opts.IdleTimeout,
+			Clock:       realEnv.Clock(),
+		}); err != nil {
+			return nil, err
+		}
+		return session, nil
+	}
+	var myErr error
+	if my != nil {
+		_, _ = fmt.Fprintf(stdout, "MySQL listen=%s tls=1.3 require_pq=%t\n", my.Addr(), opts.RequirePQ)
+		realEnv.Go(func() {
+			myErr = accept(my, func(conn env.Conn, id uint32) {
+				raw, ok := conn.(interface{ NetConn() net.Conn })
+				if !ok || raw.NetConn().SetDeadline(realEnv.Clock().Now().Add(10*time.Second)) != nil {
+					return
 				}
-				return
-			}
-			session, err := sql.NewSession(catalog, store)
-			if err != nil {
-				return
-			}
-			if err := session.SetTransactionConfig(sql.SessionTxnConfig{
-				Limits: txn.TransactionLimits{
-					MaxAge:    opts.MaxTxnAge,
-					MaxWrites: opts.TxnMaxWrites,
-					MaxBytes:  opts.TxnMaxBytes,
-				},
-				IdleTimeout: opts.IdleTimeout,
-				Clock:       realEnv.Clock(),
-			}); err != nil {
-				_, _ = fmt.Fprintf(stderr, "konfigurasi transaksi PostgreSQL: %v\n", err)
-				return
-			}
-			if err := pgConn.Serve(ctx, session); err != nil && ctx.Err() == nil {
-				_, _ = fmt.Fprintf(stderr, "sesi PostgreSQL %s berakhir: %v\n", conn.RemoteAddr(), err)
-			}
+				secure, err := mysql.Handshake(conn, id, rnd, tlsConfig, opts.RequirePQ, opts.User, creds)
+				if err != nil || raw.NetConn().SetDeadline(time.Time{}) != nil {
+					return
+				}
+				session, err := newSession()
+				if err == nil {
+					_ = mysql.Serve(ctx, secure, session)
+				}
+			})
+			cancel()
 		})
 	}
+	acceptErr := accept(listener, func(conn env.Conn, _ uint32) {
+		pgConn, err := server.Accept(conn)
+		if err != nil {
+			if !errors.Is(err, pg.ErrCancelRequest) && ctx.Err() == nil {
+				_, _ = fmt.Fprintf(stderr, "koneksi PostgreSQL ditolak dari %s: %v\n", conn.RemoteAddr(), err)
+			}
+			return
+		}
+		session, err := newSession()
+		if err != nil {
+			return
+		}
+		if err := pgConn.Serve(ctx, session); err != nil && ctx.Err() == nil {
+			_, _ = fmt.Fprintf(stderr, "sesi PostgreSQL %s berakhir: %v\n", conn.RemoteAddr(), err)
+		}
+	})
 	cancel()
 	if err := realEnv.WaitTimeout(10 * time.Second); err != nil {
-		return errs.Wrap(err, "IC4002", "tutup sesi PostgreSQL")
+		return errs.Wrap(err, "IC4002", "tutup sesi SQL")
 	}
 	if acceptErr != nil {
 		return acceptErr
 	}
-	return nil
+	return myErr
 }
 
 func bootstrapSCRAM(store sql.Store, user, passwordFile string, rnd env.Rand) (auth.Credentials, error) {
