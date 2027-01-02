@@ -98,10 +98,22 @@ transaksi) tersedia di wire protocol PostgreSQL.
 
 ## Driver MySQL
 
+Fase 6.1 (#83) hanya mencakup handshake internal, tanpa listener CLI atau
+perintah SQL. Urutannya: HandshakeV10, SSLRequest, TLS 1.3, HandshakeResponse41,
+permintaan autentikasi penuh `caching_sha2_password`, password berakhiran
+NUL, lalu OK atau ERR. Klien harus memverifikasi sertifikat server. Opsi
+hybrid mewajibkan X25519MLKEM768; MySQL tidak menyediakan SCRAM channel binding.
+
+Server selalu meminta autentikasi penuh dalam TLS dan memakai verifier SCRAM
+yang ada. Tidak ada cache password, autentikasi RSA tanpa TLS, fallback
+`mysql_native_password`, kompresi atau pemilihan database saat login.
+Paket handshake dibatasi 64 KiB, termasuk terminator untuk paket password.
+Pemilik koneksi menetapkan tenggat dan menutup koneksi saat gagal.
+
 | Klien | Target | Status | Catatan |
 |---|---|---|---|
 | mysql CLI | L2 | ⏳ | |
-| go-sql-driver/mysql | L3 | ⏳ | Prioritas utama |
+| go-sql-driver/mysql | L3 | ⚠️ sebagian | v1.11.0: `Connector.Connect` ke server uji lokal, TLS dengan verifikasi sertifikat, login valid diterima dan password salah ditolak. Belum menguji perintah. |
 | mysql-connector-python, PyMySQL, mysqlclient | L2 | ⏳ | |
 | mysql2 (Node) | L3 | ⏳ | |
 | Connector/J (Java) | L3 | ⏳ | |

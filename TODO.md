@@ -128,7 +128,7 @@ Legenda: `[x]` selesai, `[ ]` belum. Centang hanya jika **Definition of Done** d
 
 ## Fase 6: Protokol MySQL
 
-- [ ] Handshake v10, caching_sha2_password
+- [ ] Handshake v10, `caching_sha2_password` (#83): autentikasi penuh lewat TLS di `internal/wire/mysql`; menunggu review dan integrasi server.
 - [ ] COM_QUERY, COM_STMT_*, kompresi
 - [ ] Pemetaan errno, `SHOW ...`, `information_schema` MySQL
 - [ ] Alias tipe MySQL, `ON DUPLICATE KEY UPDATE`, `AUTO_INCREMENT`
