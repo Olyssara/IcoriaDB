@@ -5,6 +5,12 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+Rilis pre-alpha ini menambahkan transaksi SQL, savepoint dan isolasi `SERIALIZABLE` dengan SSI. Perintah `CREATE`/`DROP TABLE` dan `CREATE`/`DROP INDEX` dapat di-commit atau di-rollback bersama perubahan data. Dukungan katalog PostgreSQL masih terbatas; protokol MySQL belum tersedia.
+
+**Upgrade dari 0.2.0:** format penyimpanan tetap sama. Cadangkan data dan simpan master key secara terpisah sebelum upgrade. Periksa aplikasi yang mengirim beberapa pernyataan sekaligus: kegagalan satu pernyataan kini membatalkan seluruh transaksi implisit. Batas izin file kunci dan password `0400` masih menghalangi penggunaan server terenkripsi di Windows.
+
 ### Added
 
 - Artefak deployment dan kontrak Admin API draft: `api/openapi.yaml` (health, metrics, status, transaksi, lock, backup, rotasi keyring), profil AppArmor contoh, template kebijakan SELinux modular, dan `deploy/README.md`.

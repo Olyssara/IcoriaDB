@@ -2,14 +2,16 @@
 
 [![CI](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml/badge.svg)](https://github.com/Olyssara/IcoriaDB/actions/workflows/codeql.yml)
-![Status](https://img.shields.io/badge/status-v0.2%20(pre--alpha)-orange)
+![Status](https://img.shields.io/badge/status-v0.5.0%20(pre--alpha)-orange)
 ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8)
 
-> Database relasional **buatan sendiri dari nol dengan Go**: satu binary, ringan, tahan banting, bisa diakses driver **PostgreSQL maupun MySQL**, dengan keamanan **post-quantum (PQC)** sejak awal.
+> Database relasional dalam satu binary Go, dengan engine LSM sendiri, protokol PostgreSQL, dan opsi TLS hybrid pascakuantum.
 
 **Repositori:** <https://github.com/Olyssara/IcoriaDB>
 
-**Status: pre-alpha — rilis 0.2 (engine KV embedded + server PostgreSQL awal).** Engine LSM key-value di paket `kv/` dapat dipakai sebagai library Go. CLI menjalankan server PostgreSQL awal dengan TLS/SCRAM dan subset SQL; interop terverifikasi dengan `psql` TLS klasik, pgx TLS hybrid wajib, dan `pgbench` smoke, termasuk fungsi sesi serta `SHOW`/`SET` terbatas. Tersedia `pg_catalog.pg_tables` dan subset baca-saja `information_schema.schemata/tables/columns`; `psql` `\dt` dan `\d <tabel>` didukung terbatas, sedangkan `\d+` dan `\l` belum. Transaksi SQL eksplisit dan implisit (`BEGIN`/`START TRANSACTION`/`COMMIT`/`ROLLBACK`, savepoint SQL, DDL transaksional, level `READ COMMITTED`/`REPEATABLE READ`/`SERIALIZABLE` dengan SSI, `READ ONLY`, `SET TRANSACTION`, `SHOW transaction_isolation`, batas umur/ukuran transaksi, dan pengawas idle) tersedia. Protokol MySQL belum tersedia. Enkripsi at-rest wajib secara default; operator harus menyediakan master key dan password bootstrap pada first run. Status per fitur: [TODO](TODO.md).
+**v0.5.0 (pre-alpha).** Gunakan `kv/` sebagai library Go atau jalankan server PostgreSQL dengan TLS/SCRAM. Server mendukung transaksi eksplisit dan implisit, savepoint, DDL transaksional untuk tabel dan indeks, serta isolasi `READ COMMITTED`, `REPEATABLE READ` dan `SERIALIZABLE` dengan SSI.
+
+SQL dan katalog PostgreSQL masih terbatas. `psql` mendukung antara lain `\dt`, `\di`, `\d+ <tabel>` dan `\l`. Lihat [matriks klien](docs/CLIENT_COMPATIBILITY.md) dan [status fitur](TODO.md). Protokol MySQL belum tersedia. Enkripsi at-rest aktif secara default; siapkan master key dan password bootstrap saat pertama menjalankan server.
 
 ## Mengapa IcoriaDB
 
