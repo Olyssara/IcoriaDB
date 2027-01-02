@@ -5,6 +5,10 @@ Kategori: **Added, Changed, Deprecated, Removed, Fixed, Security, Format** (peru
 
 ## [Unreleased]
 
+### Added
+
+- Handshake MySQL v10 internal dengan TLS 1.3 dan autentikasi penuh `caching_sha2_password` (#83). Listener MySQL dan eksekusi perintah belum tersedia.
+
 ## [0.5.0] - 2027-01-02
 
 Rilis pre-alpha ini menambahkan transaksi SQL, savepoint dan isolasi `SERIALIZABLE` dengan SSI. Perintah `CREATE`/`DROP TABLE` dan `CREATE`/`DROP INDEX` dapat di-commit atau di-rollback bersama perubahan data. Dukungan katalog PostgreSQL masih terbatas; protokol MySQL belum tersedia.
